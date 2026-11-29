@@ -53,7 +53,7 @@ export function Downloads({ tone = "default" }) {
         macOS 13+ · {windowsLabel}, unsigned (<Link to="/docs#windows">why</Link>) ·{" "}
         <a href={WINDOWS_RELEASE_URL}>All downloads</a>
       </p>
-      <p className="note">
+      <p className="note note--brew">
         macOS with Homebrew: <code>brew install --cask coprimal/tap/popguy</code>
       </p>
     </div>
