@@ -229,7 +229,8 @@ Use `release: vX.Y.Z` as the commit message.
 
 Run the release **after** the `release: vX.Y.Z` commit is on `main` (Step B5 pushed it).
 Prereqs (one-time): Developer ID cert in the login Keychain, the
-`apple-notary` notarytool profile, Xcode 26+, Metal Toolchain, `gh` CLI authenticated.
+`apple-notary` notarytool profile, Xcode 26+, Metal Toolchain, `gh` CLI authenticated with push
+rights on the Homebrew tap `Coprimal/homebrew-tap` (`ship.sh` checks it before the tag push).
 
 ### Step A0: Check the notary profile (before the tag push)
 
@@ -255,7 +256,7 @@ No prompts. It runs, in order:
 1. **Checks** — clean tree for every release path (`macos`, `windows`, `scripts`, `appcast.xml`,
    `LICENSE`, `windows-release.yml`), pbxproj `MARKETING_VERSION` == App csproj `<Version>`, both
    changelogs have `## [X.Y.Z]`, branch `main`, tag `vX.Y.Z` absent on this Mac and on origin,
-   `gh` authenticated.
+   `gh` authenticated, push rights on the Homebrew tap `Coprimal/homebrew-tap`.
 2. **Tag first** — creates the annotated tag `vX.Y.Z` at HEAD and pushes it. The push starts
    `windows-release.yml` on GitHub Actions (x64 and ARM64, in parallel with the Mac build).
 3. `build-and-notarize.sh` — archive → Developer ID sign → notarize + staple → DMG
@@ -272,6 +273,9 @@ No prompts. It runs, in order:
    redeploys Pages, with the new version in the website header). It also syncs the old-feed
    mirror (`scripts/sync-feed-mirror.sh`), then waits (up to 10 min) until
    https://popguy.coprimal.dev/appcast.xml lists `/vX.Y.Z/`.
+7. `publish-cask.sh` — writes `Casks/popguy.rb` to the tap `Coprimal/homebrew-tap` (`brew install --cask coprimal/tap/popguy`) through
+   the GitHub API, with the sha256 GitHub reports for the release DMG; does nothing when the tap
+   already has it. The release is complete by then, so `ship.sh` never undoes anything here.
 
 If Keychain prompts appear during notarization or appcast signing, click **Always Allow**.
 
@@ -294,6 +298,12 @@ On a failure after the tag push, what to do depends on whether the release is al
   feed again); if it fails again, stop and report the error it prints.
   **Never delete a published release or its tag**, even though `ship.sh` also prints the full
   undo: that one is for a human deciding to pull a bad release.
+- **Only the Homebrew cask failed** (`ship.sh` says the release and appcast are out but the cask
+  was not updated): **one** re-run of `GH_REPO=Coprimal/PopGuy scripts/publish-cask.sh X.Y.Z` (safe to re-run, needs
+  no local file); if it fails again, stop and report its error. Check the cask before the summary
+  with `gh api repos/Coprimal/homebrew-tap/contents/Casks/popguy.rb --jq .content | base64 -D | grep -qF 'version "X.Y.Z"'`.
+  Before the next release, if that check fails for the last shipped version (a fetched file with
+  another version, or a 404), run the same command first; any other `gh api` failure is a stop.
 
 ### Step A2: Print summary
 
@@ -302,6 +312,7 @@ Shipped PopGuy vX.Y.Z — one release, Latest:
   https://github.com/Coprimal/PopGuy/releases/tag/vX.Y.Z
   macOS   — notarized zip + DMG (or: no changes, ships with the Windows update)
             Appcast: https://popguy.coprimal.dev/appcast.xml
+            Homebrew: brew install --cask coprimal/tap/popguy
   Windows — Setup.exe + Portable.zip for x64 and ARM64 (or: no changes, ships with the macOS update)
 ```
 
@@ -337,7 +348,8 @@ Shipped PopGuy vX.Y.Z — one release, Latest:
   the same doubt never comes up again.
 - **Only commit these files per release:** `macos/CHANGELOG.md`, `windows/CHANGELOG.md`,
   `macos/PopGuy.xcodeproj/project.pbxproj`, `windows/src/PopGuy.App/PopGuy.App.csproj` (and
-  `appcast.xml`, which `publish-appcast.sh` commits). Never stage build artifacts
+  `appcast.xml`, which `publish-appcast.sh` commits; `publish-cask.sh` commits only to the tap
+  `Coprimal/homebrew-tap`). Never stage build artifacts
   (`build/export/`, `build/windows-release/`), secrets, or `ExportOptions.plist`.
 - **Windows builds only on GitHub Actions** — never `dotnet publish`/`vpk` on this Mac or in a VM.
 - **Windows is not code-signed** (no Azure Trusted Signing outside the US/Canada): every release

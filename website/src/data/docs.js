@@ -18,7 +18,8 @@ export const docsContent = {
         steps: [
           "Download the latest release from GitHub.",
           "Move PopGuy to Applications.",
-          "Open PopGuy."
+          "Open PopGuy.",
+          "Or, on macOS, install with Homebrew: `brew install --cask coprimal/tap/popguy`."
         ],
         stepLinks: [
           DOWNLOAD_URL

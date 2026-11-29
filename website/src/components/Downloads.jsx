@@ -12,7 +12,7 @@ import { detectOs, detectWindowsArch } from "../platform";
 const windowsSetup = { x64: WINDOWS_DOWNLOAD_X64, arm64: WINDOWS_DOWNLOAD_ARM64 };
 
 /**
- * The two download buttons on one line, one short note below. The visitor's system comes first, as the primary
+ * The two download buttons on one line, two short notes below (systems, then the Homebrew command). The visitor's system comes first, as the primary
  * button. On a Windows PC the button takes the installer for its chip; the other builds are on the release page.
  */
 export function Downloads({ tone = "default" }) {
@@ -52,6 +52,9 @@ export function Downloads({ tone = "default" }) {
       <p className="note">
         macOS 13+ · {windowsLabel}, unsigned (<Link to="/docs#windows">why</Link>) ·{" "}
         <a href={WINDOWS_RELEASE_URL}>All downloads</a>
+      </p>
+      <p className="note">
+        macOS with Homebrew: <code>brew install --cask coprimal/tap/popguy</code>
       </p>
     </div>
   );

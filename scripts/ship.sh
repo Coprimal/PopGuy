@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # ship.sh — End-to-end local release of macOS + Windows as ONE version and ONE GitHub
-# Release: tag → Windows build on CI ∥ macOS build → sign → notarize → release → appcast.
+# Release: tag → Windows build on CI ∥ macOS build → sign → notarize → release → appcast
+# → Homebrew cask.
 #
 # Run this AFTER the version-bump commit (scripts/bump-version.sh X.Y.Z writes both
 # apps' versions) and the `## [X.Y.Z]` sections of macos/CHANGELOG.md and
@@ -14,14 +15,16 @@
 #   4. Waits for the Windows run and downloads its packages (windows/scripts/fetch-release.sh).
 #   5. Publishes one release, Latest, with both platforms' assets and notes
 #      (publish-release.sh --windows), then the Sparkle appcast (publish-appcast.sh).
-# Any failure after step 2 prints how to undo the tag (and the release, once made).
+#   6. Writes the Homebrew cask to the tap Coprimal/homebrew-tap (publish-cask.sh).
+# Any failure after step 2 prints how to undo the tag (and the release, once made), except
+# step 6, which runs on a finished release and prints only its re-run command.
 #
 # Prereqs (one-time):
 #   - "Developer ID Application" cert in the login Keychain
 #   - notarytool credential profile (default "apple-notary")
 #   - Xcode 26+ selected (required for Icon Composer .icon)
 #   - Metal Toolchain installed (Xcode → Settings → Components)
-#   - gh CLI authenticated
+#   - gh CLI authenticated, with push rights on the Homebrew tap Coprimal/homebrew-tap (TAP_REPO)
 #
 # Usage:
 #   scripts/ship.sh
@@ -77,6 +80,12 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null \
 fi
 
 gh auth status >/dev/null 2>&1 || { echo "error: gh is not authenticated — run 'gh auth login'." >&2; exit 1; }
+
+# Step 6 (publish-cask.sh) commits to the Homebrew tap: check push rights now, before the tag push.
+TAP_REPO="${TAP_REPO:-Coprimal/homebrew-tap}"
+export TAP_REPO
+[[ "$(gh api "repos/$TAP_REPO" --jq .permissions.push 2>/dev/null)" == "true" ]] \
+  || { echo "error: gh has no push rights on the Homebrew tap $TAP_REPO (set TAP_REPO, or use an account that can push)." >&2; exit 1; }
 
 ZIP="build/export/PopGuy-$VERSION.zip"
 WINDOWS_DIR="build/windows-release/$VERSION"
@@ -135,9 +144,15 @@ stage=published
 scripts/publish-appcast.sh "$ZIP"
 stage=""
 
+# Step 6 — Homebrew cask in the tap. The release is complete by now, so a failure here never undoes it.
+GH_REPO=Coprimal/PopGuy scripts/publish-cask.sh "$VERSION" \
+  || { echo "error: $TAG is released and the appcast is out, but the Homebrew cask was not updated." >&2
+       echo "       fix the cause, then run: GH_REPO=Coprimal/PopGuy scripts/publish-cask.sh $VERSION" >&2; exit 1; }
+
 echo
 echo "========================================"
 echo "  PopGuy v$VERSION shipped!"
 echo "  GitHub : https://github.com/Coprimal/PopGuy/releases/tag/v$VERSION"
 echo "  Appcast: https://popguy.coprimal.dev/appcast.xml (old builds read it through the feed mirror)"
+echo "  Brew   : brew install --cask coprimal/tap/popguy"
 echo "========================================"

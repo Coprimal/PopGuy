@@ -35,7 +35,13 @@ Select text in any app, get a floating toolbar to improve, translate or transfor
 
 ## Install
 
-Download the latest build from the [Releases page](https://github.com/Coprimal/PopGuy/releases/latest). macOS builds are signed, notarized and update themselves. On Windows, use `PopGuy-win-<arch>-Setup.exe` (installs for your user only, updates itself) or the `Portable.zip`.
+Download the latest build from the [Releases page](https://github.com/Coprimal/PopGuy/releases/latest). macOS builds are signed, notarized and update themselves; on macOS you can also install with [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask coprimal/tap/popguy
+```
+
+On Windows, use `PopGuy-win-<arch>-Setup.exe` (installs for your user only, updates itself) or the `Portable.zip`.
 
 ## Build
 
