@@ -16,6 +16,11 @@ heading, which the release body shows under `## Windows`.
      and start a fresh [Unreleased] section above it. -->
 
 
+## [1.4.16] - 2026-12-02
+
+### Fixed
+- Settings: on macOS 26 the top of every page's first card was hidden behind a band of the window background. The content now shows in full.
+
 ## [1.4.15] - 2026-11-26
 
 ### Added
