@@ -288,7 +288,7 @@ struct SettingsView: View {
             }
         }
         .background(WindowGlass().ignoresSafeArea())
-        .modifier(HardTopScrollEdge())
+        .modifier(HiddenTopScrollEdge())
         // The hosting view adds the titlebar's top safe-area inset (66 pt) to
         // the declared minHeight: 460 here makes a 526 pt minimum window.
         .frame(minWidth: 780, idealWidth: 920, minHeight: 460, idealHeight: 680)

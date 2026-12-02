@@ -676,12 +676,14 @@ struct GlassCard: ViewModifier {
     }
 }
 
-/// On macOS 26+ (unless `--force-fallbacks`), scrolled content stops hard at the top edge instead of fading under
-/// the transparent title bar.
-struct HardTopScrollEdge: ViewModifier {
+/// On macOS 26+ (unless `--force-fallbacks`), no system scroll edge effect at the top: the pages' own
+/// window-glass band (`SettingsPageLayout`) already cuts scrolled content off at `contentTopInset`. The system
+/// effect covers the whole titlebar safe area (66 pt), deeper than that band, and on macOS 26 it hid the top
+/// of every page's first card even at rest.
+struct HiddenTopScrollEdge: ViewModifier {
     func body(content: Content) -> some View {
         if #available(macOS 26, *), PlatformFeatures.liquidGlass {
-            content.scrollEdgeEffectStyle(.hard, for: .top)
+            content.scrollEdgeEffectHidden(true, for: .top)
         } else {
             content
         }
