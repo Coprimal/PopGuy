@@ -392,18 +392,20 @@ private struct HistoryRow: View {
                     .foregroundStyle(.secondary)
             }
 
-            textSection(title: "Input", text: record.input)
+            textSection(title: "Input", text: record.input, boxed: false)
 
             if record.success {
-                textSection(title: "Output", text: record.output)
+                textSection(title: "Output", text: record.output, boxed: true)
             } else {
-                textSection(title: "Error", text: record.errorMessage ?? "Unknown error", tint: .red)
+                textSection(title: "Error", text: record.errorMessage ?? "Unknown error", boxed: true, tint: .red)
             }
         }
     }
 
+    /// Input reads as a muted quote (a bar on the left); the result (output or
+    /// error) sits in a filled box, so the two never look alike.
     @ViewBuilder
-    private func textSection(title: String, text: String, tint: Color? = nil) -> some View {
+    private func textSection(title: String, text: String, boxed: Bool, tint: Color? = nil) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(title)
@@ -419,12 +421,35 @@ private struct HistoryRow: View {
                 .foregroundStyle(.secondary)
                 .hoverTooltip("Copy \(title.lowercased())")
             }
-            Text(text.isEmpty ? "—" : text)
+            let content = Text(text.isEmpty ? "—" : text)
                 .font(.callout)
-                .foregroundStyle(tint ?? .primary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if boxed {
+                content
+                    .foregroundStyle(tint ?? .primary)
+                    .padding(10)
+                    .background {
+                        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        if let tint {
+                            shape.fill(tint.opacity(0.08))
+                                .overlay(shape.strokeBorder(tint.opacity(0.25)))
+                        } else {
+                            shape.fill(Palette.inputSurface)
+                                .overlay(shape.strokeBorder(Palette.surfaceBorder))
+                        }
+                    }
+            } else {
+                content
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Capsule()
+                            .fill(.secondary.opacity(0.35))
+                            .frame(width: 2)
+                    }
+            }
         }
     }
 
