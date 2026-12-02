@@ -10,6 +10,15 @@ Before 1.4.0 Windows had its own versions (0.1.0).
 ## [Unreleased]
 
 
+## [1.4.17] - 2026-12-02
+
+### Added
+- History: expanding or collapsing a record now animates.
+
+### Changed
+- Toolbar panel: icon-only buttons (Copy, Edit, Regenerate, Refine) are round and labelled buttons (Paste back, Cancel, Stop, Listen) are capsules, all the same height.
+- History: the Input text is set apart as a quote and the Output sits in a filled box.
+
 ## [1.4.16] - 2026-12-02
 
 ### Changed

@@ -16,6 +16,18 @@ heading, which the release body shows under `## Windows`.
      and start a fresh [Unreleased] section above it. -->
 
 
+## [1.4.17] - 2026-12-02
+
+### Added
+- History: expanding or collapsing a record now animates.
+
+### Changed
+- Toolbar panel: icon-only buttons (Copy, Edit, Regenerate, Refine) are round and labelled buttons (Paste back, Cancel, Stop, Listen) are capsules, all the same height.
+- History: the Input text is set apart as a quote and the Output sits in a filled box.
+
+### Fixed
+- Settings: the History delete button no longer shifts sideways when a record's chevron toggles.
+
 ## [1.4.16] - 2026-12-02
 
 ### Fixed
