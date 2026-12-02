@@ -345,6 +345,9 @@ private struct HistoryRow: View {
                 Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    // Both chevrons get one box: chevron.down is wider than
+                    // chevron.right, so the trash button would shift on toggle.
+                    .frame(width: 12, height: 12)
             }
             .buttonStyle(RowIconButtonStyle())
             .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
