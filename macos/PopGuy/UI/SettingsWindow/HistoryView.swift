@@ -21,6 +21,8 @@ struct HistoryView: View {
     /// IDs of rows currently expanded to show input/output detail.
     @State private var expandedIDs: Set<UUID> = []
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     /// Drives the Clear All confirmation dialog.
     @State private var showClearConfirm = false
 
@@ -275,10 +277,12 @@ struct HistoryView: View {
     // MARK: - Helpers
 
     private func toggleExpanded(_ id: UUID) {
-        if expandedIDs.contains(id) {
-            expandedIDs.remove(id)
-        } else {
-            expandedIDs.insert(id)
+        withAnimation(reduceMotion ? nil : Motion.toggle) {
+            if expandedIDs.contains(id) {
+                expandedIDs.remove(id)
+            } else {
+                expandedIDs.insert(id)
+            }
         }
     }
 }
@@ -302,6 +306,10 @@ private struct HistoryRow: View {
                     .padding(SettingsMetrics.cardPadding)
             }
         }
+        // The detail fades while the card's height animates (HistoryView
+        // toggles in an animation); the clip keeps a fading-out detail from
+        // drawing over the next row while the card shrinks.
+        .clipShape(RoundedRectangle(cornerRadius: SettingsMetrics.cardRadius, style: .continuous))
         .modifier(GlassCard(cornerRadius: SettingsMetrics.cardRadius))
     }
 

@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Navigation;
 using PopGuy.Controls;
 using PopGuy.Core.Actions;
@@ -13,6 +14,7 @@ using PopGuy.Core.History;
 using PopGuy.Core.Settings;
 using PopGuy.Platform.Capture;
 using PopGuy.Services;
+using Windows.UI.ViewManagement;
 
 namespace PopGuy.Settings.Pages;
 
@@ -233,8 +235,36 @@ public sealed partial class HistoryPage : Page
     private void ToggleRow(object sender, object source)
     {
         if (sender is not FrameworkElement { DataContext: HistoryRowItem row } summary || IsInButton(source, summary)) return;
+        var wasShown = row.DetailVisibility == Visibility.Visible;
         if (!_expanded.Remove(row.Id)) _expanded.Add(row.Id);
         row.IsExpanded = _expanded.Contains(row.Id);
+        // While searching every row is already open: only a detail that appears now fades in.
+        if (!wasShown && row.DetailVisibility == Visibility.Visible
+            && VisualTreeHelper.GetParent(summary) is Panel { Children.Count: > 1 } card)
+        {
+            FadeIn(card.Children[^1]);
+        }
+    }
+
+    /// <summary>
+    /// The detail fades in as its row expands (macOS animates the same toggle). Collapsing stays instant, so a fading
+    /// detail never draws over the next row. Off when Windows animations are off.
+    /// </summary>
+    private static void FadeIn(UIElement detail)
+    {
+        if (!new UISettings().AnimationsEnabled) return;
+        var fade = new DoubleAnimation
+        {
+            From = 0,
+            To = 1,
+            Duration = TimeSpan.FromMilliseconds(200),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        Storyboard.SetTarget(fade, detail);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(fade);
+        storyboard.Begin();
     }
 
     private static bool IsInButton(object source, DependencyObject root)
