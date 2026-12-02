@@ -353,11 +353,12 @@
                         AllowFocusOnInteraction="False"
                         Content="Run"
                         IsEnabled="False"
-                        Style="{StaticResource AccentButtonStyle}" />
+                        Style="{StaticResource PanelAccentButtonStyle}" />
                     <Button
                         x:Name="PromptCancelButton"
                         AllowFocusOnInteraction="False"
-                        Content="Cancel" />
+                        Content="Cancel"
+                        Style="{StaticResource PanelButtonStyle}" />
                 </StackPanel>
             </StackPanel>
             <Rectangle
@@ -392,7 +393,8 @@
                 <Button
                     x:Name="StopButton"
                     HorizontalAlignment="Center"
-                    AllowFocusOnInteraction="False">
+                    AllowFocusOnInteraction="False"
+                    Style="{StaticResource PanelButtonStyle}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon
                             FontFamily="{ThemeResource SymbolThemeFontFamily}"
@@ -499,11 +501,12 @@
                             AllowFocusOnInteraction="False"
                             Content="Run"
                             IsEnabled="False"
-                            Style="{StaticResource AccentButtonStyle}" />
+                            Style="{StaticResource PanelAccentButtonStyle}" />
                         <Button
                             x:Name="RefineCancelButton"
                             AllowFocusOnInteraction="False"
-                            Content="Cancel" />
+                            Content="Cancel"
+                            Style="{StaticResource PanelButtonStyle}" />
                     </StackPanel>
                 </StackPanel>
                 <!-- Never wraps: the body grows to fit it (FitBodyWidth). -->
@@ -516,7 +519,8 @@
                     <Button
                         x:Name="CopyButton"
                         AutomationProperties.Name="Copy"
-                        AllowFocusOnInteraction="False">
+                        AllowFocusOnInteraction="False"
+                        Style="{StaticResource PanelButtonStyle}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon
                                 x:Name="CopyIcon"
@@ -537,7 +541,7 @@
                         x:Name="PasteBackButton"
                         AutomationProperties.Name="Paste back"
                         AllowFocusOnInteraction="False"
-                        Style="{StaticResource AccentButtonStyle}"
+                        Style="{StaticResource PanelAccentButtonStyle}"
                         Visibility="{x:Bind ViewModel.ShowsPasteBack, Mode=OneWay}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon
@@ -550,9 +554,9 @@
                     <!-- Icon only, like Regenerate and Refine; the tooltip is set in code. -->
                     <Button
                         x:Name="EditButton"
-                        VerticalAlignment="Stretch"
                         AutomationProperties.Name="Edit"
                         AllowFocusOnInteraction="False"
+                        Style="{StaticResource PanelIconButtonStyle}"
                         Visibility="{x:Bind ViewModel.ShowsEditButton, Mode=OneWay}">
                         <FontIcon
                             FontFamily="{ThemeResource SymbolThemeFontFamily}"
@@ -563,6 +567,7 @@
                         x:Name="DoneButton"
                         AutomationProperties.Name="Done"
                         AllowFocusOnInteraction="False"
+                        Style="{StaticResource PanelButtonStyle}"
                         Visibility="{x:Bind ViewModel.ShowsDoneButton, Mode=OneWay}">
                         <StackPanel Orientation="Horizontal" Spacing="6">
                             <FontIcon
@@ -575,9 +580,9 @@
                     <!-- Icon only, as on macOS (the row has no room for labels); the tooltips are set in code. -->
                     <Button
                         x:Name="RegenerateButton"
-                        VerticalAlignment="Stretch"
                         AutomationProperties.Name="Regenerate"
                         AllowFocusOnInteraction="False"
+                        Style="{StaticResource PanelIconButtonStyle}"
                         Visibility="{x:Bind ViewModel.ShowsRegenerate, Mode=OneWay}">
                         <FontIcon
                             FontFamily="{ThemeResource SymbolThemeFontFamily}"
@@ -586,10 +591,10 @@
                     </Button>
                     <Button
                         x:Name="RefineButton"
-                        VerticalAlignment="Stretch"
                         AutomationProperties.Name="Refine"
                         AllowFocusOnInteraction="False"
                         IsEnabled="{x:Bind ViewModel.RefineEnabled, Mode=OneWay}"
+                        Style="{StaticResource PanelIconButtonStyle}"
                         Visibility="{x:Bind ViewModel.ShowsRefine, Mode=OneWay}">
                         <FontIcon
                             FontFamily="{ThemeResource SymbolThemeFontFamily}"
@@ -623,17 +628,20 @@
                         x:Name="CloseAnywayButton"
                         HorizontalAlignment="Stretch"
                         AllowFocusOnInteraction="False"
-                        Content="Close Anyway" />
+                        Content="Close Anyway"
+                        Style="{StaticResource PanelButtonStyle}" />
                     <Button
                         x:Name="DisableConfirmButton"
                         HorizontalAlignment="Stretch"
                         AllowFocusOnInteraction="False"
-                        Content="Turn This Setting Off" />
+                        Content="Turn This Setting Off"
+                        Style="{StaticResource PanelButtonStyle}" />
                     <Button
                         x:Name="KeepOpenButton"
                         HorizontalAlignment="Stretch"
                         AllowFocusOnInteraction="False"
-                        Content="Keep Open" />
+                        Content="Keep Open"
+                        Style="{StaticResource PanelButtonStyle}" />
                 </StackPanel>
             </StackPanel>
 
@@ -667,6 +675,7 @@
                 <Button
                     x:Name="RetryButton"
                     AllowFocusOnInteraction="False"
+                    Style="{StaticResource PanelButtonStyle}"
                     Visibility="{x:Bind ViewModel.CanRetry, Mode=OneWay}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon
@@ -733,6 +742,7 @@
                     x:Name="ListenAgainButton"
                     AutomationProperties.Name="Listen again"
                     AllowFocusOnInteraction="False"
+                    Style="{StaticResource PanelButtonStyle}"
                     Visibility="{x:Bind ViewModel.ShowsListenAgain, Mode=OneWay}">
                     <StackPanel Orientation="Horizontal" Spacing="6">
                         <FontIcon
@@ -781,12 +791,14 @@
                     x:Name="IgnoreConfirmButton"
                     HorizontalAlignment="Stretch"
                     AllowFocusOnInteraction="False"
-                    Content="Ignore App" />
+                    Content="Ignore App"
+                    Style="{StaticResource PanelButtonStyle}" />
                 <Button
                     x:Name="IgnoreCancelButton"
                     HorizontalAlignment="Stretch"
                     AllowFocusOnInteraction="False"
-                    Content="Cancel" />
+                    Content="Cancel"
+                    Style="{StaticResource PanelButtonStyle}" />
             </StackPanel>
         </StackPanel>
     </StackPanel>

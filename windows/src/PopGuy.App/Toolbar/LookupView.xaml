@@ -72,7 +72,8 @@
             <Button
                 x:Name="ListenButton"
                 AutomationProperties.Name="Listen"
-                AllowFocusOnInteraction="False">
+                AllowFocusOnInteraction="False"
+                Style="{StaticResource PanelButtonStyle}">
                 <StackPanel Orientation="Horizontal" Spacing="6">
                     <Grid>
                         <FontIcon

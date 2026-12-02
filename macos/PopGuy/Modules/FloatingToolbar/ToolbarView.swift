@@ -158,6 +158,66 @@ private struct ToolbarControlStyle: ButtonStyle {
     }
 }
 
+// MARK: - PanelButtonStyle
+
+/// The panel's footer buttons (Copy, Paste back, Edit, Cancel, Run, Stop, …):
+/// an icon-only button is a circle (width = height), a labelled one a capsule,
+/// both exactly `height` tall so the two shapes line up in one row. Drawn by
+/// hand: the system bordered bezel can't be made round on macOS 13.
+struct PanelButtonStyle: ButtonStyle {
+    let height: CGFloat
+    var iconOnly: Bool = false
+    /// Accent fill with white content (the default action: Paste back, Run).
+    var prominent: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        StyledBody(configuration: configuration, height: height, iconOnly: iconOnly, prominent: prominent)
+    }
+
+    /// `@State` and the environment need a real View (see `ToolbarControlStyle`).
+    private struct StyledBody: View {
+        let configuration: Configuration
+        let height: CGFloat
+        let iconOnly: Bool
+        let prominent: Bool
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        var body: some View {
+            let shape = Capsule() // a circle when the frame is square (icon only)
+            sized(configuration.label)
+                .foregroundStyle(prominent ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary))
+                .background(shape.fill(fill))
+                .contentShape(shape)
+                .opacity(isEnabled ? 1 : 0.45)
+                .animation(ToolbarMetrics.hoverAnimation, value: isHovered)
+                .animation(ToolbarMetrics.hoverAnimation, value: configuration.isPressed)
+                .onHover { isHovered = $0 }
+        }
+
+        @ViewBuilder
+        private func sized(_ label: Configuration.Label) -> some View {
+            if iconOnly {
+                label.frame(width: height, height: height)
+            } else {
+                label
+                    .lineLimit(1)
+                    .padding(.horizontal, height * 0.45)
+                    .frame(height: height)
+            }
+        }
+
+        private var fill: Color {
+            let active = isEnabled && configuration.isPressed
+            let hovered = isEnabled && isHovered
+            if prominent {
+                return Color.accentColor.opacity(active ? 0.75 : (hovered ? 0.88 : 1))
+            }
+            return Color.primary.opacity(active ? 0.2 : (hovered ? 0.15 : 0.1))
+        }
+    }
+}
+
 // MARK: - ToolbarView
 
 struct ToolbarView: View {
@@ -833,9 +893,7 @@ struct ToolbarView: View {
             Label("Stop", systemImage: "stop.fill")
                 .font(footerButtonFont)
         }
-        .buttonStyle(.bordered)
-        .controlSize(.small)
-        .frame(minHeight: footerButtonHeight)
+        .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
         .frame(maxWidth: .infinity, alignment: .center)
     }
 
@@ -1186,8 +1244,7 @@ struct ToolbarView: View {
                             Label("Listen again", systemImage: "speaker.wave.2")
                                 .font(footerButtonFont)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
                         .padding(.top, z(2))
                     }
                 }
@@ -1260,14 +1317,12 @@ struct ToolbarView: View {
                 Button(action: onRun) {
                     Text("Run").font(footerButtonFont)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, prominent: true))
                 .disabled(text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button(action: onCancel) {
                     Text("Cancel").font(footerButtonFont)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
                 Spacer()
             }
         }
@@ -1280,14 +1335,14 @@ struct ToolbarView: View {
         }
     }
 
-    /// Font for the footer buttons (Copy / Paste back / Edit / Cancel). At zoom 1
-    /// this equals the small-control system font, so the row is unchanged; at
-    /// higher zoom the labels (and the bordered chrome that hugs them) grow with
-    /// the rest of the toolbar.
+    /// Font for the footer buttons (Copy / Paste back / Edit / Cancel): the
+    /// small-control system font, scaled with the toolbar's zoom.
     private var footerButtonFont: Font {
         .system(size: NSFont.smallSystemFontSize * zoom)
     }
 
+    /// Height of every footer button (`PanelButtonStyle`): the circle's
+    /// diameter and the capsule's height.
     private var footerButtonHeight: CGFloat {
         NSFont.smallSystemFontSize * zoom * 2
     }
@@ -1317,9 +1372,7 @@ struct ToolbarView: View {
                             .font(footerButtonFont)
                     }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .frame(minHeight: footerButtonHeight)
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
                 .disabled(speakPhase == .loading)
             }
 
@@ -1342,9 +1395,7 @@ struct ToolbarView: View {
                     }
                     .animation(.easeInOut(duration: 0.15), value: copyConfirmed)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .frame(minHeight: footerButtonHeight)
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
             }
 
             if !hidePasteBack, let source = viewModel.sourceElement, source.isEditable {
@@ -1354,9 +1405,7 @@ struct ToolbarView: View {
                     Label("Paste back", systemImage: "arrow.uturn.backward.circle")
                         .font(footerButtonFont)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-                .frame(minHeight: footerButtonHeight)
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, prominent: true))
                 .disabled(isPastingBack)
             }
 
@@ -1367,18 +1416,14 @@ struct ToolbarView: View {
                         Label("Done", systemImage: "checkmark")
                             .font(footerButtonFont)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .frame(minHeight: footerButtonHeight)
+                    .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
                     .disabled(isPastingBack)
                 } else {
                     Button { viewModel.beginEditing() } label: {
                         Image(systemName: "pencil")
                             .font(footerButtonFont)
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .frame(minHeight: footerButtonHeight)
+                    .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
                     .disabled(isPastingBack)
                     .toolbarTooltip("Edit", controlRadius: metrics.controlRadius)
                 }
@@ -1391,9 +1436,7 @@ struct ToolbarView: View {
                     Image(systemName: "arrow.clockwise")
                         .font(footerButtonFont)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .frame(minHeight: footerButtonHeight)
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
                 .disabled(isPastingBack)
                 .toolbarTooltip("Regenerate", controlRadius: metrics.controlRadius)
             }
@@ -1407,9 +1450,7 @@ struct ToolbarView: View {
                     Image(systemName: "text.bubble")
                         .font(footerButtonFont)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .frame(minHeight: footerButtonHeight)
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
                 .disabled(isPastingBack || viewModel.isRefineInputActive)
                 .toolbarTooltip("Refine", controlRadius: metrics.controlRadius)
             }
@@ -1424,9 +1465,7 @@ struct ToolbarView: View {
                 Label("Cancel", systemImage: "xmark")
                     .font(footerButtonFont)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .frame(minHeight: footerButtonHeight)
+            .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
             .disabled(isPastingBack)
         }
 
