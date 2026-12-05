@@ -305,6 +305,21 @@ On a failure after the tag push, what to do depends on whether the release is al
   Before the next release, if that check fails for the last shipped version (a fetched file with
   another version, or a 404), run the same command first; any other `gh api` failure is a stop.
 
+### Step A1b: Delete this Mac's orphan builds
+
+Last, once the release, the live feed and the cask are all out (the script refuses otherwise),
+delete the builds that pile up on this Mac. Never run it after a failed or partial release.
+
+```bash
+scripts/clean-local.sh
+```
+
+It deletes `build/windows-release/<v>` of every version but this one, `build/appcast-archives/`,
+`build/export/dmg-stage`, `build/export/PopGuy.app`, `build/ship-*.log` and stale `PopGuy-*`
+DerivedData folders (their `WorkspacePath` is gone). It keeps `build/PopGuy.xcarchive`, this
+version's zip, DMG and notes, and the main checkout's DerivedData. A failure here is reported in
+the summary, never a reason to touch the release. Report the size line it prints.
+
 ### Step A2: Print summary
 
 ```
@@ -314,6 +329,7 @@ Shipped PopGuy vX.Y.Z — one release, Latest:
             Appcast: https://popguy.coprimal.dev/appcast.xml
             Homebrew: brew install --cask coprimal/tap/popguy
   Windows — Setup.exe + Portable.zip for x64 and ARM64 (or: no changes, ships with the macOS update)
+  This Mac — orphan builds deleted: build/ {before} MB → {after} MB
 ```
 
 ---
