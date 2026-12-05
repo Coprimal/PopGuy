@@ -40,11 +40,20 @@ GA="$(find "$ARTIFACTS" -name generate_appcast 2>/dev/null | head -1)"
 echo "==> Generating appcast for v$VERSION"
 echo "    generate_appcast: $GA"
 
+# A FRESH folder with only the new zip and a copy of the root appcast.xml: generate_appcast
+# re-points every zip it finds at this version's tag, so older zips here would get URLs
+# that 404. Items of older versions come from the copied appcast.xml, URLs unchanged.
+rm -rf build/appcast-archives
 mkdir -p build/appcast-archives
 # Copy zip only — no .md notes file (keeps the in-app update prompt compact;
 # full release notes live on GitHub via --full-release-notes-url).
 cp "$ZIP" build/appcast-archives/
+[[ -f appcast.xml ]] && cp appcast.xml build/appcast-archives/
+# --maximum-deltas 0: deltas would be listed in the appcast but never uploaded.
+# --maximum-versions 0: keep every item (the default prunes to the last 3 versions).
 "$GA" build/appcast-archives/ \
+  --maximum-deltas 0 \
+  --maximum-versions 0 \
   --full-release-notes-url "https://github.com/Coprimal/PopGuy/releases" \
   --download-url-prefix "https://github.com/Coprimal/PopGuy/releases/download/v$VERSION/"
 cp build/appcast-archives/appcast.xml appcast.xml

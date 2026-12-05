@@ -10,13 +10,6 @@
             <sparkle:shortVersionString>1.4.17</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
             <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy-1.4.17.zip" length="22107636" type="application/octet-stream" sparkle:edSignature="cgWMp7kPa7G8LnpbMbdfgrMGJ8YUzf+FeD2uvJr+i5HWXUKnLcnT9JoKQxw8axSGyG4DNPsNubvOQhhnxZpmDQ=="/>
-            <sparkle:deltas>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy48-47.delta" sparkle:deltaFrom="47" length="655046" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="na5XXvz7u9DL3Z2eg7QdOk154KCpTmr/FXDUAw39a1WhltPQ2NHIn7bCK3WYQuC20Ylgyo2hFxkoqXTxITyQDg=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy48-46.delta" sparkle:deltaFrom="46" length="678110" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="q6F39QvYOIHMotYt34kAWDa/jRfQTPq0NvH1gGnLBy49s5TxXXAmCVGJjyKW5/5jVhUjRPBDtO1QsAaRlRgFCg=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy48-45.delta" sparkle:deltaFrom="45" length="1163414" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="Pnb4tPs53RUtNOplwqycPn28erZ+FX9xMcOQO+ZUZ73xD3Ya8+rBygdbOtZ+FBxEN8Ryim19vWGOGoe4MMiuBA=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy48-44.delta" sparkle:deltaFrom="44" length="1183658" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="sniy5mwX7hYgvh8e0B/GHaoGR5UzSRHoNGBV8Imqp9yJvnlKTvesYVfk6Wc71Rzf2PkBD9M+RE3cGpU9lhqTAg=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy48-43.delta" sparkle:deltaFrom="43" length="1194682" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="jyxmhwgayLCCMuLC9744z5Ima7PUJjTpElH8PQYAoLNpuwXmapFqTDv09EvTjlsGzzz3dskQ4zRBMp7kNB7HDA=="/>
-            </sparkle:deltas>
         </item>
         <item>
             <title>1.4.16</title>
@@ -25,14 +18,7 @@
             <sparkle:version>47</sparkle:version>
             <sparkle:shortVersionString>1.4.16</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy-1.4.16.zip" length="22101322" type="application/octet-stream" sparkle:edSignature="ymmi9PvSEVyTqgPLRAxM3mO8JdEtVfj3O98lLokSSS6vTkLfa2TYw+USaR+Yf4Sx6obVg7TARrEBAZv38ISQAQ=="/>
-            <sparkle:deltas>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.16/PopGuy47-46.delta" sparkle:deltaFrom="46" length="447958" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="NZC3b1zGLImhc9uMy056zfQFmZLRJ3lqNf//BgScTPdhZ88J2aa7S3eEW94yN+fNfImccRYfOicnBqQVEx10Aw=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.16/PopGuy47-45.delta" sparkle:deltaFrom="45" length="1087206" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="hiEbmqpS2XW0v6VMg0d1nN5LCUpKzg+MQGqoKkXZRpZP3UI2lnAcUWW8UM7rEDX7QipfWHtFpfq82SjEMLN/BA=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.16/PopGuy47-44.delta" sparkle:deltaFrom="44" length="1103858" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="GrDudT3vq5dAU7issa4GWhEDVBCJ94AskIjV3odcoyKlKQiKSA0dm5OlQaxypl2uaFaC9s73gARf2FZkqYjiAg=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.16/PopGuy47-43.delta" sparkle:deltaFrom="43" length="1117150" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="D/j8uZC7MDMIjkmTG/FOJUTzWK4t6f4Fm4uhqsRjHef3oK6lnwzQNT1nouHjhiVeEh31wi8aTUj/t5Jsb1wYDQ=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.16/PopGuy47-42.delta" sparkle:deltaFrom="42" length="1116350" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="+PiDJ3jZHG/3SATHL1/vbV14HEPVHcwjn7Zn2u2Bx8hPMtlvLLwFVWruknlGqEi6Vbq+qQtoBNJnBQuBHtWmDw=="/>
-            </sparkle:deltas>
+            <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.16/PopGuy-1.4.16.zip" length="22101322" type="application/octet-stream" sparkle:edSignature="ymmi9PvSEVyTqgPLRAxM3mO8JdEtVfj3O98lLokSSS6vTkLfa2TYw+USaR+Yf4Sx6obVg7TARrEBAZv38ISQAQ=="/>
         </item>
         <item>
             <title>1.4.15</title>
@@ -41,14 +27,7 @@
             <sparkle:version>46</sparkle:version>
             <sparkle:shortVersionString>1.4.15</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
-            <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.17/PopGuy-1.4.15.zip" length="22101643" type="application/octet-stream" sparkle:edSignature="6NdqPdbd2+mI6ILBZVG1hOyhvfmzlkZZEbzkXFsWD88jIzKmg7/4aw2CPRhZc6IuehjuU2JzMg8GGWYNossgBQ=="/>
-            <sparkle:deltas>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.15/PopGuy46-45.delta" sparkle:deltaFrom="45" length="1087478" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="nsM28m1SOxwQq7ZYYL+spEogGAfiTDCyAGV66cmn2OUYSjI/6RQp1yMEfMsxwpOAIc9CbD+yLjYKlA72gULLAA=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.15/PopGuy46-44.delta" sparkle:deltaFrom="44" length="1100262" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="p582SYj3NeyXau8Gjt2vnCGivfUiM6cVauCnR5ZHPTzP/80VxGtyTuHm6Ti/Gwm3ZsUJtG+pLjwKpz3g21IZDw=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.15/PopGuy46-43.delta" sparkle:deltaFrom="43" length="1119090" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="IB1oIOq/SG1FkSdcaoM7mgTHpmatnFOI62fIAi3DEIygi1jQEUgrNRMcoOMQUHgbhcBP98vzjVfR3zWY/CXOBA=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.15/PopGuy46-42.delta" sparkle:deltaFrom="42" length="1117038" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="tQLwB7shoeIHFA00WmLi3H7WwHzV2DEtxcegENp9mZwFFpTD5qO1R2kar2gmnCXUybY97hwJNV1jnjxAKg1+Dw=="/>
-                <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.15/PopGuy46-41.delta" sparkle:deltaFrom="41" length="1120826" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="977808" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="iDq4XimITWB840zDk6As9NMT6bPnlt54Rv/LoHNO+jEiwDQTHr4ltx1RQYKhk4FvjHHbRuNKqplbAWKKPnkzDA=="/>
-            </sparkle:deltas>
+            <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.4.15/PopGuy-1.4.15.zip" length="22101643" type="application/octet-stream" sparkle:edSignature="6NdqPdbd2+mI6ILBZVG1hOyhvfmzlkZZEbzkXFsWD88jIzKmg7/4aw2CPRhZc6IuehjuU2JzMg8GGWYNossgBQ=="/>
         </item>
     </channel>
 </rss>
