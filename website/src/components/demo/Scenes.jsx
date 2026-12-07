@@ -5,7 +5,6 @@ import {
   Undo2,
   X,
   Braces,
-  ClipboardPaste,
   Link2,
   MessageSquareText,
   Play,
@@ -149,25 +148,6 @@ export function OcrScene() {
         <div className="ocr-frame"><span className="ocr-scan" /></div>
       </div>
       <span className="pop-chip scene-ocr__chip"><ScanText aria-hidden="true" />3 lines captured</span>
-    </div>
-  );
-}
-
-export function ComposerScene() {
-  return (
-    <div className="scene scene-composer" aria-hidden="true">
-      <div className="term">
-        <p><span className="term__dim">~/app</span> claude</p>
-        <p className="term__dim">╭─ Ready when you are.</p>
-        <p>&gt; <span className="term__caret" /></p>
-      </div>
-      <div className="composer-card">
-        <p className="composer-card__title">Composer</p>
-        <p className="type-line" style={{ "--i": 0 }}>Refactor the settings store:</p>
-        <p className="type-line" style={{ "--i": 1 }}>  - split prefs from keys</p>
-        <p className="type-line" style={{ "--i": 2 }}>  - add tests for migration</p>
-        <span className="composer-card__send"><ClipboardPaste aria-hidden="true" />Send</span>
-      </div>
     </div>
   );
 }

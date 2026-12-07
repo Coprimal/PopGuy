@@ -16,9 +16,9 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Downloads } from "../components/Downloads";
+import { ComposerDemo } from "../components/demo/ComposerDemo";
 import { HeroDemo } from "../components/demo/HeroDemo";
 import {
-  ComposerScene,
   CustomScene,
   EmojiScene,
   HistoryScene,
@@ -83,22 +83,16 @@ const features = [
     Scene: SpeakScene
   },
   {
-    size: 3,
+    size: 2,
     title: "Screen text",
     text: "Grab text from anywhere on screen, even inside images.",
     Scene: OcrScene
   },
   {
-    size: 3,
+    size: 2,
     title: "Dictionary",
     text: "Look up any word without leaving what you read.",
     Scene: LookupScene
-  },
-  {
-    size: 4,
-    title: "Composer",
-    text: "Write long prompts for Claude Code, Codex, and Gemini CLI in a real editor window, then send them to the terminal.",
-    Scene: ComposerScene
   },
   {
     size: 2,
@@ -119,6 +113,27 @@ const features = [
     Scene: PlatformScene
   }
 ];
+
+function ComposerSection() {
+  return (
+    <section className="section container" id="composer" aria-labelledby="composer-title">
+      <div className="section-head reveal">
+        <p className="kicker">Composer</p>
+        <h2 id="composer-title">Long prompts deserve a real editor</h2>
+        <p>
+          Writing a long prompt in a terminal is cramped. Press Ctrl+G in Claude Code, Codex, or Gemini CLI and keep
+          writing in a PopGuy window, then send it back with one shortcut.
+        </p>
+      </div>
+      <div className="reveal">
+        <ComposerDemo />
+      </div>
+      <p className="composer-note">
+        Works with Claude Code, Codex, Gemini CLI, and git on macOS and Windows. Turn it on in Settings → Composer.
+      </p>
+    </section>
+  );
+}
 
 const providers = [
   {
@@ -238,6 +253,8 @@ export function HomePage() {
           ))}
         </div>
       </section>
+
+      <ComposerSection />
 
       <section className="section container" aria-labelledby="providers-title">
         <div className="section-head reveal">

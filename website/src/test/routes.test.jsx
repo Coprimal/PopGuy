@@ -84,6 +84,19 @@ describe("website routes", () => {
     expect(screen.queryByText("$10")).not.toBeInTheDocument();
   });
 
+  it("explains the Composer in its own section, outside the feature grid", () => {
+    renderAt("/");
+
+    const section = screen.getByRole("heading", { name: /real editor/, level: 2 }).closest("section");
+    // One animation with its own captions: no step list beside it that looks clickable.
+    expect(within(section).queryAllByRole("listitem")).toHaveLength(0);
+    // The typed text explains each step; under the windows there are only the shortcuts, as keycaps.
+    const legend = section.querySelector(".cdemo-legend");
+    const keys = [...legend.querySelectorAll("kbd")].map((key) => key.textContent).join("");
+    expect(legend.textContent).toBe(keys);
+    expect(screen.queryByRole("heading", { name: "Composer", level: 3 })).not.toBeInTheDocument();
+  });
+
   it("puts the Windows download first for a Windows visitor", () => {
     const userAgent = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
     Object.defineProperty(window.navigator, "userAgent", {

@@ -1773,116 +1773,6 @@ kbd {
   animation: hotkey-result 4.5s var(--ease-out) infinite;
 }
 
-/* Composer */
-
-.scene-composer {
-  position: relative;
-  width: min(100%, 27rem);
-  height: 8.6rem;
-}
-
-.term {
-  position: absolute;
-  inset: 0 5.5rem 0 1rem;
-  padding: 0.65rem 0.8rem;
-  border-radius: 0.7rem;
-  background: var(--color-code-bg);
-  color: var(--color-code-ink);
-  font-family: var(--font-outlier);
-  font-size: 0.72rem;
-}
-
-.term p {
-  margin: 0 0 0.3rem;
-}
-
-.term__dim {
-  color: #7d849d;
-}
-
-.term__caret {
-  display: inline-block;
-  width: 0.45rem;
-  height: 0.85rem;
-  vertical-align: -0.12rem;
-  background: #e4e4e7;
-  animation: blink 1s steps(1) infinite;
-}
-
-@keyframes blink {
-  50% {
-    opacity: 0;
-  }
-}
-
-.composer-card {
-  position: absolute;
-  right: 0.6rem;
-  bottom: 0.4rem;
-  width: 14rem;
-  padding: 0.6rem 0.75rem 0.7rem;
-  border: var(--rule);
-  border-radius: 0.75rem;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-float);
-  font-family: var(--font-outlier);
-  font-size: 0.68rem;
-}
-
-.composer-card p {
-  margin: 0 0 0.15rem;
-  white-space: pre;
-}
-
-.composer-card__title {
-  margin-bottom: 0.35rem !important;
-  color: var(--color-muted);
-  font-family: var(--font-body);
-  font-size: 0.66rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.type-line {
-  overflow: hidden;
-  animation: type 6s steps(28) infinite;
-  animation-delay: calc(var(--i) * 0.7s);
-}
-
-@keyframes type {
-  0% {
-    max-width: 0;
-  }
-  30%,
-  90% {
-    max-width: 100%;
-  }
-  100% {
-    max-width: 0;
-  }
-}
-
-.composer-card__send {
-  position: absolute;
-  right: 0.6rem;
-  bottom: 0.55rem;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  padding: 0.2rem 0.5rem;
-  border-radius: 0.4rem;
-  background: var(--mac-accent);
-  color: #fff;
-  font-family: var(--font-body);
-  font-size: 0.64rem;
-}
-
-.composer-card__send svg {
-  width: 0.7rem;
-  height: 0.7rem;
-}
-
 /* Emoji */
 
 .scene-emoji {
@@ -2099,6 +1989,428 @@ kbd {
     gap: 0.5rem;
     font-size: 10px;
   }
+}
+
+/* ---------- Composer (a terminal + Composer drawing with captions, in em like the hero demo) ---------- */
+
+.composer-note {
+  margin: var(--space-lg) 0 0;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  text-align: center;
+}
+
+.cdemo {
+  position: relative;
+  container-type: inline-size;
+}
+
+/* 46em wide (38em in a narrow column, where the windows overlap more); 1em ≈ 13 pt at most 15 px. */
+.cdemo__inner {
+  --cdemo-w: 46;
+  position: relative;
+  max-width: calc(var(--cdemo-w) * 1em);
+  height: 33em;
+  margin-inline: auto;
+  font-family: -apple-system, BlinkMacSystemFont, "Geist", system-ui, sans-serif;
+  font-size: min(15px, 100cqi / var(--cdemo-w));
+  color: var(--mac-text);
+}
+
+@container (max-width: 560px) {
+  .cdemo__inner {
+    --cdemo-w: 38;
+  }
+
+  .cdemo-term {
+    width: 34em !important;
+  }
+}
+
+/* Claude Code in a terminal: fixed dark colors in both themes, its orange only on the ✻ mark. */
+.cdemo-term {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: 36em;
+  height: 23em;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0.85em;
+  background: #18181b;
+  box-shadow: var(--shadow-float);
+  color: #e4e4e7;
+  transition: filter 400ms ease-out;
+}
+
+.cdemo-term.is-behind {
+  filter: brightness(0.7) saturate(0.8);
+}
+
+.cdemo-term__bar {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 2.3em;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #232326;
+}
+
+.cdemo-term__title {
+  color: #a1a1aa;
+  font-size: 0.92em;
+  font-weight: 600;
+}
+
+.cdemo-term__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  justify-content: flex-end;
+  gap: 0.7em;
+  min-height: 0;
+  padding: 0.9em 1.1em 0.7em;
+  font-family: var(--font-outlier);
+  font-size: 0.88em;
+  line-height: 1.5;
+}
+
+.cdemo-term__body p {
+  margin: 0;
+}
+
+.cdemo-term__welcome {
+  flex: none;
+  margin-bottom: auto;
+  padding: 0.45em 0.9em;
+  border: 1px solid #d97757;
+  border-radius: 0.5em;
+}
+
+.cdemo-term__star {
+  display: inline-block;
+  color: #d97757;
+}
+
+.cdemo-term__star--spin {
+  animation: cdemo-spin 1.6s linear infinite;
+}
+
+@keyframes cdemo-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.cdemo-term__dim {
+  color: #8b8b94;
+}
+
+.cdemo-term__line {
+  display: flex;
+  white-space: pre-wrap;
+}
+
+.cdemo-term__line > span:last-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cdemo-term__gutter {
+  flex: none;
+  width: 1.5em;
+  color: #a1a1aa;
+}
+
+.cdemo-term__sent {
+  flex: none;
+  padding: 0.35em 0.7em;
+  border-radius: 0.35em;
+  background: #2a2a2e;
+  color: #d4d4d8;
+}
+
+.cdemo-term__thinking {
+  flex: none;
+  color: #d97757;
+}
+
+.cdemo-term__prompt {
+  flex: none;
+  padding: 0.4em 0.7em;
+  border: 1px solid #52525b;
+  border-radius: 0.5em;
+}
+
+.cdemo-term__hint {
+  flex: none;
+  margin-top: -0.35em !important;
+  padding-left: 0.7em;
+  font-size: 0.9em;
+}
+
+.cdemo-caret {
+  display: inline-block;
+  width: 1.5px;
+  height: 1.15em;
+  margin-left: 1px;
+  vertical-align: -0.2em;
+  background: var(--mac-accent);
+  animation: blink 1s steps(1) infinite;
+}
+
+.cdemo-caret--block {
+  width: 0.6em;
+  background: #e4e4e7;
+}
+
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* PopGuy Composer (ComposerView: editor, divider, footer with the source hint and capsule buttons). */
+.cdemo-composer {
+  position: absolute;
+  top: 4em;
+  right: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  width: 31em;
+  height: 24em;
+  overflow: hidden;
+  border: 1px solid var(--mac-sep);
+  border-radius: 0.85em;
+  background: var(--mac-window);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08), 0 1.4em 3em -1em rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  transform: translateY(0.8em) scale(0.96);
+  transform-origin: 30% 20%;
+  transition: opacity 240ms ease-out, transform 420ms var(--ease-out);
+}
+
+.cdemo-composer.is-open {
+  opacity: 1;
+  transform: none;
+}
+
+.cdemo-composer .mock-window__bar {
+  flex: none;
+}
+
+.cdemo-composer__editor {
+  flex: 1;
+  min-height: 0;
+  padding: 0.75em 1.1em;
+  overflow: hidden;
+  font-size: 1.08em;
+  line-height: 1.42;
+}
+
+.cdemo-composer__editor p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.cdemo-composer__marker {
+  color: var(--mac-text-2);
+}
+
+/* The image strip (ComposerImageStrip): square tiles (48 pt in the app, a little larger here to read), above the
+ * footer. */
+.cdemo-strip {
+  display: flex;
+  flex: none;
+  padding: 0.6em 0.9em 0.45em;
+  border-top: 1px solid var(--mac-sep);
+}
+
+.cdemo-strip__tile {
+  position: relative;
+  display: block;
+  width: 4.6em;
+  height: 4.6em;
+  overflow: hidden;
+  border: 1px solid var(--mac-sep);
+  border-radius: 0.5em;
+  animation: cdemo-tile-in 380ms var(--ease-spring);
+}
+
+@keyframes cdemo-tile-in {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+}
+
+/* A tiny screenshot: a window with a title bar and two blocks. */
+.cdemo-strip__shot {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(160deg, #dfe6ef, #c9d3df);
+}
+
+.cdemo-strip__shot i {
+  position: absolute;
+  display: block;
+  border-radius: 0.12em;
+}
+
+.cdemo-strip__shot i:nth-child(1) {
+  inset: 0.45em 0.45em auto;
+  height: 0.4em;
+  background: #9aa6b4;
+}
+
+.cdemo-strip__shot i:nth-child(2) {
+  top: 1.05em;
+  left: 0.45em;
+  width: 1.5em;
+  height: 1.6em;
+  background: var(--mac-accent);
+  opacity: 0.75;
+}
+
+.cdemo-strip__shot i:nth-child(3) {
+  top: 1.05em;
+  right: 0.45em;
+  left: 2.15em;
+  height: 0.35em;
+  background: #fff;
+}
+
+.cdemo-strip__ribbon {
+  position: absolute;
+  right: 0.15em;
+  bottom: 0.15em;
+  display: flex;
+  max-width: calc(100% - 0.3em);
+  padding: 0.08em 0.3em;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 0.69em;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: pre;
+}
+
+.cdemo-strip__ribbon span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* One divider under the editor: the strip takes it when it shows. */
+.cdemo-strip + .cdemo-composer__foot {
+  border-top: 0;
+}
+
+.cdemo-composer__foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 0.6em;
+  padding: 0.75em 0.9em;
+  border-top: 1px solid var(--mac-sep);
+}
+
+.cdemo-composer__source {
+  overflow: hidden;
+  color: var(--mac-text-2);
+  font-size: 0.92em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.cdemo-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 2.15em;
+  padding: 0 0.95em;
+  border-radius: 999px;
+  background: var(--mac-button);
+  box-shadow: 0 0 0 0.5px var(--mac-button-edge), 0 1px 1px rgba(0, 0, 0, 0.08);
+  font-size: 0.92em;
+  white-space: nowrap;
+  transition: transform 110ms, filter 110ms;
+}
+
+.cdemo-btn--primary {
+  background: var(--mac-accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.cdemo-btn.is-pressed {
+  filter: brightness(0.85);
+  transform: scale(0.93);
+}
+
+/* Under the windows: the shortcut being pressed, as keycaps. */
+.cdemo-legend {
+  position: absolute;
+  top: 29.2em;
+  right: 0;
+  left: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.cdemo-legend__body {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  min-height: 3.3em;
+  margin: 0;
+  padding: 0.45em 0.6em;
+  border: var(--rule);
+  border-radius: 999px;
+  background: var(--color-surface);
+  box-shadow: var(--shadow-card);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-size: 1.05em;
+  font-weight: 500;
+  white-space: nowrap;
+  animation: cdemo-legend-in 320ms var(--ease-out);
+}
+
+@keyframes cdemo-legend-in {
+  from {
+    opacity: 0;
+    transform: translateY(0.35em);
+  }
+}
+
+.cdemo-key {
+  display: inline-grid;
+  place-items: center;
+  min-width: 2.1em;
+  height: 2.1em;
+  padding: 0 0.45em;
+  border: 1px solid var(--color-rule-strong);
+  border-radius: 0.45em;
+  background: var(--color-paper);
+  box-shadow: 0 2px 0 var(--color-rule-strong);
+  color: var(--color-ink);
+  font-family: var(--font-body);
+  font-size: 1.1em;
+  font-weight: 500;
+  transition: transform 90ms, box-shadow 90ms, border-color 90ms;
+}
+
+.cdemo-key.is-down {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 var(--color-rule-strong);
+  transform: translateY(2px);
 }
 
 /* ---------- Providers ---------- */
