@@ -273,6 +273,10 @@ struct ToolbarView: View {
     /// Gates the destructive "ignore this app" action behind user confirmation.
     @State private var isShowingIgnoreConfirmation = false
 
+    /// Where the Diff/Text toggle's thumb sits (true = under Text). Follows
+    /// `showImproveDiff` in its own animated transaction (see `improveDiffTabs`).
+    @State private var diffThumbOnText = false
+
     /// Overflow (burger) menu — native inline Menu (same pattern as Settings filters).
 
     @FocusState private var promptFieldFocused: Bool
@@ -1095,30 +1099,52 @@ struct ToolbarView: View {
         .clipped()
     }
 
-    /// Diff / Text toggle shown above Improve & Proofread results. The setter
-    /// defers the `@Published` write to the next runloop tick (like
-    /// `dictionaryProviderTabs`) — assigning synchronously inside the segmented
-    /// picker's selection binding mutates state during a view update, which trips
-    /// SwiftUI's "Publishing changes from within view updates" warning.
+    /// Diff / Text toggle shown above Improve & Proofread results: a capsule
+    /// track whose accent-filled capsule slides to the selected option. The two
+    /// options are equal width, so the thumb moves by one segment. The thumb
+    /// slides in a transaction of its own: in the toggle's transaction the
+    /// result body changes height and the panel resizes, and an animation there
+    /// also animated the row's (or the thumb's) position.
     private var improveDiffTabs: some View {
-        Picker(
-            "",
-            selection: Binding<Bool>(
-                get: { viewModel.showImproveDiff },
-                set: { newValue in
-                    Task { @MainActor in
-                        viewModel.showImproveDiff = newValue
-                    }
-                }
-            )
-        ) {
-            Text("Diff").tag(true)
-            Text("Text").tag(false)
+        HStack(spacing: 0) {
+            improveDiffTab("Diff", showsDiff: true)
+            improveDiffTab("Text", showsDiff: false)
         }
-        .pickerStyle(.segmented)
-        .labelsHidden()
-        .font(footerButtonFont)
+        .background(alignment: .leading) {
+            Capsule()
+                .fill(Color.accentColor)
+                .frame(width: diffTabWidth)
+                .offset(x: diffThumbOnText ? diffTabWidth : 0)
+        }
+        .onAppear { diffThumbOnText = !viewModel.showImproveDiff }
+        .onChange(of: viewModel.showImproveDiff) { showsDiff in
+            DispatchQueue.main.async {
+                withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85)) {
+                    diffThumbOnText = !showsDiff
+                }
+            }
+        }
+        .padding(z(2))
+        .background(Capsule().fill(Color.primary.opacity(0.1)))
         .fixedSize()
+    }
+
+    /// Width of each Diff/Text option (fits either word at the footer font).
+    private var diffTabWidth: CGFloat { z(44) }
+
+    private func improveDiffTab(_ title: String, showsDiff: Bool) -> some View {
+        let isSelected = viewModel.showImproveDiff == showsDiff
+        return Button {
+            viewModel.showImproveDiff = showsDiff
+        } label: {
+            Text(title)
+                .font(footerButtonFont)
+                .lineLimit(1)
+                .foregroundStyle(isSelected ? AnyShapeStyle(Color.white) : AnyShapeStyle(.primary))
+                .frame(width: diffTabWidth, height: footerButtonHeight - z(4))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     /// Aligns result content with the action-button labels above it

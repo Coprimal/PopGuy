@@ -418,24 +418,72 @@
                 Visibility="{x:Bind ViewModel.IsResult, Mode=OneWay}">
                 <local:LookupView x:Name="Lookup" Visibility="{x:Bind ViewModel.IsDictionaryResult, Mode=OneWay}" />
                 <!--
-                    Above the result as on macOS (the button row has no room); checked states are set in code, and
-                    so is the row's hint tooltip.
+                    Above the result as on macOS (the button row has no room): a capsule track whose accent capsule
+                    (DiffModeThumb) slides under the selected option. The two options are equal width so the thumb
+                    moves by one column; the thumb, the label colors and the row's hint tooltip are set in code.
                 -->
-                <StackPanel
+                <Grid
                     x:Name="DiffToggleRow"
+                    Height="32"
+                    Padding="2"
                     HorizontalAlignment="Left"
-                    Orientation="Horizontal"
-                    Spacing="2"
+                    Background="{ThemeResource ControlFillColorSecondaryBrush}"
+                    BorderBrush="{ThemeResource ControlStrokeColorSecondaryBrush}"
+                    BorderThickness="1"
+                    CornerRadius="16"
                     Visibility="{x:Bind ViewModel.IsDiffResult, Mode=OneWay}">
-                    <ToggleButton
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="56" />
+                        <ColumnDefinition Width="56" />
+                    </Grid.ColumnDefinitions>
+                    <!--
+                        Bottom to top: the buttons (their hover fill shows on the track), the thumb, which hides the
+                        selected button's hover fill, and the labels. Thumb and labels let clicks through.
+                    -->
+                    <Button
                         x:Name="DiffModeButton"
+                        Grid.Column="0"
+                        Padding="0"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
                         AllowFocusOnInteraction="False"
-                        Content="Diff" />
-                    <ToggleButton
+                        AutomationProperties.Name="Diff"
+                        CornerRadius="13"
+                        Style="{StaticResource SubtleButtonStyle}" />
+                    <Button
                         x:Name="TextModeButton"
+                        Grid.Column="1"
+                        Padding="0"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Stretch"
                         AllowFocusOnInteraction="False"
-                        Content="Text" />
-                </StackPanel>
+                        AutomationProperties.Name="Text"
+                        CornerRadius="13"
+                        Style="{StaticResource SubtleButtonStyle}" />
+                    <Border
+                        x:Name="DiffModeThumb"
+                        Background="{ThemeResource AccentFillColorDefaultBrush}"
+                        CornerRadius="13"
+                        IsHitTestVisible="False">
+                        <Border.RenderTransform>
+                            <TranslateTransform x:Name="DiffModeThumbOffset" />
+                        </Border.RenderTransform>
+                    </Border>
+                    <TextBlock
+                        x:Name="DiffModeLabel"
+                        Grid.Column="0"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        IsHitTestVisible="False"
+                        Text="Diff" />
+                    <TextBlock
+                        x:Name="TextModeLabel"
+                        Grid.Column="1"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        IsHitTestVisible="False"
+                        Text="Text" />
+                </Grid>
                 <ScrollViewer
                     MaxHeight="280"
                     VerticalScrollBarVisibility="Auto"

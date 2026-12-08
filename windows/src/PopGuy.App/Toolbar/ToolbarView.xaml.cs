@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Shapes;
 using PopGuy.Controls;
 using PopGuy.Core.Actions;
@@ -15,6 +16,7 @@ using PopGuy.Core.Text;
 using PopGuy.Core.Toolbar;
 using CoreVirtualKeyStates = Windows.UI.Core.CoreVirtualKeyStates;
 using VirtualKey = Windows.System.VirtualKey;
+using UISettings = Windows.UI.ViewManagement.UISettings;
 
 namespace PopGuy.Toolbar;
 
@@ -53,6 +55,8 @@ public sealed partial class ToolbarView : UserControl
     private readonly MarkdownView _markdownView;
     private ToolbarViewModel _viewModel = null!;
     private bool _closed;
+    private Storyboard? _diffThumbStoryboard;
+    private double _diffThumbTarget;
 
     /// <summary>The action row's buttons (the actions and the Translate picker): disabled while an action runs.</summary>
     private readonly List<Button> _rowButtons = [];
@@ -156,7 +160,7 @@ public sealed partial class ToolbarView : UserControl
             if (_viewModel is not null) _viewModel.PropertyChanged -= OnViewModelChanged;
             _viewModel = value;
             _viewModel.PropertyChanged += OnViewModelChanged;
-            SyncDiffMode();
+            SyncDiffMode(animate: false);
             RebuildActionRow();
             RebuildMenuList();
             SyncLookup();
@@ -746,12 +750,47 @@ public sealed partial class ToolbarView : UserControl
         if (ViewModel.IsDictionaryResult) Lookup.Show(ViewModel.DictionaryResults, ViewModel.IsDictionaryNotFound);
     }
 
-    /// <summary>The Diff/Text toggle shows the view model's choice (a click toggles a ToggleButton by itself).</summary>
-    private void SyncDiffMode()
+    /// <summary>
+    /// The Diff/Text toggle shows the view model's choice: the accent thumb slides under the selected option (moves at
+    /// once when <paramref name="animate"/> is false or Windows animations are off) and its label turns white.
+    /// </summary>
+    private void SyncDiffMode(bool animate = true)
     {
-        DiffModeButton.IsChecked = ViewModel.ShowDiff;
-        TextModeButton.IsChecked = !ViewModel.ShowDiff;
+        var showDiff = ViewModel.ShowDiff;
+        DiffModeLabel.Foreground = DiffModeLabelBrush(showDiff);
+        TextModeLabel.Foreground = DiffModeLabelBrush(!showDiff);
+
+        // The view model raises ShowDiff on every refresh: a slide already heading there keeps going.
+        var target = showDiff ? 0 : DiffToggleRow.ColumnDefinitions[0].Width.Value;
+        if (target == _diffThumbTarget) return;
+        _diffThumbTarget = target;
+        _diffThumbStoryboard?.Stop();
+        _diffThumbStoryboard = null;
+        if (!animate || !new UISettings().AnimationsEnabled)
+        {
+            DiffModeThumbOffset.X = target;
+            return;
+        }
+        var from = DiffModeThumbOffset.X;
+        // The base value is the end position, so a stopped slide leaves the thumb there.
+        DiffModeThumbOffset.X = target;
+        var slide = new DoubleAnimation
+        {
+            From = from,
+            To = target,
+            Duration = TimeSpan.FromMilliseconds(250),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        Storyboard.SetTarget(slide, DiffModeThumbOffset);
+        Storyboard.SetTargetProperty(slide, "X");
+        var storyboard = new Storyboard();
+        storyboard.Children.Add(slide);
+        _diffThumbStoryboard = storyboard;
+        storyboard.Begin();
     }
+
+    private static Brush DiffModeLabelBrush(bool selected) =>
+        (Brush)Application.Current.Resources[selected ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"];
 
     // Clicks.
 
