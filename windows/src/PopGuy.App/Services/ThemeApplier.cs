@@ -1,6 +1,5 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using PopGuy.Core.Settings;
 
@@ -14,9 +13,9 @@ namespace PopGuy.Services;
 /// <list type="bullet">
 /// <item><see cref="Attach"/> themes a window's root from the setting and follows its changes until the window closes.
 /// Before <see cref="Initialize"/> it applies the system theme (Default), and re-applies once the store is set.</item>
-/// <item><see cref="Apply(ContentDialog, FrameworkElement)"/>, <see cref="Apply(FrameworkElement, FrameworkElement)"/>
-/// and <see cref="Hook"/> copy an owner element's actual theme to a dialog, a popup's child or a flyout's popups, which
-/// are not inside the window root's tree.</item>
+/// <item><see cref="Apply(ContentDialog, FrameworkElement)"/> and <see cref="Apply(FrameworkElement, FrameworkElement)"/>
+/// copy an owner element's actual theme to a dialog or a popup's child, which are not inside the window root's tree.
+/// Flyouts need nothing: they take the theme of the element they open from.</item>
 /// <item><see cref="Brush(string, FrameworkElement)"/> and <see cref="ThemeValue{T}"/> read a theme resource for an element's actual theme in code:
 /// the app-level lookup keeps the theme the app started in (the system's), not the root's forced one.</item>
 /// </list>
@@ -71,31 +70,6 @@ internal static class ThemeApplier
     /// <summary>Gives a popup's child <paramref name="owner"/>'s actual theme; call before opening the popup. UI thread.</summary>
     public static void Apply(FrameworkElement popupChild, FrameworkElement owner) =>
         popupChild.RequestedTheme = owner.ActualTheme;
-
-    /// <summary>
-    /// Gives each popup that <paramref name="flyout"/> opens <paramref name="owner"/>'s actual theme, at every opening:
-    /// the popups open in the owner's XAML root just before the flyout opens are noted, and every popup open there once
-    /// it has opened that was not in that list is themed (so it works for any flyout type, without knowing its
-    /// presenter). A submenu that opens later is not themed. Call once per flyout. UI thread.
-    /// </summary>
-    public static void Hook(FlyoutBase flyout, FrameworkElement owner)
-    {
-        var before = new HashSet<Popup>();
-        flyout.Opening += (_, _) =>
-        {
-            before.Clear();
-            if (owner.XamlRoot is { } root) before.UnionWith(VisualTreeHelper.GetOpenPopupsForXamlRoot(root));
-        };
-        flyout.Opened += (_, _) =>
-        {
-            if (owner.XamlRoot is not { } root) return;
-            foreach (var popup in VisualTreeHelper.GetOpenPopupsForXamlRoot(root))
-            {
-                if (!before.Contains(popup) && popup.Child is FrameworkElement child) child.RequestedTheme = owner.ActualTheme;
-            }
-            before.Clear();
-        };
-    }
 
     /// <summary>
     /// The theme brush <paramref name="key"/> for <paramref name="element"/>'s actual theme: the app-level lookup when

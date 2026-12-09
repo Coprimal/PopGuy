@@ -53,14 +53,60 @@ public sealed record HistoryRecord
     /// <summary>The output text, or a preview when <see cref="Truncated"/>; "" on failure.</summary>
     [JsonPropertyName("output")] public required string Output { get; init; }
 
-    /// <summary>True when the input or output was shortened to a preview. Set by <see cref="HistoryStore.Record"/>.</summary>
+    /// <summary>
+    /// True when the input or output, or any follow-up turn's text, was shortened to a preview. Set by
+    /// <see cref="HistoryStore.Record"/> and <see cref="HistoryStore.AppendFollowUp"/>.
+    /// </summary>
     [JsonPropertyName("truncated")] public bool Truncated { get; init; }
 
-    private static DateTime WholeSecondsUtcNow()
+    /// <summary>Follow-up turns run on this record's result, in order. Null when there are none and in older files.</summary>
+    [JsonPropertyName("followUps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FollowUpTurn>? FollowUps { get; init; }
+
+    internal static DateTime WholeSecondsUtcNow()
     {
         var now = DateTime.UtcNow;
         return now.AddTicks(-(now.Ticks % TimeSpan.TicksPerSecond));
     }
+}
+
+/// <summary>
+/// One Follow-up turn appended to a <see cref="HistoryRecord"/> (macOS <c>FollowUpTurnRecord</c>), with the macOS JSON
+/// keys: a typed instruction or an action button run on the previous result. Input and output follow the parent
+/// record's preview rule.
+/// </summary>
+public sealed record FollowUpTurn
+{
+    /// <summary>The typed instruction; null when the turn was an action button.</summary>
+    [JsonPropertyName("instruction")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Instruction { get; init; }
+
+    /// <summary>The action's name for an action-button turn; null for a typed instruction.</summary>
+    [JsonPropertyName("actionName")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ActionName { get; init; }
+
+    /// <summary>The text the turn ran on, or a preview.</summary>
+    [JsonPropertyName("input")] public required string Input { get; init; }
+
+    /// <summary>The turn's result, or a preview; "" on failure.</summary>
+    [JsonPropertyName("output")] public required string Output { get; init; }
+
+    [JsonPropertyName("providerKind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProviderKind? ProviderKind { get; init; }
+
+    [JsonPropertyName("model")] public required string Model { get; init; }
+    [JsonPropertyName("success")] public required bool Success { get; init; }
+
+    [JsonPropertyName("errorMessage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ErrorMessage { get; init; }
+
+    /// <summary>When the turn finished, in UTC to the second (written as ISO-8601).</summary>
+    [JsonPropertyName("timestamp")] public DateTime Timestamp { get; init; } = HistoryRecord.WholeSecondsUtcNow();
 }
 
 /// <summary>
@@ -89,7 +135,9 @@ public sealed class HistoryStore
         _records = Load();
     }
 
-    /// <summary>A record was added or deleted, or the history was cleared. Raised outside the store's lock.</summary>
+    /// <summary>
+    /// A record was added, deleted or given a follow-up turn, or the history was cleared. Raised outside the store's lock.
+    /// </summary>
     public event EventHandler? Changed;
 
     /// <summary>A snapshot of the records, newest first.</summary>
@@ -104,9 +152,9 @@ public sealed class HistoryStore
 
     /// <summary>
     /// Adds a finished run as the newest record and saves in the background. With <paramref name="storeFullText"/> off
-    /// (the historyStoreFullText setting), long input and output are kept as a first/last preview.
+    /// (the historyStoreFullText setting), long input and output are kept as a first/last preview. Returns the record's id.
     /// </summary>
-    public void Record(HistoryRecord record, bool storeFullText)
+    public Guid Record(HistoryRecord record, bool storeFullText)
     {
         var input = storeFullText ? record.Input : Preview(record.Input);
         var output = storeFullText ? record.Output : Preview(record.Output);
@@ -122,6 +170,41 @@ public sealed class HistoryStore
             _records.Insert(0, stored);
             if (_records.Count > MaxEntries)
                 _records.RemoveRange(MaxEntries, _records.Count - MaxEntries);
+            QueueWriteLocked();
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+        return stored.Id;
+    }
+
+    /// <summary>
+    /// Appends <paramref name="turn"/> to the record with <paramref name="id"/> and saves; does nothing when that record is
+    /// gone. With <paramref name="storeFullText"/> off, the instruction, input and output get the same preview as
+    /// <see cref="Record"/>, and the record is marked <see cref="HistoryRecord.Truncated"/> when one was shortened.
+    /// </summary>
+    public void AppendFollowUp(Guid id, FollowUpTurn turn, bool storeFullText)
+    {
+        var instruction = storeFullText || turn.Instruction is null ? turn.Instruction : Preview(turn.Instruction);
+        var input = storeFullText ? turn.Input : Preview(turn.Input);
+        var output = storeFullText ? turn.Output : Preview(turn.Output);
+        var stored = turn with
+        {
+            Instruction = instruction,
+            Input = input,
+            Output = output,
+            ErrorMessage = turn.ErrorMessage is { } error ? Prefix(error, ErrorMaxChars) : null,
+        };
+        var shortened = instruction != turn.Instruction || input != turn.Input || output != turn.Output;
+        lock (_gate)
+        {
+            var index = _records.FindIndex(record => record.Id == id);
+            if (index < 0)
+                return;
+            var record = _records[index];
+            _records[index] = record with
+            {
+                FollowUps = [.. record.FollowUps ?? [], stored],
+                Truncated = record.Truncated || shortened,
+            };
             QueueWriteLocked();
         }
         Changed?.Invoke(this, EventArgs.Empty);

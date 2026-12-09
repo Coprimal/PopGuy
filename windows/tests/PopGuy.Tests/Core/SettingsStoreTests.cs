@@ -264,6 +264,35 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Empty(new SettingsStore(_paths).Current.PrincipalActionIds!);
     }
 
+    // macOS followUpActionsDefaultToFirstThreeEligible: with no follow-up actions stored, the buttons are the first 3
+    // button-eligible actions in toolbar order. Prompt, Look up and Speak lead the toolbar, so none of them may be one.
+    [Fact]
+    public void UnsetFollowUpActionsDefaultToTheFirst3ButtonEligibleInToolbarOrder()
+    {
+        WriteSettingsFile("""{ "promptEnabled": true, "dictionaryConfig": { "isEnabled": true } }""");
+        var store = new SettingsStore(_paths);
+        store.Update(s => s with
+        {
+            ActionOrder =
+            [
+                ActionIdentifier.Builtin(ActionKind.Prompt), ActionIdentifier.Builtin(ActionKind.Translate),
+                ActionIdentifier.Dictionary, ActionIdentifier.Speak, ActionIdentifier.Builtin(ActionKind.Improve),
+                ActionIdentifier.Builtin(ActionKind.Shorten), ActionIdentifier.Builtin(ActionKind.Proofread),
+            ],
+        });
+        var current = store.Current;
+        Assert.Null(current.FollowUpActionIds);
+        Assert.Equal(
+            [ActionIdentifier.Builtin(ActionKind.Prompt), ActionIdentifier.Builtin(ActionKind.Translate),
+                ActionIdentifier.Dictionary, ActionIdentifier.Speak],
+            ToolbarLayout.PrincipalOrdered(current).Take(4));
+
+        Assert.Equal(
+            [ActionIdentifier.Builtin(ActionKind.Translate), ActionIdentifier.Builtin(ActionKind.Improve),
+                ActionIdentifier.Builtin(ActionKind.Shorten)],
+            current.EffectiveFollowUpActionIds());
+    }
+
     // ToolbarLayoutEditTests.moreToToolbarAtIndex: a More action dragged to the toolbar lands at that index.
     [Fact]
     public void MoveFromMoreToToolbarLandsAtTheIndex()

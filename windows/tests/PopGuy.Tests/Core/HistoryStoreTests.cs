@@ -100,6 +100,81 @@ public sealed class HistoryStoreTests : IDisposable
         await store.FlushAsync();
     }
 
+    // Follow-up turns (macOS HistoryStoreTests, file format): files written before Follow-up have no followUps key.
+    [Fact]
+    public void FileWithoutFollowUpsLoadsEveryRecord()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_paths.HistoryFile)!);
+        File.WriteAllText(_paths.HistoryFile, $$"""
+            [
+              {"id":"{{Guid.NewGuid()}}","timestamp":"2026-10-01T12:00:00Z","actionName":"Improve",
+               "providerKind":"anthropic","model":"claude-sonnet-4-6","sourceBundleID":"notepad.exe",
+               "sourceAppName":"Notepad","durationMs":120,"success":true,"input":"a","output":"b","truncated":false},
+              {"id":"{{Guid.NewGuid()}}","timestamp":"2026-10-01T11:00:00Z","actionName":"Translate",
+               "providerKind":"deepl","model":"default","durationMs":80,"success":false,
+               "errorMessage":"Quota exceeded","input":"c","output":"","truncated":false}
+            ]
+            """);
+
+        var records = new HistoryStore(_paths).Records;
+
+        Assert.Equal(["Improve", "Translate"], records.Select(r => r.ActionName));
+        Assert.All(records, r => Assert.Null(r.FollowUps));
+    }
+
+    [Fact]
+    public async Task AppendedFollowUpTurnSurvivesAReload()
+    {
+        var store = new HistoryStore(_paths);
+        var id = store.Record(Run("world"), storeFullText: true);
+        // Whole seconds: the file stores ISO-8601 dates without fractions.
+        var turn = new FollowUpTurn
+        {
+            Instruction = "make it formal",
+            Input = "world",
+            Output = "Greetings.",
+            ProviderKind = ProviderKind.Anthropic,
+            Model = "claude-sonnet-4-6",
+            Success = true,
+            Timestamp = new DateTime(2027, 1, 15, 8, 0, 0, DateTimeKind.Utc),
+        };
+        store.AppendFollowUp(id, turn, storeFullText: true);
+        await store.FlushAsync();
+
+        var reloaded = Assert.Single(new HistoryStore(_paths).Records);
+
+        // HistoryRecord compares FollowUps by reference: compare the turn itself (a record of plain values).
+        Assert.Equal(id, reloaded.Id);
+        Assert.Equal(turn, Assert.Single(reloaded.FollowUps!));
+        Assert.False(reloaded.Truncated);
+    }
+
+    [Fact]
+    public async Task PreviewOnlyHistoryShortensALongFollowUpInstructionAndFlagsTruncated()
+    {
+        var store = new HistoryStore(_paths);
+        var id = store.Record(Run("short input"), storeFullText: false);
+        var longInstruction = string.Join(" ", Enumerable.Range(1, 60).Select(i => $"word{i}"));
+        Assert.False(store.Records[0].Truncated);
+
+        store.AppendFollowUp(id, new FollowUpTurn
+        {
+            Instruction = longInstruction,
+            Input = "short input",
+            Output = "short output",
+            ProviderKind = ProviderKind.Anthropic,
+            Model = "claude-sonnet-4-6",
+            Success = true,
+        }, storeFullText: false);
+        await store.FlushAsync();
+
+        var record = Assert.Single(store.Records);
+        var stored = Assert.Single(record.FollowUps!).Instruction!;
+        Assert.Contains(" … ", stored);
+        Assert.True(stored.Length < longInstruction.Length);
+        Assert.True(record.Truncated);
+    }
+
     // Fuzzy subsequence (macOS HistoryView.fuzzyMatches): in order, case-insensitive, whitespace in the query ignored.
     [Theory]
     [InlineData("q B f", true)]

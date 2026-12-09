@@ -52,6 +52,13 @@ public sealed record ActionRequest(EngineAction Action, string Input, ProviderKi
 
     /// <summary>Turns the run into a refine of a previous result.</summary>
     public FollowUp? FollowUp { get; init; }
+
+    /// <summary>
+    /// A typed Follow-up instruction, used as the system prompt exactly as given: no token expansion and no selection
+    /// guard, and <see cref="ActionRequest.Input"/> is sent unchanged. The global prompt and Preserve formatting still
+    /// apply; <see cref="Action"/> then only supplies the provider options. Never combined with <see cref="FollowUp"/>.
+    /// </summary>
+    public string? LiteralPrompt { get; init; }
 }
 
 /// <summary>
@@ -93,7 +100,7 @@ public sealed class ActionEngine(ProviderFactory factory, Func<ProviderKind, str
 
     // The tag that wraps the selection in a {{text}} prompt. A selection that names the tag itself gets a numbered one,
     // so it can never close its own block.
-    private static string SelectionTag(string input)
+    internal static string SelectionTag(string input)
     {
         var tag = "selected_text";
         for (var suffix = 2; input.Contains(tag, StringComparison.OrdinalIgnoreCase); suffix++)
@@ -158,13 +165,23 @@ public sealed class ActionEngine(ProviderFactory factory, Func<ProviderKind, str
         // system prompt only says what the tags hold: it is a complete user request, and the untrusted selection stays
         // in the lower-authority role. Without the tags the model cannot tell where the selection starts and ends
         // ("Translate {{text}} to English" on a selection that reads like an instruction).
-        var tag = SelectionTag(request.Input);
-        var (expanded, consumedText) =
-            PromptTemplate.Expand(rawSystemPrompt, $"<{tag}>\n{request.Input}\n</{tag}>", request.Context);
-        string? systemPrompt = consumedText
-            ? SelectionFrame(tag)
-            : isUserAuthored ? CustomSelectionGuard + "\n\n" + expanded : expanded;
-        var input = consumedText ? expanded : request.Input;
+        // A literal prompt is plain text: it skips expansion (a "{{text}}" in it stays literal) and the guard.
+        string? systemPrompt;
+        string input;
+        if (request.LiteralPrompt is { } literal)
+        {
+            (systemPrompt, input) = (literal, request.Input);
+        }
+        else
+        {
+            var tag = SelectionTag(request.Input);
+            var (expanded, consumedText) =
+                PromptTemplate.Expand(rawSystemPrompt, $"<{tag}>\n{request.Input}\n</{tag}>", request.Context);
+            systemPrompt = consumedText
+                ? SelectionFrame(tag)
+                : isUserAuthored ? CustomSelectionGuard + "\n\n" + expanded : expanded;
+            input = consumedText ? expanded : request.Input;
+        }
 
         // After expansion, so the instruction and the previous result are never expanded.
         if (request.FollowUp is { } followUp)

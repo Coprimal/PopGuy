@@ -112,6 +112,12 @@ public sealed class ToolbarSession(
     private ToolbarRun? _lastRun;
     private ProviderKind? _lastKind;
 
+    // The history name of the last provider run (Resolved.ActionName), for the Follow-up seed.
+    private string? _lastActionName;
+
+    // The history record of the result shown (macOS historyRecordID); cleared by every new run and Stop.
+    private Guid? _lastHistoryId;
+
     // The text inputs (macOS isPromptInputActive, isRefineInputActive, isEditing). The drafts are the App's.
     private bool _promptInputActive;
     private bool _refineInputActive;
@@ -221,6 +227,50 @@ public sealed class ToolbarSession(
         {
             lock (_gate)
                 return _lookupNotFound;
+        }
+    }
+
+    /// <summary>
+    /// The id of the history record written for the provider result shown, so a Follow-up can append its turns; null
+    /// while running, after a run that wrote no history (history off, ignored source), after Stop, and for
+    /// scripts and lookups. A new run or Stop (a new selection) clears it, so it always belongs to the current result.
+    /// </summary>
+    public Guid? LastHistoryId
+    {
+        get
+        {
+            lock (_gate)
+                return _lastHistoryId;
+        }
+    }
+
+    /// <summary>
+    /// The snapshot a Follow-up window starts from (macOS <c>followUpSeed</c>): null unless the state is a finished
+    /// provider result of a seed-eligible action (<see cref="FollowUpTranscript.IsSeedEligible"/>). Its first message
+    /// is exactly what Copy copies (<see cref="CopyText"/>).
+    /// </summary>
+    /// <param name="canPasteBack">The source is an editable field of a known app (the App's Paste back rule); Core
+    /// holds no window or process, so the App also keeps the source app it captured for this run.</param>
+    public FollowUpSeed? TryGetFollowUpSeed(bool canPasteBack)
+    {
+        var customActions = settings().CustomActions;
+        lock (_gate)
+        {
+            if (_state is not ToolbarState.Result || _lookupAction is not null || _lastRun is not { } run
+                || _lastKind is null || _lastActionName is not { } actionName
+                || !FollowUpTranscript.IsSeedEligible(run.Action, customActions))
+                return null;
+            return new FollowUpSeed(run.Text, CopyTextLocked(), actionName)
+            {
+                IsDiffCapable = IsDiffAction(run.Action),
+                SourceExeName = run.SourceExeName,
+                SourceAppName = run.SourceAppName,
+                SourceDomain = run.SourceDomain,
+                TargetLanguage = run.TargetLanguage,
+                LanguageName = run.LanguageName,
+                CanPasteBack = canPasteBack,
+                HistoryId = _lastHistoryId,
+            };
         }
     }
 
@@ -434,6 +484,7 @@ public sealed class ToolbarSession(
             CancelLocked();
             _lastRun = null;
             _lastKind = null;
+            _lastActionName = null;
             _state = new ToolbarState.Result(text);
             ClearDiffLocked();
             ClearLookupLocked();
@@ -477,6 +528,7 @@ public sealed class ToolbarSession(
             ct = _cts.Token;
             _lastRun = run;
             _lastKind = resolved.Kind;
+            _lastActionName = resolved.ActionName;
             _state = new ToolbarState.Running("");
             _editing = false;
             _refineInputActive = false;
@@ -506,6 +558,7 @@ public sealed class ToolbarSession(
             ct = _cts.Token;
             _lastRun = run;
             _lastKind = null;
+            _lastActionName = null;
             _state = new ToolbarState.Running("");
             _editing = false;
             _refineInputActive = false;
@@ -600,6 +653,7 @@ public sealed class ToolbarSession(
             ct = _cts.Token;
             _lastRun = run;
             _lastKind = null;
+            _lastActionName = null;
             _state = new ToolbarState.Running("");
             _editing = false;
             _refineInputActive = false;
@@ -735,10 +789,11 @@ public sealed class ToolbarSession(
         return new(custom.SpeakSettings.DefaultAccent, custom.SpeakSettings, custom.TtsConfig);
     }
 
-    private sealed record Resolved(EngineAction Action, string ActionName, ProviderKind Kind, string Model, string Language);
+    internal sealed record Resolved(EngineAction Action, string ActionName, ProviderKind Kind, string Model, string Language);
 
-    // The EngineAction mapping of macOS ActionEngineHandler (Phase 6 → 8 follow-up).
-    private static Resolved? Resolve(ToolbarRun run, AppSettings s)
+    // The EngineAction mapping of macOS ActionEngineHandler (Phase 6 → 8 follow-up); a Follow-up action button resolves
+    // through it too, so it runs exactly as on the toolbar.
+    internal static Resolved? Resolve(ToolbarRun run, AppSettings s)
     {
         var target = run.TargetLanguage ?? s.DefaultTargetLanguage;
         var language = run.LanguageName ?? target;
@@ -817,7 +872,7 @@ public sealed class ToolbarSession(
             var text = ActionEngine.StripWrappingQuotes(buffer.ToString(), run.Text);
             final = new ToolbarState.Result(text);
             // Improve and Proofread show what changed (their output mirrors the input); custom actions never do.
-            if (run.Action is { Type: ActionIdentifierType.Builtin, BuiltinKind: ActionKind.Improve or ActionKind.Proofread })
+            if (IsDiffAction(run.Action))
                 diff = DiffAlgorithm.Diff(run.Text, text);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -830,6 +885,8 @@ public sealed class ToolbarSession(
             final = new ToolbarState.Error(error);
         }
 
+        // The record's id is set with the result, under the generation guard, so the seed never sees a stale one.
+        Guid? recordId = s.HistoryEnabled && !run.SkipHistory ? Guid.NewGuid() : null;
         lock (_gate)
         {
             if (generation != _generation)
@@ -838,15 +895,17 @@ public sealed class ToolbarSession(
             _diff = diff;
             _rejected = new HashSet<int>();
             _edited = final is ToolbarState.Result finished ? finished.Text : "";
+            _lastHistoryId = recordId;
             _cts?.Dispose();
             _cts = null;
         }
         Changed?.Invoke();
 
-        if (s.HistoryEnabled && !run.SkipHistory)
+        if (recordId is { } id)
         {
             history.Record(new HistoryRecord
             {
+                Id = id,
                 ActionName = resolved.ActionName,
                 ProviderKind = resolved.Kind,
                 Model = resolved.Model,
@@ -877,6 +936,9 @@ public sealed class ToolbarSession(
         if (_state is not ToolbarState.Result) return "";
         return _diff.Count == 0 ? _edited : DiffHunks.Merged(_diff, _rejected);
     }
+
+    private static bool IsDiffAction(ActionIdentifier action) =>
+        action is { Type: ActionIdentifierType.Builtin, BuiltinKind: ActionKind.Improve or ActionKind.Proofread };
 
     private bool IsResultEditableLocked() => _state is ToolbarState.Result && _diff.Count == 0 && _lookupAction is null;
 
@@ -913,6 +975,7 @@ public sealed class ToolbarSession(
     private void CancelLocked()
     {
         _generation++;
+        _lastHistoryId = null;
         _cts?.Cancel();
         _cts = null;
     }

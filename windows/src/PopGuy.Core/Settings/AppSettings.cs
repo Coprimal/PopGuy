@@ -173,6 +173,30 @@ public sealed record AppSettings
     public string AppTheme { get => _appTheme; init => _appTheme = NormalizeAppTheme(value); }
     private readonly string _appTheme = "system";
 
+    // Follow-up (macOS SettingsStore, Follow-up).
+    [JsonPropertyName("followUpEnabled")] public bool FollowUpEnabled { get; init; } = true;
+
+    /// <summary>What a Follow-up message sends: the last result only (default) or the whole conversation.</summary>
+    [JsonPropertyName("followUpSendMode")] public FollowUpSendMode FollowUpSendMode { get; init; } = FollowUpSendMode.LastMessage;
+
+    /// <summary>The provider for typed Follow-up instructions; null falls back to the Prompt action's config.</summary>
+    [JsonPropertyName("followUpProviderKind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ProviderKind? FollowUpProviderKind { get; init; }
+
+    /// <summary>The model for typed Follow-up instructions; null or empty falls back to the Prompt action's config.</summary>
+    [JsonPropertyName("followUpModel")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FollowUpModel { get; init; }
+
+    /// <summary>
+    /// The Follow-up window's action buttons as stored; read <see cref="EffectiveFollowUpActionIds"/>. Null means the
+    /// defaults; empty is the user's choice of no buttons.
+    /// </summary>
+    [JsonPropertyName("followUpActionIDs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ActionIdentifier>? FollowUpActionIds { get; init; }
+
     // History (§1.9).
     [JsonPropertyName("historyEnabled")] public bool HistoryEnabled { get; init; } = true;
     [JsonPropertyName("historyStoreFullText")] public bool HistoryStoreFullText { get; init; } = true;
@@ -181,6 +205,38 @@ public sealed record AppSettings
     [JsonExtensionData] public Dictionary<string, JsonElement>? UnknownKeys { get; init; }
 
     private static string NormalizeAppTheme(string? value) => value is "light" or "dark" ? value : "system";
+
+    /// <summary>Most action buttons a Follow-up window shows.</summary>
+    public const int FollowUpActionLimit = 5;
+
+    /// <summary>
+    /// The provider and model for typed Follow-up instructions: the chosen Follow-up provider and model when both are
+    /// set and can follow an instruction, else the Prompt action's config when it can, else null (the window then
+    /// disables its input). DeepL and Google Translate never can (the toolbar Refine guard); Windows has no
+    /// completion-only local model, so the macOS check for one has no equivalent here.
+    /// </summary>
+    public ActionConfig? EffectiveFollowUpConfig()
+    {
+        if (FollowUpProviderKind is { } kind && !string.IsNullOrEmpty(FollowUpModel) && kind.UsesModel())
+            return new ActionConfig(ActionKind.Prompt, kind, FollowUpModel);
+        return PromptConfig.ProviderKind.UsesModel() ? PromptConfig : null;
+    }
+
+    /// <summary>
+    /// The Follow-up window's action buttons. A stored list drops duplicates, deleted and ineligible actions, capped at
+    /// <see cref="FollowUpActionLimit"/>. With none stored: the first 3 eligible actions in the order the toolbar shows
+    /// them (enabled inline actions, then enabled More actions).
+    /// </summary>
+    public IReadOnlyList<ActionIdentifier> EffectiveFollowUpActionIds()
+    {
+        if (FollowUpActionIds is not { } stored)
+            return FollowUpTranscript.DefaultActionIds(
+                ToolbarLayout.PrincipalOrdered(this).Concat(ToolbarLayout.OverflowOrdered(this)), CustomActions);
+        var seen = new HashSet<ActionIdentifier>();
+        return [.. stored
+            .Where(id => FollowUpTranscript.IsButtonEligible(id, CustomActions) && seen.Add(id))
+            .Take(FollowUpActionLimit)];
+    }
 
     /// <summary>The fresh-install order: Improve, Shorten, Proofread, Prompt, Translate, Look up, Speak.</summary>
     public static IReadOnlyList<ActionIdentifier> DefaultBuiltinOrder { get; } =
