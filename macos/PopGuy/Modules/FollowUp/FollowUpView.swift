@@ -32,6 +32,9 @@ struct FollowUpView: View {
     let onPutBack: (String) async -> Void
     /// Write the text to the pasteboard.
     let onCopy: (String) -> Void
+    /// Make the window key so the revealed input can type (the panel is
+    /// non-activating and a button click may leave it non-key).
+    let onRevealInput: () -> Void
 
     // MARK: Layout constants (unzoomed points)
 
@@ -119,10 +122,12 @@ struct FollowUpView: View {
 
     // MARK: Header
 
-    /// The selected text, with the window chrome (Pin arrives with Phase 9, X).
+    /// The selected text (always shown, whatever "Show selected text" says),
+    /// with the window chrome (Pin, X).
     private var header: some View {
         HStack(alignment: .top, spacing: z(8)) {
             selectedTextHeader
+            pinButton
             closeButton
         }
     }
@@ -135,6 +140,26 @@ struct FollowUpView: View {
         return SelectedTextHeader(text: text, zoom: fontScale)
             .fixedSize(horizontal: false, vertical: true)
             .hoverTooltip(tooltip)
+    }
+
+    /// Pins or unpins the window. Pinning goes through the confirmation's Pin
+    /// choice so a showing confirmation closes too; unpinning brings back the
+    /// close confirmation for every close trigger.
+    private var pinButton: some View {
+        let pinned = session.isPinned
+        return Button {
+            if pinned {
+                session.isPinned = false
+            } else {
+                session.confirm(.pin)
+            }
+        } label: {
+            Image(systemName: pinned ? "pin.fill" : "pin")
+                .font(footerButtonFont)
+        }
+        .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
+        .hoverTooltip(pinned ? "Unpin" : "Pin")
+        .accessibilityLabel(pinned ? "Unpin" : "Pin")
     }
 
     private var closeButton: some View {
@@ -421,14 +446,34 @@ struct FollowUpView: View {
 
     // MARK: Bottom area
 
+    /// The input and action buttons, or (a pinned result whose input is still
+    /// hidden) the Follow-up button that reveals them, absent when Follow-up is
+    /// off in Settings. Copy / Put back always show.
     private var bottomArea: some View {
         VStack(alignment: .leading, spacing: z(8)) {
-            inputRow
-            if !actionIDs.isEmpty {
-                actionButtons
+            if session.isInputRevealed {
+                inputRow
+                if !actionIDs.isEmpty {
+                    actionButtons
+                }
+            } else if settings.followUpEnabled {
+                revealInputButton
             }
             footer
         }
+    }
+
+    private var revealInputButton: some View {
+        Button {
+            session.isInputRevealed = true
+            onRevealInput()
+            // The input appears in this update; focus it on the next tick.
+            DispatchQueue.main.async { inputFocused = true }
+        } label: {
+            Label("Follow-up", systemImage: "bubble.left.and.bubble.right")
+                .font(footerButtonFont)
+        }
+        .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
     }
 
     /// Multi-line instruction input: Return sends, Shift+Return adds a line.

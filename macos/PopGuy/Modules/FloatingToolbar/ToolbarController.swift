@@ -249,6 +249,9 @@ final class ToolbarController {
             },
             onFollowUp: { [weak self] in
                 self?.openFollowUp()
+            },
+            onPin: { [weak self] in
+                self?.openPinned()
             }
         )
         // The hosting view sizes itself to the SwiftUI content (intrinsic) and is
@@ -355,6 +358,14 @@ final class ToolbarController {
     private func openFollowUp() {
         guard let followUpPanels, let seed = viewModel.followUpSeed else { return }
         followUpPanels.open(seed: seed, pinned: false, inputRevealed: true, near: panel.frame)
+        hide()
+    }
+
+    /// Pin button: as Follow-up, but the window opens pinned with its input
+    /// hidden (one AI message; its Follow-up button reveals the input).
+    private func openPinned() {
+        guard let followUpPanels, let seed = viewModel.followUpSeed else { return }
+        followUpPanels.open(seed: seed, pinned: true, inputRevealed: false, near: panel.frame)
         hide()
     }
 

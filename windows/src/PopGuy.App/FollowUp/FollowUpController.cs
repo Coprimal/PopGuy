@@ -69,13 +69,22 @@ internal sealed class FollowUpController
     private sealed record Entry(FollowUpWindow Window, ForegroundApp? Source);
 
     /// <summary>
-    /// Opens a Follow-up window for <paramref name="seed"/> and gives it the foreground, placed at
-    /// <paramref name="near"/>'s top-left (the toolbar's frame, physical pixels; null: centered on the pointer's
-    /// monitor). <paramref name="source"/> is the app the toolbar captured for that run: Put back shows only when it is
-    /// another app's window with a known process and executable.
+    /// Opens a Follow-up window for <paramref name="seed"/>, placed at <paramref name="near"/>'s top-left (the toolbar's
+    /// frame, physical pixels; null: centered on the pointer's monitor), or cascaded from the last open window
+    /// (<see cref="FollowUpPlacement.CascadeOffset"/> DIPs right and down at its monitor's scale), inside the work area.
+    /// It takes the foreground for typing, except a pinned window opened with its input hidden (the toolbar's Pin):
+    /// there is nothing to type into, so the source app keeps the keyboard. <paramref name="source"/> is the app the
+    /// toolbar captured for that run: Put back shows only when it is another app's window with a known process and
+    /// executable.
     /// </summary>
     public FollowUpWindow Open(FollowUpSeed seed, ForegroundApp? source, bool pinned, bool inputRevealed, DrawingRectangle? near)
     {
+        if (_entries.Count > 0)
+        {
+            var last = _entries[^1].Window.Position;
+            var origin = FollowUpPlacement.CascadeOrigin(last, MonitorInfo.Scale(last));
+            near = new DrawingRectangle(origin, new System.Drawing.Size(1, 1));
+        }
         var session = new FollowUpSession(seed, _engine, _history, () => _settings.Current)
         {
             // Before the view model reads the session.
@@ -92,7 +101,8 @@ internal sealed class FollowUpController
         window.PutBackRequested += text => PutBack(entry, text);
         window.CopyRequested += Copy;
         window.Closed += (_, _) => OnClosed(entry);
-        window.ShowAndActivate(near);
+        if (pinned && !inputRevealed) window.ShowWithoutActivation(near);
+        else window.ShowAndActivate(near);
         return window;
     }
 

@@ -1045,6 +1045,12 @@ final class ToolbarViewModel: ObservableObject {
         followUpEnabled && followUpSource != nil
     }
 
+    /// True when the Pin button shows: the same results as Follow-up, but
+    /// independent of the Follow-up setting (a pinned window then has no input).
+    var canPin: Bool {
+        followUpSource != nil
+    }
+
     /// Snapshot handed to a Follow-up window, or nil unless the current state is
     /// a successful result of a Follow-up-eligible action
     /// (`FollowUpTranscript.isSeedEligible`).

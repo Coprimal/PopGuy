@@ -257,6 +257,10 @@ struct ToolbarView: View {
     /// the editor and preview call sites keep using the memberwise init unchanged.
     var onFollowUp: () -> Void = {}
 
+    /// Detaches the current result into a pinned Follow-up window. Defaults to
+    /// a no-op for the same reason as `onFollowUp`.
+    var onPin: () -> Void = {}
+
     /// Renders the bar as expanded even while `viewModel.isCollapsed` is true.
     /// Used only by ToolbarController's offscreen width measurement.
     var forceExpanded: Bool = false
@@ -1483,7 +1487,7 @@ struct ToolbarView: View {
                 }
             }
 
-            // Regenerate / Follow-up — icon-only to keep the footer compact;
+            // Regenerate / Follow-up / Pin — icon-only to keep the footer compact;
             // hidden while editing the result text.
             if viewModel.canRegenerate && !viewModel.isEditing {
                 Button { viewModel.regenerate() } label: {
@@ -1503,6 +1507,16 @@ struct ToolbarView: View {
                 .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
                 .disabled(isPastingBack)
                 .toolbarTooltip("Follow-up", controlRadius: metrics.controlRadius)
+            }
+
+            if viewModel.canPin && !viewModel.isEditing {
+                Button(action: onPin) {
+                    Image(systemName: "pin")
+                        .font(footerButtonFont)
+                }
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
+                .disabled(isPastingBack)
+                .toolbarTooltip("Pin", controlRadius: metrics.controlRadius)
             }
 
             // For Dictionary, push Cancel to the trailing edge, away from Listen.

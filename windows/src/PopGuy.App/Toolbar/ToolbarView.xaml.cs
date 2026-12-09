@@ -104,6 +104,7 @@ public sealed partial class ToolbarView : UserControl
         PasteBackButton.Click += OnPasteBackClick;
         RegenerateButton.Click += OnRegenerateClick;
         FollowUpButton.Click += OnFollowUpClick;
+        PinButton.Click += OnPinClick;
         RetryButton.Click += OnRegenerateClick;
         CloseAnywayButton.Click += OnCloseAnywayClick;
         DisableConfirmButton.Click += OnDisableConfirmClick;
@@ -136,6 +137,7 @@ public sealed partial class ToolbarView : UserControl
         HoverTooltip.SetText(EditButton, "Edit");
         HoverTooltip.SetText(RegenerateButton, "Regenerate");
         HoverTooltip.SetText(FollowUpButton, "Follow-up");
+        HoverTooltip.SetText(PinButton, "Pin");
         HoverTooltip.SetText(ListenAgainButton, "Listen again");
         HoverTooltip.SetText(DiffToggleRow, "Click a highlighted change to revert or restore it");
         PromptBox.TextChanged += OnPromptTextChanged;
@@ -218,6 +220,7 @@ public sealed partial class ToolbarView : UserControl
         PasteBackButton.Click -= OnPasteBackClick;
         RegenerateButton.Click -= OnRegenerateClick;
         FollowUpButton.Click -= OnFollowUpClick;
+        PinButton.Click -= OnPinClick;
         RetryButton.Click -= OnRegenerateClick;
         CloseAnywayButton.Click -= OnCloseAnywayClick;
         DisableConfirmButton.Click -= OnDisableConfirmClick;
@@ -905,6 +908,11 @@ public sealed partial class ToolbarView : UserControl
     private void OnFollowUpClick(object sender, RoutedEventArgs e)
     {
         if (!_closed) ViewModel.RequestFollowUp();
+    }
+
+    private void OnPinClick(object sender, RoutedEventArgs e)
+    {
+        if (!_closed) ViewModel.RequestPin();
     }
 
     private void OnCloseAnywayClick(object sender, RoutedEventArgs e)

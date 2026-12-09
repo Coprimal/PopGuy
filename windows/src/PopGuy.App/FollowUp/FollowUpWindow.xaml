@@ -93,7 +93,8 @@
 
         <!--
             Header: the selected text (as the toolbar's header: a quote glyph, at most two lines, the full selection as its
-            tooltip), then the window's buttons. Phase 9 adds Pin to HeaderButtons, left of Close.
+            tooltip, always shown), then the window's buttons: the Pin toggle (its glyph, tooltip and name set in code) and
+            Close.
         -->
         <Grid
             Grid.Row="0"
@@ -137,6 +138,17 @@
                 VerticalAlignment="Top"
                 Orientation="Horizontal"
                 Spacing="4">
+                <Button
+                    x:Name="PinButton"
+                    AllowFocusOnInteraction="False"
+                    AutomationProperties.Name="Pin"
+                    Style="{StaticResource PanelIconButtonStyle}">
+                    <FontIcon
+                        x:Name="PinIcon"
+                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                        FontSize="12"
+                        Glyph="&#xE718;" />
+                </Button>
                 <Button
                     x:Name="CloseButton"
                     AllowFocusOnInteraction="False"
@@ -230,67 +242,88 @@
             Grid.Row="5"
             Padding="12"
             Spacing="8">
-            <!-- The instruction input: Enter sends, Shift+Enter adds a line (OnInputPreviewKeyDown); Stop while running. -->
-            <Grid ColumnSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <TextBox
-                    x:Name="InputBox"
-                    MaxHeight="112"
-                    AcceptsReturn="True"
-                    AutomationProperties.Name="Instruction"
-                    ContextFlyout="{x:Null}"
-                    PlaceholderText="Ask for a change (e.g. more formal)"
-                    ScrollViewer.VerticalScrollBarVisibility="Auto"
-                    SelectionFlyout="{x:Null}"
-                    TextWrapping="Wrap" />
-                <!-- The transparent wrapper takes the pointer, so Send's tooltip still shows while it is disabled. -->
-                <Grid
-                    x:Name="SendWrapper"
-                    Grid.Column="1"
-                    VerticalAlignment="Bottom"
-                    Background="Transparent">
-                    <Button
-                        x:Name="SendButton"
-                        Width="32"
-                        Padding="0"
-                        AllowFocusOnInteraction="False"
-                        AutomationProperties.Name="Send"
-                        Style="{StaticResource PanelAccentButtonStyle}">
-                        <FontIcon
-                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                            FontSize="14"
-                            Glyph="&#xE724;" />
-                    </Button>
-                    <Button
-                        x:Name="StopButton"
-                        AllowFocusOnInteraction="False"
-                        AutomationProperties.Name="Stop"
-                        Style="{StaticResource PanelIconButtonStyle}"
-                        Visibility="Collapsed">
-                        <FontIcon
-                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                            FontSize="14"
-                            Glyph="&#xE71A;" />
-                    </Button>
+            <!--
+                The input and the action buttons, hidden while a pinned window's input is not revealed yet; the Follow-up
+                button below then reveals them (absent when Follow-up is off in Settings). Copy / Put back always show.
+            -->
+            <StackPanel x:Name="InputArea" Spacing="8">
+                <!-- The instruction input: Enter sends, Shift+Enter adds a line (OnInputPreviewKeyDown); Stop while running. -->
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBox
+                        x:Name="InputBox"
+                        MaxHeight="112"
+                        AcceptsReturn="True"
+                        AutomationProperties.Name="Instruction"
+                        ContextFlyout="{x:Null}"
+                        PlaceholderText="Ask for a change (e.g. more formal)"
+                        ScrollViewer.VerticalScrollBarVisibility="Auto"
+                        SelectionFlyout="{x:Null}"
+                        TextWrapping="Wrap" />
+                    <!-- The transparent wrapper takes the pointer, so Send's tooltip still shows while it is disabled. -->
+                    <Grid
+                        x:Name="SendWrapper"
+                        Grid.Column="1"
+                        VerticalAlignment="Bottom"
+                        Background="Transparent">
+                        <Button
+                            x:Name="SendButton"
+                            Width="32"
+                            Padding="0"
+                            AllowFocusOnInteraction="False"
+                            AutomationProperties.Name="Send"
+                            Style="{StaticResource PanelAccentButtonStyle}">
+                            <FontIcon
+                                FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                                FontSize="14"
+                                Glyph="&#xE724;" />
+                        </Button>
+                        <Button
+                            x:Name="StopButton"
+                            AllowFocusOnInteraction="False"
+                            AutomationProperties.Name="Stop"
+                            Style="{StaticResource PanelIconButtonStyle}"
+                            Visibility="Collapsed">
+                            <FontIcon
+                                FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                                FontSize="14"
+                                Glyph="&#xE71A;" />
+                        </Button>
+                    </Grid>
                 </Grid>
-            </Grid>
 
-            <!-- The Follow-up action buttons (built in code), scrolling sideways when they do not fit. -->
-            <ScrollViewer
-                x:Name="ActionScroll"
-                HorizontalScrollBarVisibility="Auto"
-                HorizontalScrollMode="Enabled"
-                VerticalScrollBarVisibility="Disabled"
-                VerticalScrollMode="Disabled"
+                <!-- The Follow-up action buttons (built in code), scrolling sideways when they do not fit. -->
+                <ScrollViewer
+                    x:Name="ActionScroll"
+                    HorizontalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Enabled"
+                    VerticalScrollBarVisibility="Disabled"
+                    VerticalScrollMode="Disabled"
+                    Visibility="Collapsed">
+                    <StackPanel
+                        x:Name="ActionRow"
+                        Orientation="Horizontal"
+                        Spacing="8" />
+                </ScrollViewer>
+            </StackPanel>
+
+            <Button
+                x:Name="RevealInputButton"
+                AllowFocusOnInteraction="False"
+                AutomationProperties.Name="Follow-up"
+                Style="{StaticResource PanelButtonStyle}"
                 Visibility="Collapsed">
-                <StackPanel
-                    x:Name="ActionRow"
-                    Orientation="Horizontal"
-                    Spacing="8" />
-            </ScrollViewer>
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon
+                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                        FontSize="14"
+                        Glyph="&#xE8F2;" />
+                    <TextBlock Text="Follow-up" />
+                </StackPanel>
+            </Button>
 
             <!-- Copy and Put back act on the latest result. -->
             <StackPanel Orientation="Horizontal" Spacing="8">

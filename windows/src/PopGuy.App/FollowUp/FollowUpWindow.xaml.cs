@@ -35,10 +35,17 @@ namespace PopGuy.FollowUp;
 /// Pin pins.
 /// </para>
 /// <para>
+/// Pin: the header's toggle pins (through the confirmation's Pin, so a showing strip closes) and unpins (the
+/// confirmation comes back). A window opened pinned from the toolbar's Pin hides its input and action buttons until its
+/// Follow-up button (absent when Follow-up is off in Settings); Copy / Put back and the selected-text header always show.
+/// </para>
+/// <para>
 /// For the controller (FollowUpController), the whole API:
 /// <list type="bullet">
-/// <item><see cref="ShowAndActivate"/> places the window near the toolbar the first time and gives it the foreground;
-/// <see cref="Hwnd"/> is its handle (the toolbar's own-window guard).</item>
+/// <item><see cref="ShowAndActivate"/> places the window near the toolbar the first time and gives it the foreground
+/// (<see cref="ShowWithoutActivation"/>: a pinned window with its input hidden leaves it to the source app);
+/// <see cref="Position"/> is its top-left (the controller's cascade); <see cref="Hwnd"/> is its handle (the toolbar's
+/// own-window guard).</item>
 /// <item><see cref="PutBackRequested"/> and <see cref="CopyRequested"/> carry the text to paste into the source or to
 /// put on the clipboard; the window writes neither itself. Put back shows only while <see cref="CanPutBack"/> (the
 /// controller knows the source window) and the seed's source is editable.</item>
@@ -71,6 +78,8 @@ public sealed partial class FollowUpWindow : Window
 
     private const string CopyGlyph = "";
     private const string CopiedGlyph = "";
+    private const string PinGlyph = "\uE718";
+    private const string UnpinGlyph = "\uE77A";
 
     private readonly FollowUpViewModel _viewModel;
 
@@ -117,6 +126,8 @@ public sealed partial class FollowUpWindow : Window
         HoverTooltip.SetText(StopButton, "Stop");
         HoverTooltip.SetText(CopyButton, "Copy");
 
+        PinButton.Click += OnPinClick;
+        RevealInputButton.Click += OnRevealInputClick;
         CloseButton.Click += OnCloseClick;
         DiscardButton.Click += OnDiscardClick;
         KeepButton.Click += OnKeepClick;
@@ -186,14 +197,36 @@ public sealed partial class FollowUpWindow : Window
     public void ShowAndActivate(DrawingRectangle? near)
     {
         if (_closed) return;
-        if (!_placed)
-        {
-            _placed = true;
-            Place(near);
-        }
+        PlaceOnce(near);
         Activate();
         if (ToolbarWindowStyle.ForegroundWindow() != Hwnd) ToolbarWindowStyle.ForceForeground(Hwnd);
         InputBox.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>
+    /// Shows the window placed as <see cref="ShowAndActivate"/> does, but leaves the foreground where it is (a pinned
+    /// window whose input is hidden: there is nothing to type into, so the source app keeps the keyboard). A click on
+    /// the window activates it.
+    /// </summary>
+    public void ShowWithoutActivation(DrawingRectangle? near)
+    {
+        if (_closed) return;
+        PlaceOnce(near);
+        AppWindow.Show(activateWindow: false);
+        // Without Activate() nothing raises it: put it above the other topmost windows (an older Follow-up window
+        // clicked since), still without activating.
+        var bounds = ToolbarWindowStyle.WindowRect(Hwnd);
+        if (!bounds.IsEmpty) ToolbarWindowStyle.SetBounds(Hwnd, bounds);
+    }
+
+    /// <summary>The window's top-left corner (physical pixels, the coordinates <see cref="Place"/> moves it in).</summary>
+    public System.Drawing.Point Position => new(AppWindow.Position.X, AppWindow.Position.Y);
+
+    private void PlaceOnce(DrawingRectangle? near)
+    {
+        if (_placed) return;
+        _placed = true;
+        Place(near);
     }
 
     /// <summary>
@@ -231,6 +264,8 @@ public sealed partial class FollowUpWindow : Window
         _closed = true;
         _viewModel.Detach();
         _viewModel.Changed -= Sync;
+        PinButton.Click -= OnPinClick;
+        RevealInputButton.Click -= OnRevealInputClick;
         CloseButton.Click -= OnCloseClick;
         DiscardButton.Click -= OnDiscardClick;
         KeepButton.Click -= OnKeepClick;
@@ -312,8 +347,11 @@ public sealed partial class FollowUpWindow : Window
         int x, y;
         if (near is { IsEmpty: false })
         {
-            x = Math.Clamp(anchor.X, work.X + inset, Math.Max(work.X + inset, work.X + work.Width - inset - width));
-            y = Math.Clamp(anchor.Y, work.Y + inset, Math.Max(work.Y + inset, work.Y + work.Height - inset - height));
+            var origin = FollowUpPlacement.ClampedOrigin(
+                anchor, new System.Drawing.Size(width, height),
+                new DrawingRectangle(work.X, work.Y, work.Width, work.Height), inset);
+            x = origin.X;
+            y = origin.Y;
         }
         else
         {
@@ -332,6 +370,9 @@ public sealed partial class FollowUpWindow : Window
         if (_closed) return;
         var vm = _viewModel;
         ConfirmStrip.Visibility = ToVisibility(vm.IsConfirmingClose);
+        SyncPinButton();
+        InputArea.Visibility = ToVisibility(vm.IsInputRevealed);
+        RevealInputButton.Visibility = ToVisibility(vm.ShowsRevealInput);
         SendButton.Visibility = ToVisibility(!vm.IsRunning);
         StopButton.Visibility = ToVisibility(vm.IsRunning);
         SyncSendButton();
@@ -342,6 +383,15 @@ public sealed partial class FollowUpWindow : Window
         NoticeText.Visibility = ToVisibility(vm.Notice is not null);
         SyncActions();
         SyncMessages();
+    }
+
+    /// <summary>The Pin toggle shows what a click does: Pin while unpinned, Unpin while pinned.</summary>
+    private void SyncPinButton()
+    {
+        var label = _viewModel.IsPinned ? "Unpin" : "Pin";
+        PinIcon.Glyph = _viewModel.IsPinned ? UnpinGlyph : PinGlyph;
+        AutomationProperties.SetName(PinButton, label);
+        HoverTooltip.SetText(PinButton, label);
     }
 
     /// <summary>Send is enabled with text to send while idle; its tooltip says why not when there is no Follow-up model.</summary>
@@ -424,6 +474,23 @@ public sealed partial class FollowUpWindow : Window
     // Clicks.
 
     private void OnCloseClick(object sender, RoutedEventArgs e) => RequestClose(FollowUpCloseTrigger.CloseButton);
+
+    private void OnPinClick(object sender, RoutedEventArgs e) => _viewModel.TogglePin();
+
+    /// <summary>
+    /// The Follow-up button of a pinned window opened with its input hidden: shows the input and gives the window the
+    /// foreground (it was shown without it), then focuses the input once it is laid out.
+    /// </summary>
+    private void OnRevealInputClick(object sender, RoutedEventArgs e)
+    {
+        _viewModel.RevealInput();
+        Activate();
+        if (ToolbarWindowStyle.ForegroundWindow() != Hwnd) ToolbarWindowStyle.ForceForeground(Hwnd);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_closed) InputBox.Focus(FocusState.Programmatic);
+        });
+    }
 
     private void OnDiscardClick(object sender, RoutedEventArgs e)
     {

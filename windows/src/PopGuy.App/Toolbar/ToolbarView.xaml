@@ -661,6 +661,18 @@
                             FontSize="14"
                             Glyph="&#xE8F2;" />
                     </Button>
+                    <!-- Opens the result in a pinned Follow-up window (macOS: the footer's Pin). -->
+                    <Button
+                        x:Name="PinButton"
+                        AutomationProperties.Name="Pin"
+                        AllowFocusOnInteraction="False"
+                        Style="{StaticResource PanelIconButtonStyle}"
+                        Visibility="{x:Bind ViewModel.ShowsPin, Mode=OneWay}">
+                        <FontIcon
+                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                            FontSize="14"
+                            Glyph="&#xE718;" />
+                    </Button>
                 </StackPanel>
                 <TextBlock
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"

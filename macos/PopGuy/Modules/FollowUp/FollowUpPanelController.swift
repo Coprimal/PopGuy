@@ -7,10 +7,12 @@
 // until their close button).
 //
 // Window rules:
-//   - Opens where the toolbar was, clamped to the screen's visible frame;
-//     resizable within a minimum and maximum size.
+//   - Opens where the toolbar was, or cascaded from the last open window
+//     (right and down by `cascadeOffset`), clamped to the screen's visible
+//     frame; resizable within a minimum and maximum size.
 //   - Made key without activating PopGuy, so the input can type while the
-//     source app stays frontmost.
+//     source app stays frontmost; a pinned window opened with its input hidden
+//     is only ordered front (the keyboard stays with the source app).
 //   - Escape (while key), a mouse-down outside the panel (AppKit global event
 //     monitor) and a new selection elsewhere ask the session to close: an
 //     unpinned window shows its confirmation, a pinned one ignores them.
@@ -35,11 +37,15 @@ final class FollowUpPanelController {
     private static let defaultCardSize = CGSize(width: 440, height: 460)
     /// Largest card size the user can resize to.
     private static let maximumCardSize = CGSize(width: 1000, height: 1200)
+    /// Offset of a new window's top-left from the last open window's.
+    static let cascadeOffset: CGFloat = 24
 
     // MARK: State
 
     /// Open windows by id.
     private(set) var windows: [UUID: (panel: FloatingPanel, session: FollowUpSession, runner: FollowUpRunner)] = [:]
+    /// Ids of the open windows, oldest first (the last one is the cascade base).
+    private var openOrder: [UUID] = []
     /// AppKit event monitor tokens of each window.
     private var monitors: [UUID: [Any]] = [:]
     /// True while a Put back runs. App-wide on purpose: the paste changes the
@@ -59,15 +65,18 @@ final class FollowUpPanelController {
     // MARK: Open
 
     /// Open a Follow-up window for `seed` where the toolbar was (`near`: the
-    /// toolbar panel's frame, AppKit screen coordinates). Returns its id.
+    /// toolbar panel's frame, AppKit screen coordinates), or cascaded from the
+    /// last open window. Returns its id.
     @discardableResult
-    func open(seed: FollowUpSeed, pinned: Bool, inputRevealed: Bool, near anchor: CGRect) -> UUID {
+    func open(seed: FollowUpSeed, pinned: Bool, inputRevealed: Bool, near toolbarFrame: CGRect) -> UUID {
         let id = UUID()
         let runner = FollowUpRunner(handler: handler)
         let session = FollowUpSession(seed: seed, runner: runner)
         session.isPinned = pinned
         session.isInputRevealed = inputRevealed
 
+        let anchor = openOrder.last.flatMap { windows[$0]?.panel.frame }
+            .map(Self.cascadeAnchor(after:)) ?? toolbarFrame
         let screenFrame = visibleFrameForSelection(anchor)
         let frame = Self.initialFrame(near: anchor, zoom: settings.toolbarZoom.scale, within: screenFrame)
         let panel = FloatingPanel(contentRect: frame, styleMask: [], backing: .buffered, defer: false)
@@ -92,7 +101,8 @@ final class FollowUpPanelController {
             settings: settings,
             onClose: { [weak self] in self?.closeWindow(id) },
             onPutBack: { [weak self] text in await self?.putBack(text, windowID: id) },
-            onCopy: { [weak self] text in self?.outputHandler.copy(text) }
+            onCopy: { [weak self] text in self?.outputHandler.copy(text) },
+            onRevealInput: { [weak self] in self?.windows[id]?.panel.makeKeyAndOrderFront(nil) }
         )
         // The controller owns the frame (the message list fills it), so the
         // hosting view fills the panel and sets no window size constraints.
@@ -103,17 +113,30 @@ final class FollowUpPanelController {
         panel.contentView = hostingView
 
         windows[id] = (panel: panel, session: session, runner: runner)
+        openOrder.append(id)
         installMonitors(for: id)
         panel.setFrame(frame, display: false)
         // Key without activating PopGuy (non-activating panel): the source app
-        // stays frontmost while the input takes the keyboard.
-        panel.makeKeyAndOrderFront(nil)
+        // stays frontmost while the input takes the keyboard. With the input
+        // hidden (Pin) there is nothing to type into: the keyboard stays with the
+        // source app until the Follow-up button reveals the input.
+        if inputRevealed {
+            panel.makeKeyAndOrderFront(nil)
+        } else {
+            panel.orderFrontRegardless()
+        }
         return id
     }
 
-    /// The window's frame: top-left at the toolbar's top-left, clamped inside
+    /// Anchor of a window cascaded from `lastFrame`: its top-left moved right
+    /// and down (AppKit y points up) by `cascadeOffset`.
+    static func cascadeAnchor(after lastFrame: CGRect) -> CGRect {
+        lastFrame.offsetBy(dx: cascadeOffset, dy: -cascadeOffset)
+    }
+
+    /// The window's frame: top-left at the anchor's top-left, clamped inside
     /// `screenFrame` (shrunk to fit when the screen is smaller).
-    private static func initialFrame(near anchor: CGRect, zoom: CGFloat, within screenFrame: CGRect) -> CGRect {
+    static func initialFrame(near anchor: CGRect, zoom: CGFloat, within screenFrame: CGRect) -> CGRect {
         let inset = 2 * FollowUpView.shadowInset
         let availableWidth = screenFrame.width - 2 * panelEdgeInset
         let availableHeight = screenFrame.height - 2 * panelEdgeInset
@@ -157,6 +180,7 @@ final class FollowUpPanelController {
 
     private func closeWindow(_ id: UUID) {
         removeMonitors(for: id)
+        openOrder.removeAll { $0 == id }
         guard let entry = windows.removeValue(forKey: id) else { return }
         entry.session.stop()
         // Also covers a run the session no longer tracks; releases a local

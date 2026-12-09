@@ -68,7 +68,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         nameof(IsDiffResult), nameof(ShowDiff), nameof(ShowsDiffView), nameof(ShowsPlainResult), nameof(DiffSegments),
         nameof(RejectedHunks), nameof(ShowsMarkdownResult), nameof(IsPromptInputActive), nameof(IsEditing),
         nameof(IsResultEditable), nameof(ShowsEditor), nameof(ShowsEditButton), nameof(ShowsDoneButton),
-        nameof(ShowsRegenerate), nameof(ShowsFollowUp), nameof(ShowsPromptDivider),
+        nameof(ShowsRegenerate), nameof(ShowsFollowUp), nameof(ShowsPin), nameof(ShowsPromptDivider),
         nameof(ShowsReadView), nameof(IsConfirmingIgnore), nameof(ShowsSystemGroup), nameof(ShowsSpeakDivider),
         nameof(IsDictionaryResult), nameof(DictionaryResults), nameof(IsDictionaryNotFound), nameof(ShowsResultActions),
         nameof(ShowsSpeakArea), nameof(ShowsSpokenText), nameof(ShowsListenAgain), nameof(ShowsSpeakFallback),
@@ -225,6 +225,9 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
 
     /// <summary>Follow-up was clicked: the controller opens a Follow-up window for the result and hides the toolbar.</summary>
     public event Action? FollowUpRequested;
+
+    /// <summary>Pin was clicked: the controller opens a pinned Follow-up window for the result and hides the toolbar.</summary>
+    public event Action? PinRequested;
 
     /// <summary>The inline row (<see cref="ToolbarLayout.PrincipalOrdered"/>), in order.</summary>
     public IReadOnlyList<ToolbarActionItem> Actions => _actions;
@@ -510,6 +513,12 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     /// seed-eligible action); hidden while editing, as on macOS.
     /// </summary>
     public bool ShowsFollowUp => _followUpEnabled && _hasFollowUpSeed && !IsEditing;
+
+    /// <summary>
+    /// Pin (macOS canPin): the same results as Follow-up, whatever the Follow-up setting says (a window pinned with
+    /// Follow-up off has no input); hidden while editing.
+    /// </summary>
+    public bool ShowsPin => _hasFollowUpSeed && !IsEditing;
 
     /// <summary>The Speak phase (macOS speakPhase): the Speak button is Speak when idle, else Stop.</summary>
     public SpeakPhase SpeakPhase => _speakPhase;
@@ -817,6 +826,8 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     public void RequestSettings() => SettingsRequested?.Invoke();
 
     public void RequestFollowUp() => FollowUpRequested?.Invoke();
+
+    public void RequestPin() => PinRequested?.Invoke();
 
     public void RequestReplay() => ReplayRequested?.Invoke();
 

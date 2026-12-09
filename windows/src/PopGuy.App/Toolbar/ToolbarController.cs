@@ -39,7 +39,7 @@ namespace PopGuy.Toolbar;
 /// Compose hotkey opens a Terminal Composer for the foreground window, and the Emoji Picker hotkey toggles the
 /// <see cref="EmojiPickerController"/> picker for it (closing the toolbar). PopGuy's own windows are never a source,
 /// except the open composer: its selection shows the toolbar, and Paste back replaces it in-process. A result's
-/// Follow-up opens a <see cref="FollowUpController"/> window and hides the toolbar; every new passive selection outside
+/// Follow-up (or Pin: pinned, input hidden) opens a <see cref="FollowUpController"/> window and hides the toolbar; every new passive selection outside
 /// those windows is passed on to them (an unpinned one asks to close), a selection inside them is not.
 /// <para>
 /// Threading: the chord and hotkey events and the three input loops run on the thread pool; everything that touches the
@@ -211,6 +211,7 @@ internal sealed class ToolbarController : IDisposable
         _viewModel.ReplayRequested += OnReplayRequested;
         _viewModel.ListenRequested += OnListenRequested;
         _viewModel.FollowUpRequested += OnFollowUpRequested;
+        _viewModel.PinRequested += OnPinRequested;
         _viewModel.BindSpeak(_speak);
         _session.ScriptFinished += OnScriptFinished;
         _ocr.OnText = OnOcrText;
@@ -247,6 +248,7 @@ internal sealed class ToolbarController : IDisposable
         _viewModel.ReplayRequested -= OnReplayRequested;
         _viewModel.ListenRequested -= OnListenRequested;
         _viewModel.FollowUpRequested -= OnFollowUpRequested;
+        _viewModel.PinRequested -= OnPinRequested;
         _session.ScriptFinished -= OnScriptFinished;
         _ocr.OnText = null;
         _ocr.OnFailed = null;
@@ -1066,14 +1068,23 @@ internal sealed class ToolbarController : IDisposable
     /// source this run captured: none for an OCR capture (no source app) or the composer (PopGuy's own window).
     /// Nothing while a paste is in flight.
     /// </summary>
-    private void OnFollowUpRequested()
+    private void OnFollowUpRequested() => OpenFollowUp(pinned: false);
+
+    /// <summary>
+    /// Pin (macOS openPinned): as Follow-up, with the same seed, but the window opens pinned with its input hidden (one
+    /// AI message; its Follow-up button reveals the input) and without taking the foreground, so the source app keeps it
+    /// through the hide.
+    /// </summary>
+    private void OnPinRequested() => OpenFollowUp(pinned: true);
+
+    private void OpenFollowUp(bool pinned)
     {
         if (!_window.IsShown || _pasting || _current is not { Blocked: false } capture) return;
         var source = capture.IsOcr || _composer.IsComposerWindow(capture.Source.Hwnd) ? null : capture.Source;
         if (_session.TryGetFollowUpSeed(canPasteBack: capture.IsEditable && source is not null) is not { } seed) return;
         var near = ToolbarWindowStyle.WindowRect(_toolbarHwnd);
-        _log($"follow-up: open, {seed.FirstMessage.Length} chars, {(source is null ? "no source" : "with source")}");
-        _followUp.Open(seed, source, pinned: false, inputRevealed: true, near: near.IsEmpty ? null : near);
+        _log($"follow-up: open{(pinned ? " pinned" : "")}, {seed.FirstMessage.Length} chars, {(source is null ? "no source" : "with source")}");
+        _followUp.Open(seed, source, pinned: pinned, inputRevealed: !pinned, near: near.IsEmpty ? null : near);
         Hide();
     }
 

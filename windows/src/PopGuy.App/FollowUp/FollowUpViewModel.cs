@@ -87,6 +87,15 @@ internal sealed class FollowUpViewModel
 
     public bool IsPinned { get; private set; }
 
+    /// <summary>The input and the action buttons show (a pinned window opens without them until its Follow-up button).</summary>
+    public bool IsInputRevealed { get; private set; }
+
+    /// <summary>
+    /// The Follow-up button that reveals a hidden input shows: the input is hidden and Follow-up is on in Settings (off:
+    /// a pinned window keeps only its messages, Copy and Put back).
+    /// </summary>
+    public bool ShowsRevealInput { get; private set; }
+
     /// <summary>The action button that started the current run (it shows the spinner); null for a typed instruction.</summary>
     public ActionIdentifier? RunningActionId { get; private set; }
 
@@ -216,6 +225,23 @@ internal sealed class FollowUpViewModel
 
     public void Stop() => _session.Stop();
 
+    /// <summary>
+    /// The header's Pin toggle. Pinning answers the confirmation with Pin (a showing confirmation closes too); unpinning
+    /// brings the confirmation back for every close trigger.
+    /// </summary>
+    public void TogglePin()
+    {
+        if (_detached) return;
+        if (_session.IsPinned) _session.IsPinned = false;
+        else _session.Confirm(FollowUpCloseChoice.Pin);
+    }
+
+    /// <summary>The Follow-up button: shows the input and the action buttons.</summary>
+    public void RevealInput()
+    {
+        if (!_detached) _session.IsInputRevealed = true;
+    }
+
     /// <summary>Asks the session to close (see <see cref="FollowUpSession.RequestClose"/>); true when the window should close now.</summary>
     public bool RequestClose(FollowUpCloseTrigger trigger) => !_detached && _session.RequestClose(trigger);
 
@@ -261,8 +287,10 @@ internal sealed class FollowUpViewModel
         IsRunning = _session.IsRunning;
         IsConfirmingClose = _session.CloseState == FollowUpCloseState.Confirming;
         IsPinned = _session.IsPinned;
+        IsInputRevealed = _session.IsInputRevealed;
         if (!IsRunning) RunningActionId = null;
         var s = _settings.Current;
+        ShowsRevealInput = !IsInputRevealed && s.FollowUpEnabled;
         PreserveFormatting = s.PreserveFormatting;
         (ResultFontSize, ResultLineHeight) = s.ResultFontSize switch
         {
