@@ -33,8 +33,12 @@ struct FollowUpView: View {
     /// Write the text to the pasteboard.
     let onCopy: (String) -> Void
     /// Make the window key so the revealed input can type (the panel is
-    /// non-activating and a button click may leave it non-key).
+    /// non-activating and a button click may leave it non-key), and grow it to
+    /// the full Follow-up size.
     let onRevealInput: () -> Void
+    /// The compact window's measured size (card plus shadow inset), so the
+    /// controller fits the panel to it.
+    var onCompactHeightChange: (CGFloat) -> Void = { _ in }
 
     // MARK: Layout constants (unzoomed points)
 
@@ -43,6 +47,10 @@ struct FollowUpView: View {
     static let shadowInset: CGFloat = 12
     /// Smallest card size that keeps the input and footer usable.
     static let minimumCardSize = CGSize(width: 360, height: 320)
+    /// Smallest width of a compact window (a pinned result whose input is hidden).
+    static let minimumCompactCardWidth: CGFloat = 300
+    /// Tallest the message list grows in a compact window before it scrolls.
+    static let maximumCompactMessageHeight: CGFloat = 420
 
     /// Longest selection shown in full in the header's tooltip (as the toolbar).
     private static let selectedTextTooltipLimit = 600
@@ -53,12 +61,20 @@ struct FollowUpView: View {
     /// Diff (true) or Text (false) the user picked per AI message; messages
     /// without an entry use the default (see `showsDiff`).
     @State private var diffChoices: [UUID: Bool] = [:]
+    /// The user's most recent Diff/Text pick was Text.
+    @State private var prefersText = false
+    /// Height of the whole card, measured while the window is compact.
+    @State private var compactCardHeight: CGFloat = 0
+    /// Height of the message list's content, measured while compact.
+    @State private var messageContentHeight: CGFloat = 0
     /// Diff of (baseline, text) per finished AI message, computed once.
     @State private var diffCache: [UUID: [DiffSegment]] = [:]
     /// Message whose Copy button was just used (brief checkmark).
     @State private var copiedMessageID: UUID?
     /// The footer Copy button was just used.
     @State private var footerCopyConfirmed = false
+    /// A narrow footer cuts off the Follow-up button's title.
+    @State private var revealButtonTruncated = false
     @State private var isPuttingBack = false
     /// Action button that started the current run (shows its spinner).
     @State private var runningActionID: ActionIdentifier?
@@ -97,19 +113,31 @@ struct FollowUpView: View {
                 confirmationStrip
             }
             Divider()
-            bottomArea
+            if session.isInputRevealed {
+                bottomArea
+                    .padding(sectionPadding)
+                Divider()
+            }
+            footer
                 .padding(sectionPadding)
         }
-        .frame(
-            minWidth: Self.minimumCardSize.width,
-            maxWidth: .infinity,
-            minHeight: Self.minimumCardSize.height,
-            maxHeight: .infinity,
-            alignment: .top
-        )
+        .modifier(CardFrame(isCompact: isCompact))
         .modifier(ToolbarCardBackground(cornerRadius: cardRadius))
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { compactCardHeight = geo.size.height }
+                .onChange(of: geo.size.height) { compactCardHeight = $0 }
+        })
         .padding(Self.shadowInset)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .onChange(of: compactCardHeight) { height in
+            if isCompact { onCompactHeightChange(height + 2 * Self.shadowInset) }
+        }
+        .onChange(of: lastAIMessageID) { applyDefaultChoice(toNewMessage: $0) }
         .onAppear {
+            if isCompact, compactCardHeight > 0 {
+                onCompactHeightChange(compactCardHeight + 2 * Self.shadowInset)
+            }
             updateDiffCache()
             // The panel is made key in the same event; focus on the next tick.
             DispatchQueue.main.async { inputFocused = true }
@@ -122,14 +150,36 @@ struct FollowUpView: View {
 
     // MARK: Header
 
-    /// The selected text (always shown, whatever "Show selected text" says),
-    /// with the window chrome (Pin, X).
+    /// A small window bar (drag handle; Pin, X), then the selected text (always
+    /// shown, whatever "Show selected text" says).
     private var header: some View {
-        HStack(alignment: .top, spacing: z(8)) {
+        VStack(alignment: .leading, spacing: z(6)) {
+            windowBar
             selectedTextHeader
+        }
+    }
+
+    /// The window's buttons. The whole bar outside the buttons moves the window
+    /// (the panel is borderless, so it has no title bar to drag).
+    private var windowBar: some View {
+        HStack(spacing: z(8)) {
+            dragHandle
+            Spacer(minLength: 0)
             pinButton
             closeButton
         }
+        .background(WindowDragArea())
+    }
+
+    /// Drag handle: a plain icon (no button background) over the drag area.
+    private var dragHandle: some View {
+        Image(systemName: "line.3.horizontal")
+            .font(footerButtonFont.weight(.semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: footerButtonHeight, height: footerButtonHeight)
+            .overlay(WindowDragArea())
+            .hoverTooltip("Drag to move")
+            .accessibilityLabel("Move window")
     }
 
     private var selectedTextHeader: some View {
@@ -190,6 +240,11 @@ struct FollowUpView: View {
                             .id(Self.bottomAnchorID)
                     }
                     .padding(sectionPadding)
+                    .background(GeometryReader { content in
+                        Color.clear
+                            .onAppear { messageContentHeight = content.size.height }
+                            .onChange(of: content.size.height) { messageContentHeight = $0 }
+                    })
                 }
                 .onAppear {
                     DispatchQueue.main.async { proxy.scrollTo(Self.bottomAnchorID, anchor: .bottom) }
@@ -214,8 +269,12 @@ struct FollowUpView: View {
                 }
             }
         }
-        .frame(maxHeight: .infinity)
+        .frame(height: isCompact ? min(messageContentHeight, z(Self.maximumCompactMessageHeight)) : nil)
+        .frame(maxHeight: isCompact ? nil : .infinity)
     }
+
+    /// A pinned result whose input is still hidden: the window fits its content.
+    private var isCompact: Bool { !session.isInputRevealed }
 
     private static let bottomAnchorID = "followUpBottom"
 
@@ -401,16 +460,32 @@ struct FollowUpView: View {
     }
 
     /// The user's choice, else Diff only for the last AI message of a turn that
-    /// rewrites the text (a typed instruction or a diff-capable action).
+    /// rewrites the text (a typed instruction or a diff-capable action). The
+    /// seed result (already seen in the toolbar) opens on Text.
     private func showsDiff(_ message: FollowUpMessage) -> Bool {
-        diffChoices[message.id] ?? (message.id == lastAIMessageID && message.isDiffCapable)
+        if let choice = diffChoices[message.id] { return choice }
+        return message.id == lastAIMessageID
+            && message.id != session.messages.first?.id
+            && message.isDiffCapable
     }
 
     private func diffBinding(for message: FollowUpMessage) -> Binding<Bool> {
         Binding(
             get: { showsDiff(message) },
-            set: { diffChoices[message.id] = $0 }
+            set: {
+                diffChoices[message.id] = $0
+                prefersText = !$0
+            }
         )
+    }
+
+    /// A new AI message opens on Text when the user last picked Text, or when
+    /// the seed result had no Diff/Text switch (e.g. a translation). Its choice
+    /// is set once, so a later pick on another message does not flip it.
+    private func applyDefaultChoice(toNewMessage id: UUID?) {
+        guard let id, id != session.messages.first?.id, diffChoices[id] == nil,
+              prefersText || !session.seed.isDiffCapable else { return }
+        diffChoices[id] = false
     }
 
     // MARK: Close confirmation
@@ -446,20 +521,14 @@ struct FollowUpView: View {
 
     // MARK: Bottom area
 
-    /// The input and action buttons, or (a pinned result whose input is still
-    /// hidden) the Follow-up button that reveals them, absent when Follow-up is
-    /// off in Settings. Copy / Put back always show.
+    /// The action buttons above the instruction input (shown once the input is
+    /// revealed; a pinned result has the footer's Follow-up button instead).
     private var bottomArea: some View {
         VStack(alignment: .leading, spacing: z(8)) {
-            if session.isInputRevealed {
-                inputRow
-                if !actionIDs.isEmpty {
-                    actionButtons
-                }
-            } else if settings.followUpEnabled {
-                revealInputButton
+            if !actionIDs.isEmpty {
+                actionButtons
             }
-            footer
+            inputRow
         }
     }
 
@@ -470,10 +539,17 @@ struct FollowUpView: View {
             // The input appears in this update; focus it on the next tick.
             DispatchQueue.main.async { inputFocused = true }
         } label: {
-            Label("Follow-up", systemImage: "bubble.left.and.bubble.right")
-                .font(footerButtonFont)
+            TruncationReportingLabel(
+                title: "Follow-up",
+                systemImage: "bubble.left.and.bubble.right",
+                spacing: z(5),
+                isTruncated: $revealButtonTruncated
+            )
+            .font(footerButtonFont)
         }
-        .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
+        .buttonStyle(PanelButtonStyle(height: footerButtonHeight, prominent: true))
+        // The full title, only while a narrow window cuts it off.
+        .hoverTooltip(revealButtonTruncated ? "Follow-up" : "")
     }
 
     /// Multi-line instruction input: Return sends, Shift+Return adds a line.
@@ -548,11 +624,15 @@ struct FollowUpView: View {
                 isDisabled: session.isRunning || reason != nil,
                 zoom: zoom,
                 controlHeight: metrics.controlHeight,
-                controlRadius: metrics.controlRadius,
+                controlRadius: metrics.controlHeight / 2,
                 action: {
                     if session.run(actionID: id) { runningActionID = id }
                 }
             )
+            .padding(.horizontal, z(2))
+            // A capsule card per action (the hover fill above is a capsule too).
+            .background(Capsule().fill(Color.primary.opacity(0.04)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
             .hoverTooltip(reason ?? "")
         }
     }
@@ -590,7 +670,9 @@ struct FollowUpView: View {
             .hoverTooltip("Copy")
             .accessibilityLabel("Copy")
 
-            if session.seed.canPasteBack {
+            // A pinned window outlives the selection it came from: Put back is
+            // hidden while it is pinned.
+            if session.seed.canPasteBack && !session.isPinned {
                 Button {
                     putBack()
                 } label: {
@@ -600,6 +682,9 @@ struct FollowUpView: View {
                 .buttonStyle(PanelButtonStyle(height: footerButtonHeight, prominent: true))
                 .disabled(isPuttingBack)
                 .hoverTooltip("Put back into \(session.seed.sourceAppName ?? "the app")")
+            }
+            if !session.isInputRevealed && settings.followUpEnabled {
+                revealInputButton
             }
             Spacer(minLength: 0)
         }
@@ -720,6 +805,50 @@ private struct ShiftReturnNewlineHandler: NSViewRepresentable {
             else { return event }
             textView.insertNewlineIgnoringFieldEditor(nil)
             return nil
+        }
+    }
+}
+
+// MARK: - WindowDragArea
+
+/// Moves the Follow-up panel with the mouse: a mouse-down here starts an AppKit
+/// window drag (the panel is borderless and not movable by its background, so
+/// its content would otherwise swallow the drag).
+private struct WindowDragArea: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { DragView() }
+    func updateNSView(_ nsView: NSView, context: Context) {}
+
+    private final class DragView: NSView {
+        override func mouseDown(with event: NSEvent) {
+            window?.performDrag(with: event)
+        }
+
+        // A click on a non-key panel drags at once, without a first click to focus.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+}
+
+// MARK: - CardFrame
+
+/// The card's size: it fills the window, or (compact) takes its content's
+/// height, so the controller can fit the window to it.
+private struct CardFrame: ViewModifier {
+    let isCompact: Bool
+
+    func body(content: Content) -> some View {
+        if isCompact {
+            content
+                .frame(minWidth: FollowUpView.minimumCompactCardWidth, maxWidth: .infinity, alignment: .top)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            content
+                .frame(
+                    minWidth: FollowUpView.minimumCardSize.width,
+                    maxWidth: .infinity,
+                    minHeight: FollowUpView.minimumCardSize.height,
+                    maxHeight: .infinity,
+                    alignment: .top
+                )
         }
     }
 }

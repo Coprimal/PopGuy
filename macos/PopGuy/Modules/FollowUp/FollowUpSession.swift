@@ -399,10 +399,15 @@ final class FollowUpSession: ObservableObject {
     /// Ask to close the window. Returns true when it should close now.
     /// Pinned: only the close button closes, without confirmation; other
     /// triggers (Escape, click outside, a new selection, a finished Put back)
-    /// are ignored. Unpinned: every trigger shows the confirmation.
+    /// are ignored. Unpinned: a finished Put back closes at once (the text is
+    /// where it belongs); every other trigger shows the confirmation.
     func requestClose(trigger: CloseTrigger) -> Bool {
         if isPinned {
             guard trigger == .closeButton else { return false }
+            stop()
+            return true
+        }
+        if trigger == .putBack {
             stop()
             return true
         }

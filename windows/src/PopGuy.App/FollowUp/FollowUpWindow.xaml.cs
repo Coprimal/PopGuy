@@ -23,21 +23,24 @@ namespace PopGuy.FollowUp;
 /// started from a toolbar result. A normal WinUI window on the solid base background (the app theme through
 /// <see cref="ThemeApplier"/>) that takes the foreground for typing, unlike the toolbar: a topmost tool window (no
 /// taskbar button, not in Alt+Tab), so it cannot be minimized (nothing would bring it back) or maximized; it is
-/// resizable down to <see cref="MinWidth"/> × <see cref="MinHeight"/>. The state comes from a
-/// <see cref="FollowUpViewModel"/> over the Core <see cref="FollowUpSession"/>; the message rows and the action buttons
-/// are built in code.
+/// resizable down to <see cref="MinWidth"/> × <see cref="MinHeight"/> (a compact window: lower, see below). The state
+/// comes from a <see cref="FollowUpViewModel"/> over the Core <see cref="FollowUpSession"/>; the message rows and the
+/// action buttons are built in code.
 /// <para>
 /// Closing: the header's Close, the title bar's close button and Alt+F4 ask with <see cref="FollowUpCloseTrigger.CloseButton"/>
 /// (a pinned window closes, an unpinned one shows "Close this follow-up?"); Esc while the window is active asks with
 /// <see cref="FollowUpCloseTrigger.Escape"/>; the window losing the foreground to another app asks with
 /// <see cref="FollowUpCloseTrigger.ClickOutside"/> (macOS: a click outside the panel), except while
 /// <see cref="IsPuttingBack"/>. Pinned windows ignore every trigger but Close. Discard closes, Keep hides the strip,
-/// Pin pins.
+/// Pin pins. A finished Put back closes an unpinned window at once.
 /// </para>
 /// <para>
 /// Pin: the header's toggle pins (through the confirmation's Pin, so a showing strip closes) and unpins (the
-/// confirmation comes back). A window opened pinned from the toolbar's Pin hides its input and action buttons until its
-/// Follow-up button (absent when Follow-up is off in Settings); Copy / Put back and the selected-text header always show.
+/// confirmation comes back). Put back hides while the window is pinned. A window opened pinned from the toolbar's Pin
+/// hides its action buttons and input until the footer's Follow-up button (absent when Follow-up is off in Settings);
+/// Copy and the selected-text header always show. That window opens compact: about the toolbar's width and as tall as
+/// its content (header, message, footer; the message scrolls beyond <see cref="CompactMaxHeight"/>), measured with
+/// the XAML layout system; revealing the input grows it to the default size, keeping its top-left corner.
 /// </para>
 /// <para>
 /// For the controller (FollowUpController), the whole API:
@@ -52,8 +55,8 @@ namespace PopGuy.FollowUp;
 /// <item><see cref="IsPuttingBack"/>: the controller sets it around its paste. It disables Put back and stops the
 /// window's deactivation (the source taking the foreground) from asking to close.</item>
 /// <item><see cref="RequestClose"/>: a close trigger from outside (a new selection elsewhere). After a successful Put
-/// back, <c>RequestClose(FollowUpCloseTrigger.PutBack)</c> shows an unpinned window's confirmation and leaves a
-/// pinned one as it is (macOS).</item>
+/// back, <c>RequestClose(FollowUpCloseTrigger.PutBack)</c> closes an unpinned window at once and leaves a pinned one
+/// as it is.</item>
 /// <item><see cref="ShowNotice"/>: a short note under the footer (a Put back that copied instead).</item>
 /// <item><see cref="CloseWindow"/> closes at once (app exit); the window's <see cref="Window.Closed"/> event says it is
 /// gone, however it closed. Closing stops the session's run.</item>
@@ -69,6 +72,12 @@ public sealed partial class FollowUpWindow : Window
     private const double DefaultHeight = 500;
     private const double MinWidth = 360;
     private const double MinHeight = 360;
+
+    // A window opened with its input hidden (compact): its width follows the toolbar's within these bounds, its content
+    // height is capped (the message scrolls beyond), and it can be made this short.
+    private const double CompactMaxWidth = 560;
+    private const double CompactMaxHeight = DefaultHeight;
+    private const double CompactMinHeight = 160;
 
     /// <summary>The space kept between the window and the work area's edges when it is placed.</summary>
     private const double EdgeInset = 8;
@@ -96,6 +105,12 @@ public sealed partial class FollowUpWindow : Window
     private bool _scrollQueued;
 
     private bool _placed;
+
+    /// <summary>Opened with its input hidden and not revealed since: sized to its content (<see cref="FitCompact"/>).</summary>
+    private bool _compact;
+
+    /// <summary>A compact window's content width in DIPs (the toolbar's width, clamped).</summary>
+    private double _compactWidth = DefaultWidth;
     private bool _activatedOnce;
     private bool _composing;
     private bool _closingByCode;
@@ -231,7 +246,8 @@ public sealed partial class FollowUpWindow : Window
 
     /// <summary>
     /// Asks the session to close for <paramref name="trigger"/>, and closes when it agrees (a pinned window and the
-    /// close button). An unpinned window shows its confirmation instead; a pinned one ignores every other trigger.
+    /// close button, an unpinned window and a finished Put back). An unpinned window shows its confirmation for the
+    /// other triggers; a pinned one ignores them.
     /// </summary>
     public void RequestClose(FollowUpCloseTrigger trigger)
     {
@@ -330,35 +346,123 @@ public sealed partial class FollowUpWindow : Window
         CheckForegroundAfterDeactivation(retriesLeft);
     }
 
-    /// <summary>The default size (DIPs at that monitor's scale), at <paramref name="near"/>'s top-left or centered, inside the work area.</summary>
+    /// <summary>
+    /// The default size (DIPs at that monitor's scale), or the compact size when the input is hidden, at
+    /// <paramref name="near"/>'s top-left or centered, inside the work area.
+    /// </summary>
     private void Place(DrawingRectangle? near)
     {
         var anchor = near is { IsEmpty: false } rect ? rect.Location : ToolbarWindowStyle.CursorPosition();
-        var work = DisplayArea.GetFromPoint(new PointInt32(anchor.X, anchor.Y), DisplayAreaFallback.Nearest).WorkArea;
+        var work = WorkAreaAt(anchor);
         var scale = MonitorInfo.Scale(anchor);
-        if (AppWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = Px(MinWidth, scale);
-            presenter.PreferredMinimumHeight = Px(MinHeight, scale);
-        }
+        _compact = !_viewModel.IsInputRevealed;
+        ApplyMinimumSize(scale);
         var inset = Px(EdgeInset, scale);
-        var width = Math.Max(1, Math.Min(Px(DefaultWidth, scale), work.Width - 2 * inset));
-        var height = Math.Max(1, Math.Min(Px(DefaultHeight, scale), work.Height - 2 * inset));
-        int x, y;
-        if (near is { IsEmpty: false })
+        System.Drawing.Size size;
+        if (_compact)
         {
-            var origin = FollowUpPlacement.ClampedOrigin(
-                anchor, new System.Drawing.Size(width, height),
-                new DrawingRectangle(work.X, work.Y, work.Width, work.Height), inset);
-            x = origin.X;
-            y = origin.Y;
+            // The toolbar's width (its frame, physical pixels at its monitor's scale), within the compact bounds.
+            var toolbarWidth = near is { Width: > 1 } toolbar ? toolbar.Width / scale : DefaultWidth;
+            _compactWidth = Math.Clamp(toolbarWidth, MinWidth, CompactMaxWidth);
+            size = CompactSize(scale, work, inset);
         }
         else
         {
-            x = work.X + (work.Width - width) / 2;
-            y = work.Y + (work.Height - height) / 2;
+            size = new System.Drawing.Size(
+                Math.Max(1, Math.Min(Px(DefaultWidth, scale), work.Width - 2 * inset)),
+                Math.Max(1, Math.Min(Px(DefaultHeight, scale), work.Height - 2 * inset)));
         }
-        AppWindow.MoveAndResize(new RectInt32(x, y, width, height));
+        var origin = near is { IsEmpty: false }
+            ? FollowUpPlacement.ClampedOrigin(anchor, size, work, inset)
+            : new System.Drawing.Point(work.X + (work.Width - size.Width) / 2, work.Y + (work.Height - size.Height) / 2);
+        AppWindow.MoveAndResize(new RectInt32(origin.X, origin.Y, size.Width, size.Height));
+    }
+
+    /// <summary>The presenter's minimum size at <paramref name="scale"/>: a compact window may be shorter.</summary>
+    private void ApplyMinimumSize(double scale)
+    {
+        if (AppWindow.Presenter is not OverlappedPresenter presenter) return;
+        presenter.PreferredMinimumWidth = Px(MinWidth, scale);
+        presenter.PreferredMinimumHeight = Px(_compact ? CompactMinHeight : MinHeight, scale);
+    }
+
+    /// <summary>
+    /// The compact window's size (physical pixels, title bar and frame included): <see cref="_compactWidth"/> wide and
+    /// as tall as the content at that width, at most <see cref="CompactMaxHeight"/> and the work area. Before the first
+    /// layout the measure may come out empty: the default height then, until <see cref="FitCompact"/> corrects it.
+    /// </summary>
+    private System.Drawing.Size CompactSize(double scale, DrawingRectangle work, int inset)
+    {
+        var content = ContentHeight(_compactWidth);
+        var height = content > 0 ? Math.Min(content, CompactMaxHeight) : DefaultHeight;
+        var frameWidth = Math.Max(0, AppWindow.Size.Width - AppWindow.ClientSize.Width);
+        var frameHeight = Math.Max(0, AppWindow.Size.Height - AppWindow.ClientSize.Height);
+        return new System.Drawing.Size(
+            Math.Max(1, Math.Min(Px(_compactWidth, scale) + frameWidth, work.Width - 2 * inset)),
+            Math.Max(1, Math.Min(Px(height, scale) + frameHeight, work.Height - 2 * inset)));
+    }
+
+    /// <summary>
+    /// The content's height in DIPs at <paramref name="width"/> DIPs, from a measure with an unbounded height (the
+    /// message list's star row and scroll viewer then ask for their whole content). The next layout pass measures
+    /// again at the window's size.
+    /// </summary>
+    private double ContentHeight(double width)
+    {
+        RootGrid.Measure(new Windows.Foundation.Size(width, double.PositiveInfinity));
+        var height = RootGrid.DesiredSize.Height;
+        RootGrid.InvalidateMeasure();
+        return height;
+    }
+
+    /// <summary>
+    /// A compact window, once laid out: its height follows its content at its current width (the size before the first
+    /// layout is an estimate), still inside the work area. Never activates the window.
+    /// </summary>
+    private void FitCompact()
+    {
+        if (!_compact || _closed) return;
+        var position = Position;
+        var scale = MonitorInfo.Scale(position);
+        var work = WorkAreaAt(position);
+        var inset = Px(EdgeInset, scale);
+        var client = AppWindow.ClientSize;
+        if (client.Width <= 0) return;
+        var content = ContentHeight(client.Width / scale);
+        if (content <= 0) return;
+        var frameHeight = Math.Max(0, AppWindow.Size.Height - client.Height);
+        var height = Math.Max(1, Math.Min(Px(Math.Min(content, CompactMaxHeight), scale), work.Height - 2 * inset - frameHeight));
+        if (Math.Abs(height - client.Height) > 1) AppWindow.ResizeClient(new SizeInt32(client.Width, height));
+        var size = new System.Drawing.Size(AppWindow.Size.Width, AppWindow.Size.Height);
+        var origin = FollowUpPlacement.ClampedOrigin(position, size, work, inset);
+        if (origin != position) AppWindow.Move(new PointInt32(origin.X, origin.Y));
+    }
+
+    /// <summary>
+    /// The input was revealed: a compact window grows to the default size (never smaller than it is), keeping its
+    /// top-left corner, moved only as far as the work area needs.
+    /// </summary>
+    private void LeaveCompact()
+    {
+        if (!_compact || _closed) return;
+        _compact = false;
+        var position = Position;
+        var scale = MonitorInfo.Scale(position);
+        var work = WorkAreaAt(position);
+        var inset = Px(EdgeInset, scale);
+        ApplyMinimumSize(scale);
+        var size = new System.Drawing.Size(
+            Math.Max(1, Math.Min(Math.Max(AppWindow.Size.Width, Px(DefaultWidth, scale)), work.Width - 2 * inset)),
+            Math.Max(1, Math.Min(Math.Max(AppWindow.Size.Height, Px(DefaultHeight, scale)), work.Height - 2 * inset)));
+        var origin = FollowUpPlacement.ClampedOrigin(position, size, work, inset);
+        AppWindow.MoveAndResize(new RectInt32(origin.X, origin.Y, size.Width, size.Height));
+    }
+
+    /// <summary>The work area (physical pixels) of the monitor nearest <paramref name="point"/>.</summary>
+    private static DrawingRectangle WorkAreaAt(System.Drawing.Point point)
+    {
+        var work = DisplayArea.GetFromPoint(new PointInt32(point.X, point.Y), DisplayAreaFallback.Nearest).WorkArea;
+        return new DrawingRectangle(work.X, work.Y, work.Width, work.Height);
     }
 
     private static int Px(double dips, double scale) => (int)Math.Round(dips * scale);
@@ -373,25 +477,36 @@ public sealed partial class FollowUpWindow : Window
         SyncPinButton();
         InputArea.Visibility = ToVisibility(vm.IsInputRevealed);
         RevealInputButton.Visibility = ToVisibility(vm.ShowsRevealInput);
+        FooterDivider.Visibility = ToVisibility(vm.IsInputRevealed);
         SendButton.Visibility = ToVisibility(!vm.IsRunning);
         StopButton.Visibility = ToVisibility(vm.IsRunning);
         SyncSendButton();
-        PutBackButton.Visibility = ToVisibility(vm.ShowsPutBack);
-        PutBackButton.IsEnabled = !vm.IsPuttingBack;
-        HoverTooltip.SetText(PutBackButton, vm.ShowsPutBack ? vm.PutBackTooltip : null);
         NoticeText.Text = vm.Notice ?? "";
         NoticeText.Visibility = ToVisibility(vm.Notice is not null);
         SyncActions();
         SyncMessages();
     }
 
-    /// <summary>The Pin toggle shows what a click does: Pin while unpinned, Unpin while pinned.</summary>
+    /// <summary>
+    /// The Pin toggle shows what a click does: Pin while unpinned, Unpin while pinned. Put back follows the pin state
+    /// (hidden while pinned).
+    /// </summary>
     private void SyncPinButton()
     {
         var label = _viewModel.IsPinned ? "Unpin" : "Pin";
         PinIcon.Glyph = _viewModel.IsPinned ? UnpinGlyph : PinGlyph;
         AutomationProperties.SetName(PinButton, label);
         HoverTooltip.SetText(PinButton, label);
+        SyncPutBackButton();
+    }
+
+    /// <summary>Put back shows while the source can be pasted into and the window is not pinned; disabled while it runs.</summary>
+    private void SyncPutBackButton()
+    {
+        var vm = _viewModel;
+        PutBackButton.Visibility = ToVisibility(vm.ShowsPutBack);
+        PutBackButton.IsEnabled = !vm.IsPuttingBack;
+        HoverTooltip.SetText(PutBackButton, vm.ShowsPutBack ? vm.PutBackTooltip : null);
     }
 
     /// <summary>Send is enabled with text to send while idle; its tooltip says why not when there is no Follow-up model.</summary>
@@ -478,12 +593,14 @@ public sealed partial class FollowUpWindow : Window
     private void OnPinClick(object sender, RoutedEventArgs e) => _viewModel.TogglePin();
 
     /// <summary>
-    /// The Follow-up button of a pinned window opened with its input hidden: shows the input and gives the window the
-    /// foreground (it was shown without it), then focuses the input once it is laid out.
+    /// The footer's Follow-up button of a pinned window opened with its input hidden: shows the input (the button
+    /// hides), grows a compact window to the default size and gives the window the foreground (it was shown without
+    /// it), then focuses the input once it is laid out.
     /// </summary>
     private void OnRevealInputClick(object sender, RoutedEventArgs e)
     {
         _viewModel.RevealInput();
+        LeaveCompact();
         Activate();
         if (ToolbarWindowStyle.ForegroundWindow() != Hwnd) ToolbarWindowStyle.ForceForeground(Hwnd);
         DispatcherQueue.TryEnqueue(() =>
@@ -601,10 +718,14 @@ public sealed partial class FollowUpWindow : Window
         foreach (var row in _rows.Values) row.RefreshTheme();
     }
 
-    /// <summary>The rows built before the window's tree was live: their diff colours are read again for its theme.</summary>
+    /// <summary>
+    /// The rows built before the window's tree was live: their diff colours are read again for its theme. A compact
+    /// window then fits its height to the laid-out content.
+    /// </summary>
     private void OnRootLoaded(object sender, RoutedEventArgs e)
     {
         foreach (var row in _rows.Values) row.RefreshTheme();
+        FitCompact();
     }
 
     /// <summary>The system title bar in the content's theme (by itself it follows Windows' theme, not the app setting).</summary>

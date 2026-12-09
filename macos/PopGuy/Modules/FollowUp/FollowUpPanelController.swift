@@ -78,7 +78,13 @@ final class FollowUpPanelController {
         let anchor = openOrder.last.flatMap { windows[$0]?.panel.frame }
             .map(Self.cascadeAnchor(after:)) ?? toolbarFrame
         let screenFrame = visibleFrameForSelection(anchor)
-        let frame = Self.initialFrame(near: anchor, zoom: settings.toolbarZoom.scale, within: screenFrame)
+        let zoom = settings.toolbarZoom.scale
+        // A window opened with its input hidden (Pin on the toolbar) starts
+        // compact, about as wide as the toolbar's result, and fits its height to
+        // its content once laid out (onCompactHeightChange).
+        let frame = inputRevealed
+            ? Self.initialFrame(near: anchor, zoom: zoom, within: screenFrame)
+            : Self.compactFrame(near: anchor, toolbarWidth: toolbarFrame.width, zoom: zoom, within: screenFrame)
         let panel = FloatingPanel(contentRect: frame, styleMask: [], backing: .buffered, defer: false)
         // FloatingPanel forces a borderless mask; a Follow-up window is also
         // resizable from its edges.
@@ -87,10 +93,7 @@ final class FollowUpPanelController {
         // the edges can be grabbed for resizing.
         panel.ignoresMouseEvents = false
         let inset = 2 * FollowUpView.shadowInset
-        panel.contentMinSize = NSSize(
-            width: FollowUpView.minimumCardSize.width + inset,
-            height: FollowUpView.minimumCardSize.height + inset
-        )
+        panel.contentMinSize = Self.contentMinSize(compact: !inputRevealed)
         panel.contentMaxSize = NSSize(
             width: max(panel.contentMinSize.width, min(Self.maximumCardSize.width + inset, screenFrame.width)),
             height: max(panel.contentMinSize.height, min(Self.maximumCardSize.height + inset, screenFrame.height))
@@ -102,7 +105,8 @@ final class FollowUpPanelController {
             onClose: { [weak self] in self?.closeWindow(id) },
             onPutBack: { [weak self] text in await self?.putBack(text, windowID: id) },
             onCopy: { [weak self] text in self?.outputHandler.copy(text) },
-            onRevealInput: { [weak self] in self?.windows[id]?.panel.makeKeyAndOrderFront(nil) }
+            onRevealInput: { [weak self] in self?.revealInput(id) },
+            onCompactHeightChange: { [weak self] height in self?.fitCompactWindow(id, height: height) }
         )
         // The controller owns the frame (the message list fills it), so the
         // hosting view fills the panel and sets no window size constraints.
@@ -138,10 +142,37 @@ final class FollowUpPanelController {
     /// `screenFrame` (shrunk to fit when the screen is smaller).
     static func initialFrame(near anchor: CGRect, zoom: CGFloat, within screenFrame: CGRect) -> CGRect {
         let inset = 2 * FollowUpView.shadowInset
+        let size = CGSize(
+            width: max(defaultCardSize.width * zoom, FollowUpView.minimumCardSize.width) + inset,
+            height: max(defaultCardSize.height * zoom, FollowUpView.minimumCardSize.height) + inset
+        )
+        return frame(size: size, near: anchor, within: screenFrame)
+    }
+
+    /// A compact window's first frame: the toolbar's width, between the compact
+    /// minimum and the default width; a provisional height that the content's
+    /// measured height replaces.
+    static func compactFrame(near anchor: CGRect, toolbarWidth: CGFloat, zoom: CGFloat, within screenFrame: CGRect) -> CGRect {
+        let inset = 2 * FollowUpView.shadowInset
+        let minWidth = FollowUpView.minimumCompactCardWidth + inset
+        let maxWidth = max(defaultCardSize.width * zoom, FollowUpView.minimumCardSize.width) + inset
+        let size = CGSize(width: min(max(toolbarWidth, minWidth), maxWidth), height: 200 * zoom + inset)
+        return frame(size: size, near: anchor, within: screenFrame)
+    }
+
+    /// Smallest content size: a compact window may be as short as its content.
+    static func contentMinSize(compact: Bool) -> NSSize {
+        let inset = 2 * FollowUpView.shadowInset
+        return compact
+            ? NSSize(width: FollowUpView.minimumCompactCardWidth + inset, height: 100 + inset)
+            : NSSize(width: FollowUpView.minimumCardSize.width + inset, height: FollowUpView.minimumCardSize.height + inset)
+    }
+
+    private static func frame(size: CGSize, near anchor: CGRect, within screenFrame: CGRect) -> CGRect {
         let availableWidth = screenFrame.width - 2 * panelEdgeInset
         let availableHeight = screenFrame.height - 2 * panelEdgeInset
-        let width = min(max(defaultCardSize.width * zoom, FollowUpView.minimumCardSize.width) + inset, availableWidth)
-        let height = min(max(defaultCardSize.height * zoom, FollowUpView.minimumCardSize.height) + inset, availableHeight)
+        let width = min(size.width, availableWidth)
+        let height = min(size.height, availableHeight)
 
         let minX = screenFrame.minX + panelEdgeInset
         let maxX = screenFrame.maxX - panelEdgeInset - width
@@ -150,6 +181,36 @@ final class FollowUpPanelController {
         let x = min(max(anchor.minX, minX), max(minX, maxX))
         let y = min(max(anchor.maxY - height, minY), max(minY, maxY))
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    // MARK: Compact and revealed input
+
+    /// Fit a compact window's height to its content, keeping its top edge
+    /// (moved up when the bottom would leave the screen).
+    private func fitCompactWindow(_ id: UUID, height: CGFloat) {
+        guard let entry = windows[id], !entry.session.isInputRevealed else { return }
+        let panel = entry.panel
+        let screenFrame = visibleFrameForSelection(panel.frame)
+        var frame = panel.frame
+        frame.size.height = min(max(height, panel.contentMinSize.height), screenFrame.height - 2 * panelEdgeInset)
+        frame.origin.y = max(panel.frame.maxY - frame.height, screenFrame.minY + panelEdgeInset)
+        guard abs(frame.height - panel.frame.height) > 0.5 || frame.origin.y != panel.frame.origin.y else { return }
+        panel.setFrame(frame, display: true)
+    }
+
+    /// The Follow-up button revealed the input: grow the window to the full
+    /// Follow-up size from its top-left, and make it key so the input can type.
+    private func revealInput(_ id: UUID) {
+        guard let panel = windows[id]?.panel else { return }
+        panel.contentMinSize = Self.contentMinSize(compact: false)
+        let screenFrame = visibleFrameForSelection(panel.frame)
+        var frame = Self.initialFrame(near: panel.frame, zoom: settings.toolbarZoom.scale, within: screenFrame)
+        // Keep a width the user made larger.
+        if panel.frame.width > frame.width {
+            frame.size.width = min(panel.frame.width, screenFrame.width - 2 * panelEdgeInset)
+        }
+        panel.setFrame(frame, display: true)
+        panel.makeKeyAndOrderFront(nil)
     }
 
     // MARK: Close

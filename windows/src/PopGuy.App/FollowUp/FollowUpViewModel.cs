@@ -19,10 +19,13 @@ internal sealed record FollowUpActionItem(ActionIdentifier Id, string Label, str
 /// (computed once), and which action button started the current run.
 /// <para>
 /// Diff/Text (macOS showsDiff): a finished AI message offers the toggle when its diff has a change (the seed result
-/// only when its action is Improve or Proofread). Without a choice of the user's, only the LAST AI message defaults to
-/// Diff, and only when its turn rewrites the text: a typed instruction or built-in Improve/Proofread. Core messages do
-/// not carry that flag, so it is recorded per message id when the message first appears (an action turn from the
-/// action this view model started). A new turn makes the previous last message Text again (its default changes).
+/// only when its action is Improve or Proofread). A message the user clicked keeps that choice. Otherwise the seed
+/// result opens as Text, and only the LAST AI message of a later turn defaults to Diff, when its turn rewrites the text
+/// (a typed instruction or built-in Improve/Proofread). A new AI message opens on Text instead when the seed cannot be
+/// diffed (a translation) or the user's latest Diff/Text click in this window (on any message) was Text: that choice is
+/// set once when the message appears, so a later click on another message does not flip it. Core messages do not carry
+/// the rewrite flag, so it is recorded per message id when the message first appears (an action turn from the action
+/// this view model started). A new turn makes the previous last message Text again (its default changes).
 /// </para>
 /// UI thread only (except the session and settings events). UNTRUSTED DATA: texts are shown as plain text or through
 /// the Markdown renderer, never as markup, and never logged.
@@ -44,6 +47,9 @@ internal sealed class FollowUpViewModel
 
     /// <summary>Diff (true) or Text (false) the user picked per AI message; messages without an entry use the default.</summary>
     private readonly Dictionary<Guid, bool> _diffChoices = [];
+
+    /// <summary>The user's latest Diff (true) or Text (false) click in this window, on any message; null: none yet.</summary>
+    private bool? _lastDiffChoice;
 
     /// <summary>The diff of each finished AI message against its baseline; null when it has none worth showing.</summary>
     private readonly Dictionary<Guid, IReadOnlyList<DiffSegment>?> _diffCache = [];
@@ -147,8 +153,11 @@ internal sealed class FollowUpViewModel
         set => SetAndRaise(ref _isPuttingBack, value);
     }
 
-    /// <summary>Put back shows: the controller can paste and the seed's source is an editable field of a known app.</summary>
-    public bool ShowsPutBack => _canPutBack && Seed.CanPasteBack;
+    /// <summary>
+    /// Put back shows: the controller can paste, the seed's source is an editable field of a known app, and the window
+    /// is not pinned (a pinned window is a reference to keep: Copy only).
+    /// </summary>
+    public bool ShowsPutBack => _canPutBack && Seed.CanPasteBack && !IsPinned;
 
     public string PutBackTooltip => $"Put back into {(string.IsNullOrEmpty(Seed.SourceAppName) ? "the app" : Seed.SourceAppName)}";
 
@@ -173,18 +182,23 @@ internal sealed class FollowUpViewModel
     public IReadOnlyList<DiffSegment>? DiffSegments(FollowUpMessage message) =>
         message.IsSuccessfulResult && _diffCache.TryGetValue(message.Id, out var segments) ? segments : null;
 
-    /// <summary>The user's choice, else Diff only for the last AI message of a turn that rewrites the text.</summary>
+    /// <summary>
+    /// The user's choice (or the Text set when the message appeared), else Text for the seed result, else Diff only for
+    /// the last AI message of a turn that rewrites the text.
+    /// </summary>
     public bool ShowsDiff(FollowUpMessage message)
     {
         if (_diffChoices.TryGetValue(message.Id, out var choice)) return choice;
+        if (Messages.Count == 0 || Messages[0].Id == message.Id) return false;
         var lastAi = Messages.LastOrDefault(m => m.Role == FollowUpRole.Ai);
         return lastAi?.Id == message.Id && _diffCapable.GetValueOrDefault(message.Id);
     }
 
-    /// <summary>The user picked Diff (true) or Text (false) for one message.</summary>
+    /// <summary>The user picked Diff (true) or Text (false) for one message; new responses follow that pick.</summary>
     public void SetShowsDiff(Guid messageId, bool diff)
     {
         _diffChoices[messageId] = diff;
+        _lastDiffChoice = diff;
         if (!_detached) Changed?.Invoke();
     }
 
@@ -305,7 +319,10 @@ internal sealed class FollowUpViewModel
         Changed?.Invoke();
     }
 
-    /// <summary>Records each new AI message's diff-capable flag, and computes each newly finished message's diff once.</summary>
+    /// <summary>
+    /// Records each new AI message's diff-capable flag (and its Text default, see the class summary), and computes each
+    /// newly finished message's diff once.
+    /// </summary>
     private void UpdateDiffState()
     {
         var firstId = Messages.Count > 0 ? Messages[0].Id : Guid.Empty;
@@ -327,6 +344,8 @@ internal sealed class FollowUpViewModel
                     _diffCapable[message.Id] = _pendingActionDiffCapable ?? false;
                     _pendingActionDiffCapable = null;
                 }
+                if (message.Id != firstId && (_lastDiffChoice == false || !Seed.IsDiffCapable))
+                    _diffChoices.TryAdd(message.Id, false);
             }
             if (!message.IsSuccessfulResult || _diffCache.ContainsKey(message.Id) || message.Baseline is not { } baseline)
                 continue;

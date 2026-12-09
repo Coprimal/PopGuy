@@ -87,7 +87,7 @@ public sealed record FollowUpMessage(Guid Id, FollowUpRole Role, string Text)
 /// <summary>
 /// What asked a Follow-up window to close (macOS <c>FollowUpSession.CloseTrigger</c>): its close button, Esc, the
 /// window losing the foreground to another app, a new text selection elsewhere, or a successful Put back. Only the
-/// close button closes a pinned window; the others are ignored there.
+/// close button closes a pinned window; the others are ignored there. Put back closes an unpinned window at once.
 /// </summary>
 public enum FollowUpCloseTrigger { CloseButton, Escape, ClickOutside, NewSelection, PutBack }
 
@@ -327,7 +327,8 @@ public sealed class FollowUpSession
     /// <summary>
     /// Asks to close the window; true when it should close now. Pinned: only the close button closes, without
     /// confirmation (the run stops); other triggers (Escape, ClickOutside, NewSelection, PutBack) are ignored. Unpinned:
-    /// every trigger shows the confirmation.
+    /// a finished Put back closes at once (the run stops; the text went where it belongs), every other trigger shows the
+    /// confirmation.
     /// </summary>
     public bool RequestClose(FollowUpCloseTrigger trigger)
     {
@@ -338,6 +339,11 @@ public sealed class FollowUpSession
             {
                 if (trigger != FollowUpCloseTrigger.CloseButton)
                     return false;
+                StopLocked();
+                close = true;
+            }
+            else if (trigger == FollowUpCloseTrigger.PutBack)
+            {
                 StopLocked();
                 close = true;
             }

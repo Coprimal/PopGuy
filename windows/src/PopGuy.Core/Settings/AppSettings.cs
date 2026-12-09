@@ -162,8 +162,8 @@ public sealed record AppSettings
 
     [JsonPropertyName("inlineToolbarSystemButtons")] public bool InlineToolbarSystemButtons { get; init; }
 
-    /// <summary>Shows the selected text as a one-line header above a result (macOS <c>showSelectedText</c>).</summary>
-    [JsonPropertyName("showSelectedText")] public bool ShowSelectedText { get; init; } = true;
+    /// <summary>Shows the selected text as a one-line header above a result (macOS <c>showSelectedText</c>; off by default).</summary>
+    [JsonPropertyName("showSelectedText")] public bool ShowSelectedText { get; init; }
 
     /// <summary>
     /// The app's theme: <c>"system"</c>, <c>"light"</c> or <c>"dark"</c> (macOS <c>appTheme</c>). Any other value,

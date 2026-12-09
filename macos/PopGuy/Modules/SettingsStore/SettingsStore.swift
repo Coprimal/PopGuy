@@ -645,7 +645,7 @@ final class SettingsStore: ObservableObject {
     }
 
     /// When true, the toolbar shows the selected text in a header above the
-    /// result (default: true).
+    /// result (default: false).
     @Published var showSelectedText: Bool {
         didSet { defaults.set(showSelectedText, forKey: Keys.showSelectedText) }
     }
@@ -914,7 +914,7 @@ final class SettingsStore: ObservableObject {
         }
         emojiSkinTone = defaults.string(forKey: Keys.emojiSkinTone).flatMap(SkinTone.init(rawValue:)) ?? .none
         confirmCloseAfterResult  = defaults.object(forKey: Keys.confirmCloseAfterResult) as? Bool ?? true
-        showSelectedText         = defaults.object(forKey: Keys.showSelectedText) as? Bool ?? true
+        showSelectedText         = defaults.object(forKey: Keys.showSelectedText) as? Bool ?? false
         enterResultAction        = defaults.string(forKey: Keys.enterResultAction).flatMap(EnterResultAction.init(rawValue:)) ?? .pasteBack
         enterResultFallback      = defaults.string(forKey: Keys.enterResultFallback).flatMap(EnterResultAction.init(rawValue:)) ?? .nothing
         showDockIconWithSettings = defaults.object(forKey: Keys.showDockIconWithSettings) as? Bool ?? true

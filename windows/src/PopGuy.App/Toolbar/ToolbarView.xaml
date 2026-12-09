@@ -603,7 +603,7 @@
                         AllowFocusOnInteraction="False"
                         Style="{StaticResource PanelAccentButtonStyle}"
                         Visibility="{x:Bind ViewModel.ShowsPasteBack, Mode=OneWay}">
-                        <StackPanel Orientation="Horizontal" Spacing="6">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
                             <FontIcon
                                 FontFamily="{ThemeResource SymbolThemeFontFamily}"
                                 FontSize="14"
@@ -649,17 +649,20 @@
                             FontSize="14"
                             Glyph="&#xE72C;" />
                     </Button>
-                    <!-- Opens a Follow-up window for the result (macOS: the footer's Follow-up). -->
+                    <!-- Opens a Follow-up window for the result (macOS: the footer's Follow-up). Accent fill like Paste back. -->
                     <Button
                         x:Name="FollowUpButton"
                         AutomationProperties.Name="Follow-up"
                         AllowFocusOnInteraction="False"
-                        Style="{StaticResource PanelIconButtonStyle}"
+                        Style="{StaticResource PanelAccentButtonStyle}"
                         Visibility="{x:Bind ViewModel.ShowsFollowUp, Mode=OneWay}">
-                        <FontIcon
-                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                            FontSize="14"
-                            Glyph="&#xE8F2;" />
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <FontIcon
+                                FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                                FontSize="14"
+                                Glyph="&#xE8F2;" />
+                            <TextBlock Text="Follow-up" />
+                        </StackPanel>
                     </Button>
                     <!-- Opens the result in a pinned Follow-up window (macOS: the footer's Pin). -->
                     <Button

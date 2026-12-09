@@ -115,20 +115,31 @@ public sealed class FollowUpSessionTests : IDisposable
         Assert.Equal(FollowUpCloseState.Open, session.CloseState);
     }
 
-    // macOS parity: a new selection elsewhere and a finished Put back confirm on an unpinned window, and leave a pinned
-    // one as it is.
-    [Theory]
-    [InlineData(FollowUpCloseTrigger.NewSelection)]
-    [InlineData(FollowUpCloseTrigger.PutBack)]
-    public void NewSelectionAndPutBackConfirmWhenUnpinnedAndAreIgnoredWhenPinned(FollowUpCloseTrigger trigger)
+    // macOS parity: a new selection elsewhere confirms on an unpinned window, and leaves a pinned one as it is.
+    [Fact]
+    public void NewSelectionConfirmsWhenUnpinnedAndIsIgnoredWhenPinned()
     {
         var unpinned = Session(new ScriptedProvider());
-        Assert.False(unpinned.RequestClose(trigger));
+        Assert.False(unpinned.RequestClose(FollowUpCloseTrigger.NewSelection));
         Assert.Equal(FollowUpCloseState.Confirming, unpinned.CloseState);
 
         var pinned = Session(new ScriptedProvider());
         pinned.IsPinned = true;
-        Assert.False(pinned.RequestClose(trigger));
+        Assert.False(pinned.RequestClose(FollowUpCloseTrigger.NewSelection));
+        Assert.Equal(FollowUpCloseState.Open, pinned.CloseState);
+    }
+
+    // A finished Put back closes an unpinned window at once (no confirmation), and leaves a pinned one as it is.
+    [Fact]
+    public void PutBackClosesAtOnceWhenUnpinnedAndIsIgnoredWhenPinned()
+    {
+        var unpinned = Session(new ScriptedProvider());
+        Assert.True(unpinned.RequestClose(FollowUpCloseTrigger.PutBack));
+        Assert.Equal(FollowUpCloseState.Open, unpinned.CloseState);
+
+        var pinned = Session(new ScriptedProvider());
+        pinned.IsPinned = true;
+        Assert.False(pinned.RequestClose(FollowUpCloseTrigger.PutBack));
         Assert.Equal(FollowUpCloseState.Open, pinned.CloseState);
     }
 

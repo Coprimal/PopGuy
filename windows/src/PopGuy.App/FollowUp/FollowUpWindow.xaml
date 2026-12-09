@@ -2,8 +2,8 @@
 <!--
     The Follow-up window (macOS FollowUpView.swift): the selected-text header with the window's buttons, the conversation
     (built in code: user bubbles, AI messages with a per-message Diff/Text toggle and Copy as Markdown), the close
-    confirmation, then the instruction input with Send/Stop, the Follow-up action buttons (built in code) and the
-    Put back / Copy footer. The state and the clicks are in FollowUpWindow.xaml.cs.
+    confirmation, then the Follow-up action buttons (built in code), the instruction input with Send/Stop, and the
+    Copy / Put back / Follow-up footer. The state and the clicks are in FollowUpWindow.xaml.cs.
 -->
 <Window
     x:Class="PopGuy.FollowUp.FollowUpWindow"
@@ -243,10 +243,24 @@
             Padding="12"
             Spacing="8">
             <!--
-                The input and the action buttons, hidden while a pinned window's input is not revealed yet; the Follow-up
-                button below then reveals them (absent when Follow-up is off in Settings). Copy / Put back always show.
+                The action buttons and the input, hidden while a pinned window's input is not revealed yet; the footer's
+                Follow-up button then reveals them (absent when Follow-up is off in Settings).
             -->
             <StackPanel x:Name="InputArea" Spacing="8">
+                <!-- The Follow-up action buttons (built in code), scrolling sideways when they do not fit. -->
+                <ScrollViewer
+                    x:Name="ActionScroll"
+                    HorizontalScrollBarVisibility="Auto"
+                    HorizontalScrollMode="Enabled"
+                    VerticalScrollBarVisibility="Disabled"
+                    VerticalScrollMode="Disabled"
+                    Visibility="Collapsed">
+                    <StackPanel
+                        x:Name="ActionRow"
+                        Orientation="Horizontal"
+                        Spacing="8" />
+                </ScrollViewer>
+
                 <!-- The instruction input: Enter sends, Shift+Enter adds a line (OnInputPreviewKeyDown); Stop while running. -->
                 <Grid ColumnSpacing="8">
                     <Grid.ColumnDefinitions>
@@ -294,38 +308,19 @@
                         </Button>
                     </Grid>
                 </Grid>
-
-                <!-- The Follow-up action buttons (built in code), scrolling sideways when they do not fit. -->
-                <ScrollViewer
-                    x:Name="ActionScroll"
-                    HorizontalScrollBarVisibility="Auto"
-                    HorizontalScrollMode="Enabled"
-                    VerticalScrollBarVisibility="Disabled"
-                    VerticalScrollMode="Disabled"
-                    Visibility="Collapsed">
-                    <StackPanel
-                        x:Name="ActionRow"
-                        Orientation="Horizontal"
-                        Spacing="8" />
-                </ScrollViewer>
             </StackPanel>
 
-            <Button
-                x:Name="RevealInputButton"
-                AllowFocusOnInteraction="False"
-                AutomationProperties.Name="Follow-up"
-                Style="{StaticResource PanelButtonStyle}"
-                Visibility="Collapsed">
-                <StackPanel Orientation="Horizontal" Spacing="6">
-                    <FontIcon
-                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                        FontSize="14"
-                        Glyph="&#xE8F2;" />
-                    <TextBlock Text="Follow-up" />
-                </StackPanel>
-            </Button>
+            <!-- Sets the footer apart from the input (full width across the padding); hidden with the input. -->
+            <Rectangle
+                x:Name="FooterDivider"
+                Height="1"
+                Margin="-12,0,-12,0"
+                Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
-            <!-- Copy and Put back act on the latest result. -->
+            <!--
+                Copy and Put back act on the latest result (Put back hidden while pinned); Follow-up reveals the hidden
+                input and then hides.
+            -->
             <StackPanel Orientation="Horizontal" Spacing="8">
                 <Button
                     x:Name="CopyButton"
@@ -350,6 +345,20 @@
                             FontSize="14"
                             Glyph="&#xE77F;" />
                         <TextBlock Text="Put back" />
+                    </StackPanel>
+                </Button>
+                <Button
+                    x:Name="RevealInputButton"
+                    AllowFocusOnInteraction="False"
+                    AutomationProperties.Name="Follow-up"
+                    Style="{StaticResource PanelAccentButtonStyle}"
+                    Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon
+                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                            FontSize="14"
+                            Glyph="&#xE8F2;" />
+                        <TextBlock Text="Follow-up" />
                     </StackPanel>
                 </Button>
             </StackPanel>

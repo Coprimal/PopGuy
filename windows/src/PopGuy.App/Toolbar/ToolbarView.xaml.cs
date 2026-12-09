@@ -136,7 +136,6 @@ public sealed partial class ToolbarView : UserControl
         HoverTooltip.SetText(LogoCardButton, "Open PopGuy");
         HoverTooltip.SetText(EditButton, "Edit");
         HoverTooltip.SetText(RegenerateButton, "Regenerate");
-        HoverTooltip.SetText(FollowUpButton, "Follow-up");
         HoverTooltip.SetText(PinButton, "Pin");
         HoverTooltip.SetText(ListenAgainButton, "Listen again");
         HoverTooltip.SetText(DiffToggleRow, "Click a highlighted change to revert or restore it");

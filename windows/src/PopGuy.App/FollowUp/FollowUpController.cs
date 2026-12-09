@@ -27,8 +27,8 @@ namespace PopGuy.FollowUp;
 /// window handle or process id can be reused); otherwise nothing happens. Windows refusing the foreground copies the
 /// text instead, with the toolbar's "Copied instead" note; any other refusal does nothing. While it runs (one at a time,
 /// app-wide), neither a new selection nor the window's deactivation (the paste gives the source the foreground) asks to
-/// close. A successful paste then asks with <see cref="FollowUpCloseTrigger.PutBack"/>: an unpinned window shows its
-/// confirmation, a pinned one stays as it is.
+/// close. A successful paste then asks with <see cref="FollowUpCloseTrigger.PutBack"/>: an unpinned window closes at
+/// once (a pinned one shows no Put back).
 /// </para>
 /// UI thread only, except <see cref="IsOwnWindow"/> (any thread). UNTRUSTED DATA: results are plain text, never logged.
 /// </summary>
@@ -71,9 +71,10 @@ internal sealed class FollowUpController
     /// <summary>
     /// Opens a Follow-up window for <paramref name="seed"/>, placed at <paramref name="near"/>'s top-left (the toolbar's
     /// frame, physical pixels; null: centered on the pointer's monitor), or cascaded from the last open window
-    /// (<see cref="FollowUpPlacement.CascadeOffset"/> DIPs right and down at its monitor's scale), inside the work area.
-    /// It takes the foreground for typing, except a pinned window opened with its input hidden (the toolbar's Pin):
-    /// there is nothing to type into, so the source app keeps the keyboard. <paramref name="source"/> is the app the
+    /// (<see cref="FollowUpPlacement.CascadeOffset"/> DIPs right and down at its monitor's scale, still with the toolbar's
+    /// width for a compact window), inside the work area. It takes the foreground for typing, except a pinned window
+    /// opened with its input hidden (the toolbar's Pin): there is nothing to type into, so the source app keeps the
+    /// keyboard, and the window opens compact (about the toolbar's width, as tall as its content). <paramref name="source"/> is the app the
     /// toolbar captured for that run: Put back shows only when it is another app's window with a known process and
     /// executable.
     /// </summary>
@@ -83,7 +84,8 @@ internal sealed class FollowUpController
         {
             var last = _entries[^1].Window.Position;
             var origin = FollowUpPlacement.CascadeOrigin(last, MonitorInfo.Scale(last));
-            near = new DrawingRectangle(origin, new System.Drawing.Size(1, 1));
+            // Only the top-left moves: the toolbar's width still sizes a compact window.
+            near = new DrawingRectangle(origin, near is { IsEmpty: false } toolbar ? toolbar.Size : new System.Drawing.Size(1, 1));
         }
         var session = new FollowUpSession(seed, _engine, _history, () => _settings.Current)
         {

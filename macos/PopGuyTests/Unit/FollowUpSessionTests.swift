@@ -114,6 +114,18 @@ struct FollowUpSessionTests {
         #expect(session.closeState == .open)
     }
 
+    @Test("a finished Put back closes an unpinned window at once and leaves a pinned one open")
+    func putBackCloseRules() {
+        let session = makeSession(FakeFollowUpRunner())
+        #expect(session.requestClose(trigger: .putBack))
+        #expect(session.closeState == .open)
+
+        let pinned = makeSession(FakeFollowUpRunner())
+        pinned.isPinned = true
+        #expect(!pinned.requestClose(trigger: .putBack))
+        #expect(pinned.closeState == .open)
+    }
+
     @Test("MLX busy mirror: a window reservation is refused while another run holds it")
     func mlxSecondReservationRefused() {
         let mirror = MLXBusyMirror()

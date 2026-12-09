@@ -277,6 +277,9 @@ struct ToolbarView: View {
 
     /// Briefly true after the Copy button is tapped, showing a checkmark confirmation.
     @State private var copyConfirmed = false
+    /// The result footer cuts off the Paste back / Follow-up title.
+    @State private var pasteBackTruncated = false
+    @State private var followUpTruncated = false
 
     /// Gates the destructive "ignore this app" action behind user confirmation.
     @State private var isShowingIgnoreConfirmation = false
@@ -1399,6 +1402,13 @@ struct ToolbarView: View {
         .system(size: NSFont.smallSystemFontSize * zoom)
     }
 
+    /// Icon and title with a little less space between them than `Label`'s;
+    /// `isTruncated` says when a narrow footer cuts the title off.
+    private func tightLabel(_ title: String, systemImage: String, isTruncated: Binding<Bool>) -> some View {
+        TruncationReportingLabel(title: title, systemImage: systemImage, spacing: 5 * zoom, isTruncated: isTruncated)
+            .font(footerButtonFont)
+    }
+
     /// Height of every footer button (`PanelButtonStyle`): the circle's
     /// diameter and the capsule's height.
     private var footerButtonHeight: CGFloat {
@@ -1460,11 +1470,12 @@ struct ToolbarView: View {
                 Button {
                     pasteBack(effective, to: source)
                 } label: {
-                    Label("Paste back", systemImage: "arrow.uturn.backward.circle")
-                        .font(footerButtonFont)
+                    tightLabel("Paste back", systemImage: "arrow.uturn.backward.circle", isTruncated: $pasteBackTruncated)
                 }
                 .buttonStyle(PanelButtonStyle(height: footerButtonHeight, prominent: true))
                 .disabled(isPastingBack)
+                // The full title, only while the footer cuts it off.
+                .toolbarTooltip(pasteBackTruncated ? "Paste back" : "", controlRadius: metrics.controlRadius)
             }
 
             // Edit / Done toggle — only for non-diff results (Translate, Shorten, custom).
@@ -1501,12 +1512,12 @@ struct ToolbarView: View {
 
             if viewModel.canFollowUp && !viewModel.isEditing {
                 Button(action: onFollowUp) {
-                    Image(systemName: "bubble.left.and.bubble.right")
-                        .font(footerButtonFont)
+                    tightLabel("Follow-up", systemImage: "bubble.left.and.bubble.right", isTruncated: $followUpTruncated)
                 }
-                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
+                // Accent fill like Paste back: the main way on from a result.
+                .buttonStyle(PanelButtonStyle(height: footerButtonHeight, prominent: true))
                 .disabled(isPastingBack)
-                .toolbarTooltip("Follow-up", controlRadius: metrics.controlRadius)
+                .toolbarTooltip(followUpTruncated ? "Follow-up" : "", controlRadius: metrics.controlRadius)
             }
 
             if viewModel.canPin && !viewModel.isEditing {
@@ -1526,11 +1537,13 @@ struct ToolbarView: View {
 
             // Cancel — close the toolbar without copying or pasting back.
             Button(action: onDismiss) {
-                Label("Cancel", systemImage: "xmark")
+                Image(systemName: "xmark")
                     .font(footerButtonFont)
             }
-            .buttonStyle(PanelButtonStyle(height: footerButtonHeight))
+            .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
             .disabled(isPastingBack)
+            .toolbarTooltip("Cancel", controlRadius: metrics.controlRadius)
+            .accessibilityLabel("Cancel")
         }
 
         return Group {
@@ -1973,6 +1986,53 @@ private extension View {
     /// Attaches the shared toolbar hover-tooltip overlay.
     func toolbarTooltip(_ text: String, controlRadius: CGFloat) -> some View {
         modifier(ToolbarTooltipModifier(text: text, controlRadius: controlRadius))
+    }
+}
+
+// MARK: - TruncationReportingLabel
+
+/// An icon and a one-line title that reports whether the title is cut off
+/// (its full width is larger than the width it got), so a button can show the
+/// full title as a tooltip only then.
+struct TruncationReportingLabel: View {
+    let title: String
+    let systemImage: String
+    let spacing: CGFloat
+    @Binding var isTruncated: Bool
+
+    @State private var fullWidth: CGFloat = 0
+    @State private var shownWidth: CGFloat = 0
+
+    var body: some View {
+        HStack(spacing: spacing) {
+            Image(systemName: systemImage)
+            Text(title)
+                .lineLimit(1)
+                .background(widthReader { shownWidth = $0 })
+                // The title at its natural width, measured but never drawn.
+                .background(
+                    Text(title)
+                        .lineLimit(1)
+                        .fixedSize()
+                        .hidden()
+                        .background(widthReader { fullWidth = $0 })
+                )
+        }
+        .onChange(of: fullWidth) { _ in update() }
+        .onChange(of: shownWidth) { _ in update() }
+    }
+
+    private func widthReader(_ report: @escaping (CGFloat) -> Void) -> some View {
+        GeometryReader { geo in
+            Color.clear
+                .onAppear { report(geo.size.width) }
+                .onChange(of: geo.size.width) { report($0) }
+        }
+    }
+
+    private func update() {
+        let truncated = fullWidth > shownWidth + 0.5
+        if truncated != isTruncated { isTruncated = truncated }
     }
 }
 

@@ -147,7 +147,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     private bool _isLookup;
     private IReadOnlyList<DictionaryProviderResult> _lookupResults = [];
     private bool _lookupNotFound;
-    private bool _showSelectedText = true;
+    private bool _showSelectedText;
     private string _selectedText = "";
     private string _selectedTextDisplay = "";
     private string _selectedTextTooltip = "";

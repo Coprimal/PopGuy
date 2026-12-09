@@ -1071,9 +1071,9 @@ internal sealed class ToolbarController : IDisposable
     private void OnFollowUpRequested() => OpenFollowUp(pinned: false);
 
     /// <summary>
-    /// Pin (macOS openPinned): as Follow-up, with the same seed, but the window opens pinned with its input hidden (one
-    /// AI message; its Follow-up button reveals the input) and without taking the foreground, so the source app keeps it
-    /// through the hide.
+    /// Pin (macOS openPinned): as Follow-up, with the same seed, but the window opens pinned and compact with its input
+    /// hidden (one AI message, sized to it; its Follow-up button reveals the input) and without taking the foreground,
+    /// so the source app keeps it through the hide.
     /// </summary>
     private void OnPinRequested() => OpenFollowUp(pinned: true);
 
