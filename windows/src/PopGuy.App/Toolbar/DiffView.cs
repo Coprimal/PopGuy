@@ -1,8 +1,8 @@
-using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Media;
 using PopGuy.Core.Diff;
+using PopGuy.Services;
 using Windows.UI.Text;
 
 namespace PopGuy.Toolbar;
@@ -31,7 +31,17 @@ internal sealed class DiffView(RichTextBlock block, Action<int> onToggleHunk)
         if (ReferenceEquals(segments, _segments) && ReferenceEquals(rejected, _rejected)) return;
         _segments = segments;
         _rejected = rejected;
+        Render(segments, rejected);
+    }
 
+    /// <summary>The theme switched: the diff shown (if any) is built again with the block's theme colours.</summary>
+    public void Refresh()
+    {
+        if (_segments is { } segments && _rejected is { } rejected) Render(segments, rejected);
+    }
+
+    private void Render(IReadOnlyList<DiffSegment> segments, IReadOnlySet<int> rejected)
+    {
         var hunks = DiffHunks.HunkIndices(segments);
         var paragraph = new Paragraph();
         for (var index = 0; index < segments.Count; index++)
@@ -69,10 +79,10 @@ internal sealed class DiffView(RichTextBlock block, Action<int> onToggleHunk)
         block.Blocks.Add(paragraph);
     }
 
-    /// <summary>The theme brush <paramref name="key"/>; a dimmed copy for a rejected hunk.</summary>
-    private static Brush Brush(string key, bool dimmed)
+    /// <summary>The theme brush <paramref name="key"/> for the block's theme; a dimmed copy for a rejected hunk.</summary>
+    private Brush Brush(string key, bool dimmed)
     {
-        var brush = (Brush)Application.Current.Resources[key];
+        var brush = ThemeApplier.Brush(key, block);
         return dimmed && brush is SolidColorBrush solid
             ? new SolidColorBrush(solid.Color) { Opacity = RejectedOpacity }
             : brush;

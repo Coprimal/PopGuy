@@ -56,6 +56,8 @@ internal sealed class AppServices : IDisposable
         Paths = paths;
         _dispatcher = dispatcher;
         Settings = new SettingsStore(paths);
+        // Before any window exists (the toolbar is created below), so each window's theme follows Settings → Appearance.
+        ThemeApplier.Initialize(Settings);
         History = new HistoryStore(paths);
         Credentials = new CredentialStore();
         // A lambda, not the method group: Shared is created on the first CLI run, so a refused job object fails that

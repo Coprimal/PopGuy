@@ -379,6 +379,7 @@ public sealed partial class IgnorePage : Page
         };
         spinnerTimer.Start();
 
+        ThemeApplier.Apply(dialog, this);
         var showing = dialog.ShowAsync();
         await FillRunningAppsAsync(list, none, () =>
         {

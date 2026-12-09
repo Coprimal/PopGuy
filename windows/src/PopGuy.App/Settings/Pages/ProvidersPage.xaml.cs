@@ -484,6 +484,7 @@ public sealed partial class ProvidersPage : Page
             };
             try
             {
+                ThemeApplier.Apply(dialog, _page);
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             }
             catch (System.Runtime.InteropServices.COMException)

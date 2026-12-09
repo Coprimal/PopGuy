@@ -8,6 +8,7 @@ using PopGuy.Controls;
 using PopGuy.Core.Actions;
 using PopGuy.Core.Icons;
 using PopGuy.Core.Settings;
+using PopGuy.Services;
 using PopGuy.Settings.ViewModels;
 
 namespace PopGuy.Settings.Controls;
@@ -208,6 +209,7 @@ public sealed partial class ActionCard : UserControl
         };
         try
         {
+            ThemeApplier.Apply(dialog, this);
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         }
         catch (System.Runtime.InteropServices.COMException)
@@ -739,6 +741,7 @@ public sealed partial class ActionCard : UserControl
             };
             try
             {
+                ThemeApplier.Apply(dialog, _card);
                 if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
             }
             catch (System.Runtime.InteropServices.COMException)

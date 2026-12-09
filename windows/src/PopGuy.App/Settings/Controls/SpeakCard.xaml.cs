@@ -9,6 +9,7 @@ using PopGuy.Core.Settings;
 using PopGuy.Core.Speak;
 using PopGuy.Core.Speak.CloudTts;
 using PopGuy.Core.Toolbar;
+using PopGuy.Services;
 using PopGuy.Settings.ViewModels;
 using VirtualKey = Windows.System.VirtualKey;
 
@@ -527,20 +528,25 @@ public sealed partial class SpeakCard : UserControl
                 if (_target() is { } t) _card.OnVoiceTestClicked(Row(t.Kind, t.Accent), t.Kind, t.Accent);
             };
 
-            var caution = new FontIcon
-            {
-                FontSize = 12,
-                Glyph = "",
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SystemFillColorCautionBrush"],
-            };
+            var caution = new FontIcon { FontSize = 12, Glyph = "" };
             _fallback.Children.Add(caution);
-            _fallback.Children.Add(new TextBlock
+            var caption = new TextBlock
             {
                 Text = "cloud isn't available",
                 Style = (Style)Application.Current.Resources["SettingsCaptionTextBlockStyle"],
-                Foreground = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
                 VerticalAlignment = VerticalAlignment.Center,
-            });
+            };
+            _fallback.Children.Add(caption);
+            // The colours follow the card's theme (Settings → Appearance's, not the system's): read again once the
+            // card loads and on each theme switch.
+            void ApplyThemeBrushes()
+            {
+                caution.Foreground = ThemeApplier.Brush("SystemFillColorCautionBrush", card);
+                caption.Foreground = ThemeApplier.Brush("TextFillColorSecondaryBrush", card);
+            }
+            ApplyThemeBrushes();
+            card.Loaded += (_, _) => ApplyThemeBrushes();
+            card.ActualThemeChanged += (_, _) => ApplyThemeBrushes();
             _fallback.Visibility = Visibility.Collapsed;
             AutomationProperties.SetName(_fallback, "Cloud voice unavailable, using System voice");
             HoverTooltip.SetText(_fallback, CloudUnavailableTooltip);

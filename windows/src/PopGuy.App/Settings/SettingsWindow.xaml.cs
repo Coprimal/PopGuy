@@ -78,6 +78,8 @@ public sealed partial class SettingsWindow : Window
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
         // Alt+Tab and the taskbar's window icon.
         AppWindow.SetIcon(App.IconPath);
+        // Settings → Appearance's theme, before the caption colours read it.
+        ThemeApplier.Attach(this, RootGrid);
         ApplyCaptionButtonColors();
         RootGrid.ActualThemeChanged += OnActualThemeChanged;
 
@@ -374,7 +376,7 @@ public sealed partial class SettingsWindow : Window
 
     // Caption buttons.
 
-    /// <summary>Windows switched Light and Dark: the caption buttons follow (the content follows through its ThemeResources).</summary>
+    /// <summary>The theme switched (Windows' Light/Dark or the app theme setting): the caption buttons follow (the content follows through its ThemeResources).</summary>
     private void OnActualThemeChanged(FrameworkElement sender, object args) => ApplyCaptionButtonColors();
 
     /// <summary>
@@ -397,34 +399,6 @@ public sealed partial class SettingsWindow : Window
         titleBar.ButtonInactiveForegroundColor = ThemeColor("TextFillColorDisabled", theme);
     }
 
-    /// <summary>
-    /// <paramref name="key"/>'s colour in the theme dictionary of <paramref name="theme"/> (WinUI keeps Dark under
-    /// "Default"). The app-level lookup is the fallback only: it keeps the theme the app started in.
-    /// </summary>
-    private static Color ThemeColor(string key, ElementTheme theme)
-    {
-        string[] names = theme == ElementTheme.Light ? ["Light"] : ["Dark", "Default"];
-        if (FindThemeValue(Application.Current.Resources, key, names) is Color color) return color;
-        return (Color)Application.Current.Resources[key];
-    }
-
-    private static object? FindThemeValue(ResourceDictionary dictionary, string key, string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (dictionary.ThemeDictionaries.TryGetValue(name, out var found)
-                && found is ResourceDictionary themed
-                && themed.TryGetValue(key, out var value))
-            {
-                return value;
-            }
-        }
-
-        foreach (var merged in dictionary.MergedDictionaries)
-        {
-            if (FindThemeValue(merged, key, names) is { } value) return value;
-        }
-
-        return null;
-    }
+    /// <summary><paramref name="key"/>'s colour in <paramref name="theme"/> (<see cref="ThemeApplier.ThemeValue{T}"/>).</summary>
+    private static Color ThemeColor(string key, ElementTheme theme) => ThemeApplier.ThemeValue<Color>(key, theme);
 }

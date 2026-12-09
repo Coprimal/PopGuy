@@ -463,6 +463,7 @@ public sealed partial class ActionsPage : Page
             submitted = true;
             dialog.Hide();
         };
+        ThemeApplier.Apply(dialog, this);
         var result = await dialog.ShowAsync();
         var text = box.Text.Trim();
         return (submitted || result == ContentDialogResult.Primary) && text.Length > 0 ? text : null;
@@ -481,6 +482,7 @@ public sealed partial class ActionsPage : Page
             CloseButtonText = "OK",
             DefaultButton = ContentDialogButton.Close,
         };
+        ThemeApplier.Apply(dialog, this);
         await dialog.ShowAsync();
     }
 

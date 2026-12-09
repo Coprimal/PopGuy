@@ -257,6 +257,7 @@ public sealed partial class TerminalComposerPage : Page
         }
         try
         {
+            ThemeApplier.Apply(dialog, this);
             return await dialog.ShowAsync() == ContentDialogResult.Primary;
         }
         catch (System.Runtime.InteropServices.COMException e)

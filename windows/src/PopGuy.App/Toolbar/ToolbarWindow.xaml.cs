@@ -11,6 +11,7 @@ using PopGuy.Controls;
 using PopGuy.Core.Toolbar;
 using PopGuy.Platform.SystemServices;
 using PopGuy.Platform.Windowing;
+using PopGuy.Services;
 using DrawingPoint = System.Drawing.Point;
 using DrawingRectangle = System.Drawing.Rectangle;
 using DrawingSize = System.Drawing.Size;
@@ -82,6 +83,8 @@ public sealed partial class ToolbarWindow : Window
     {
         ViewModel = new ToolbarViewModel(session, DispatcherQueue.GetForCurrentThread());
         InitializeComponent();
+        // Settings → Appearance's theme (no activation: it only sets the root's RequestedTheme).
+        ThemeApplier.Attach(this, RootCanvas);
         // The view's bindings start now too (UpdateBindings); ShowAt refreshes them again.
         View.ViewModel = ViewModel;
 
@@ -97,7 +100,14 @@ public sealed partial class ToolbarWindow : Window
         if (DesktopAcrylicController.IsSupported())
             SystemBackdrop = new ActiveAcrylicBackdrop();
         else
-            RootCanvas.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"];
+        {
+            // The solid fallback in the root's theme (Settings → Appearance's, not the system's), again on each switch.
+            void ApplyFallbackBackground() =>
+                RootCanvas.Background = ThemeApplier.Brush("SolidBackgroundFillColorBaseBrush", RootCanvas);
+            ApplyFallbackBackground();
+            RootCanvas.Loaded += (_, _) => ApplyFallbackBackground();
+            RootCanvas.ActualThemeChanged += (_, _) => ApplyFallbackBackground();
+        }
 
         _dragTimer = DispatcherQueue.CreateTimer();
         _dragTimer.Interval = DragPollInterval;

@@ -85,6 +85,10 @@ public sealed partial class OnboardingWindow : Window
         InitializeComponent();
         // The title bar's icon (an unpackaged app's windows have none of their own).
         AppWindow.SetIcon(App.IconPath);
+        // Settings → Appearance's theme; the system title bar follows it too.
+        ThemeApplier.Attach(this, RootGrid);
+        ApplyTitleBarTheme();
+        RootGrid.ActualThemeChanged += OnActualThemeChanged;
 
         _steps =
         [
@@ -624,6 +628,15 @@ public sealed partial class OnboardingWindow : Window
         if (args.WindowActivationState == WindowActivationState.Deactivated) ShortcutRecorder.CancelActive();
     }
 
+    private void OnActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (!_closing) ApplyTitleBarTheme();
+    }
+
+    /// <summary>The system title bar in the content's theme (it follows Windows' theme, not the app theme setting, by itself).</summary>
+    private void ApplyTitleBarTheme() =>
+        AppWindow.TitleBar.PreferredTheme = RootGrid.ActualTheme == ElementTheme.Light ? TitleBarTheme.Light : TitleBarTheme.Dark;
+
     private void OnClosed(object sender, WindowEventArgs args)
     {
         _closing = true;
@@ -631,6 +644,7 @@ public sealed partial class OnboardingWindow : Window
         _services.Settings.Changed -= OnSettingsChanged;
         _providerPage.Detach();
         RootGrid.PreviewKeyDown -= OnPreviewKeyDown;
+        RootGrid.ActualThemeChanged -= OnActualThemeChanged;
         Activated -= OnFirstActivated;
         Activated -= OnActivated;
         CompositionTarget.Rendering -= OnFirstPresentedRendering;

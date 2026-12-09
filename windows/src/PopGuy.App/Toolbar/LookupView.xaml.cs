@@ -8,6 +8,7 @@ using Microsoft.UI.Xaml.Media;
 using PopGuy.Core.Actions;
 using PopGuy.Core.Dictionaries;
 using PopGuy.Core.Toolbar;
+using PopGuy.Services;
 using Windows.UI;
 
 namespace PopGuy.Toolbar;
@@ -258,5 +259,6 @@ public sealed partial class LookupView : UserControl
         return paragraph;
     }
 
-    private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
+    /// <summary>The theme brush <paramref name="key"/> for the view's theme (Settings → Appearance's, not the system's).</summary>
+    private Brush Brush(string key) => ThemeApplier.Brush(key, this);
 }

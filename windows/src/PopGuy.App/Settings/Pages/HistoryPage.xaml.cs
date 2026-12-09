@@ -390,6 +390,7 @@ public sealed partial class HistoryPage : Page
         };
         try
         {
+            ThemeApplier.Apply(dialog, this);
             if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
         }
         catch (System.Runtime.InteropServices.COMException e)

@@ -14,6 +14,7 @@ using PopGuy.Controls;
 using PopGuy.Core.Composer;
 using PopGuy.Platform.Capture;
 using PopGuy.Platform.Windowing;
+using PopGuy.Services;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics;
 using Color = Windows.UI.Color;
@@ -110,6 +111,9 @@ public sealed partial class ComposerWindow : Window
         Hwnd = Win32Interop.GetWindowFromWindowId(AppWindow.Id);
         // The title bar's icon (an unpackaged app's windows have none of their own).
         AppWindow.SetIcon(App.IconPath);
+        // Settings → Appearance's theme; the system title bar follows it too (ApplyTitleBarTheme).
+        ThemeApplier.Attach(this, RootGrid);
+        ApplyTitleBarTheme();
 
         _highlightTimer = DispatcherQueue.CreateTimer();
         _highlightTimer.Interval = HighlightDelay;
@@ -783,11 +787,17 @@ public sealed partial class ComposerWindow : Window
         TextEdited?.Invoke();
     }
 
-    /// <summary>Theme colors are set on the text itself: a theme switch formats it again.</summary>
+    /// <summary>Theme colors are set on the text itself: a theme switch formats it again. The title bar follows.</summary>
     private void OnActualThemeChanged(FrameworkElement sender, object args)
     {
-        if (!_closed) DispatcherQueue.TryEnqueue(Highlight);
+        if (_closed) return;
+        ApplyTitleBarTheme();
+        DispatcherQueue.TryEnqueue(Highlight);
     }
+
+    /// <summary>The system title bar in the content's theme (it follows Windows' theme, not the app theme setting, by itself).</summary>
+    private void ApplyTitleBarTheme() =>
+        AppWindow.TitleBar.PreferredTheme = RootGrid.ActualTheme == ElementTheme.Light ? TitleBarTheme.Light : TitleBarTheme.Dark;
 
     /// <summary>
     /// One format pass over the whole text (up to <see cref="MarkdownHighlighter.FullDocumentLimit"/>; a longer text
@@ -856,34 +866,8 @@ public sealed partial class ComposerWindow : Window
         }
     }
 
-    /// <summary>
-    /// <paramref name="key"/>'s color in the theme dictionary of <paramref name="theme"/> (WinUI keeps Dark under
-    /// "Default"), as SettingsWindow reads its caption colors.
-    /// </summary>
-    private static Color ThemeColor(string key, ElementTheme theme)
-    {
-        string[] names = theme == ElementTheme.Light ? ["Light"] : ["Dark", "Default"];
-        if (FindThemeValue(Application.Current.Resources, key, names) is Color color) return color;
-        return (Color)Application.Current.Resources[key];
-    }
-
-    private static object? FindThemeValue(ResourceDictionary dictionary, string key, string[] names)
-    {
-        foreach (var name in names)
-        {
-            if (dictionary.ThemeDictionaries.TryGetValue(name, out var found)
-                && found is ResourceDictionary themed
-                && themed.TryGetValue(key, out var value))
-            {
-                return value;
-            }
-        }
-        foreach (var merged in dictionary.MergedDictionaries)
-        {
-            if (FindThemeValue(merged, key, names) is { } value) return value;
-        }
-        return null;
-    }
+    /// <summary><paramref name="key"/>'s color in <paramref name="theme"/> (<see cref="ThemeApplier.ThemeValue{T}"/>).</summary>
+    private static Color ThemeColor(string key, ElementTheme theme) => ThemeApplier.ThemeValue<Color>(key, theme);
 
     /// <summary>
     /// <paramref name="top"/> blended over <paramref name="bottom"/>, opaque: RichEdit drops a color's alpha, and the

@@ -82,6 +82,7 @@ public sealed partial class ToolbarLayoutEditor : UserControl
         MoreCard.SizeChanged += OnArrangementInputChanged;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+        ActualThemeChanged += OnActualThemeChanged;
     }
 
     /// <summary>
@@ -137,6 +138,12 @@ public sealed partial class ToolbarLayoutEditor : UserControl
         _ghost = null;
         _view = null;
         _viewModel = null;
+    }
+
+    /// <summary>The theme switched: More actions' chips take the new theme's brushes (a drag in progress keeps its own; its end reseeds).</summary>
+    private void OnActualThemeChanged(FrameworkElement sender, object args)
+    {
+        if (_drag is null) RebuildMore();
     }
 
     // Seeding.
@@ -561,7 +568,8 @@ public sealed partial class ToolbarLayoutEditor : UserControl
         if (_model is not null && !_model.Save(key, change)) Reseed();
     }
 
-    private static Brush ThemeBrush(string key) => (Brush)Application.Current.Resources[key];
+    /// <summary>The theme brush <paramref name="key"/> for the editor's theme (Settings → Appearance's, not the system's).</summary>
+    private Brush ThemeBrush(string key) => ThemeApplier.Brush(key, this);
 
     /// <summary>A press on an action, and once past the threshold its drag (macOS ToolbarDragSession).</summary>
     private sealed class DragSession

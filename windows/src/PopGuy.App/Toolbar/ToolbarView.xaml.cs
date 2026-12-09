@@ -14,6 +14,7 @@ using PopGuy.Core.Actions;
 using PopGuy.Core.Dictionaries;
 using PopGuy.Core.Text;
 using PopGuy.Core.Toolbar;
+using PopGuy.Services;
 using CoreVirtualKeyStates = Windows.UI.Core.CoreVirtualKeyStates;
 using VirtualKey = Windows.System.VirtualKey;
 using UISettings = Windows.UI.ViewManagement.UISettings;
@@ -93,6 +94,10 @@ public sealed partial class ToolbarView : UserControl
         _copiedTimer.Interval = CopiedInterval;
         _copiedTimer.IsRepeating = false;
         _copiedTimer.Tick += OnCopiedTick;
+
+        // Brushes set in code follow Settings → Appearance's theme (the root's forced theme), not the system's.
+        Loaded += OnThemeBrushesInvalidated;
+        ActualThemeChanged += OnThemeBrushesInvalidated;
 
         CloseButton.Click += OnCloseClick;
         StopButton.Click += OnStopClick;
@@ -210,6 +215,8 @@ public sealed partial class ToolbarView : UserControl
         _closed = true;
         _copiedTimer.Stop();
         _copiedTimer.Tick -= OnCopiedTick;
+        Loaded -= OnThemeBrushesInvalidated;
+        ActualThemeChanged -= OnThemeBrushesInvalidated;
         CloseButton.Click -= OnCloseClick;
         StopButton.Click -= OnStopClick;
         CopyButton.Click -= OnCopyClick;
@@ -425,14 +432,28 @@ public sealed partial class ToolbarView : UserControl
             ? family
             : new FontFamily("Segoe Fluent Icons");
 
-    private static Rectangle Divider() => new()
+    private Rectangle Divider() => new()
     {
         Width = 1,
         Height = 16,
         Margin = new Thickness(2, 0, 2, 0),
         VerticalAlignment = VerticalAlignment.Center,
-        Fill = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+        Fill = DividerBrush,
     };
+
+    private Brush DividerBrush => ThemeApplier.Brush("DividerStrokeColorDefaultBrush", this);
+
+    /// <summary>
+    /// Loaded or the theme switched: the brushes set in code (the Diff/Text labels, the dividers of the row and the
+    /// menu, the diff colours) are read again for the view's theme.
+    /// </summary>
+    private void OnThemeBrushesInvalidated(object sender, object args)
+    {
+        if (_closed || _viewModel is null) return;
+        SyncDiffModeLabels();
+        foreach (var divider in ActionRow.Children.Concat(MenuList.Children).OfType<Rectangle>()) divider.Fill = DividerBrush;
+        _diffView.Refresh();
+    }
 
     // The "Menu" style (macOS ToolbarMenuList): rebuilt each time it shows, from the view model's items. A pick runs
     // through the same click as the bar's buttons (the view model leaves the menu first); More actions opens the
@@ -462,7 +483,7 @@ public sealed partial class ToolbarView : UserControl
             {
                 Height = 1,
                 Margin = new Thickness(8, 4, 8, 4),
-                Fill = (Brush)Application.Current.Resources["DividerStrokeColorDefaultBrush"],
+                Fill = DividerBrush,
             });
         }
         if (ViewModel.ShowsIgnoreSite) MenuRow(GlyphIcon(IgnoreSiteGlyph), "Ignore this site", chevron: false, OnIgnoreSiteClick);
@@ -765,8 +786,7 @@ public sealed partial class ToolbarView : UserControl
     private void SyncDiffMode(bool animate = true)
     {
         var showDiff = ViewModel.ShowDiff;
-        DiffModeLabel.Foreground = DiffModeLabelBrush(showDiff);
-        TextModeLabel.Foreground = DiffModeLabelBrush(!showDiff);
+        SyncDiffModeLabels();
 
         // The view model raises ShowDiff on every refresh: a slide already heading there keeps going.
         var target = showDiff ? 0 : DiffToggleRow.ColumnDefinitions[0].Width.Value;
@@ -797,8 +817,16 @@ public sealed partial class ToolbarView : UserControl
         storyboard.Begin();
     }
 
-    private static Brush DiffModeLabelBrush(bool selected) =>
-        (Brush)Application.Current.Resources[selected ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush"];
+    /// <summary>The selected option's label is white (on the accent thumb), the other the primary text colour.</summary>
+    private void SyncDiffModeLabels()
+    {
+        var showDiff = ViewModel.ShowDiff;
+        DiffModeLabel.Foreground = DiffModeLabelBrush(showDiff);
+        TextModeLabel.Foreground = DiffModeLabelBrush(!showDiff);
+    }
+
+    private Brush DiffModeLabelBrush(bool selected) =>
+        ThemeApplier.Brush(selected ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush", this);
 
     // Clicks.
 

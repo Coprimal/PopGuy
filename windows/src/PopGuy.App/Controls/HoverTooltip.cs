@@ -3,7 +3,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Markup;
+using PopGuy.Services;
 using Windows.Foundation;
 
 namespace PopGuy.Controls;
@@ -26,6 +27,16 @@ public static class HoverTooltip
 
     /// <summary>Longer text wraps (macOS: 300).</summary>
     private const double MaxTextWidth = 300;
+
+    /// <summary>The bubble, from markup so its theme brushes follow the theme the tooltip gets from its element.</summary>
+    private const string BubbleXaml = """
+        <Border
+            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            Background="{ThemeResource ToolTipBackground}"
+            BorderBrush="{ThemeResource ToolTipBorderBrush}">
+            <TextBlock Foreground="{ThemeResource ToolTipForeground}" />
+        </Border>
+        """;
 
     public static readonly DependencyProperty TextProperty = DependencyProperty.RegisterAttached(
         "Text", typeof(string), typeof(HoverTooltip), new PropertyMetadata(null, OnTextChanged));
@@ -165,6 +176,8 @@ public static class HoverTooltip
         var popup = PopupFor(root);
         _label!.Text = text;
         var bubble = (FrameworkElement)popup.Child;
+        // The popup is not in the window root's tree: give it the element's theme (the app setting) at each show.
+        ThemeApplier.Apply(bubble, element);
         bubble.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         // In the window's coordinates, the element's render transforms (the toolbar zoom) included.
         var bounds = element.TransformToVisual(null).TransformBounds(_area ?? new Rect(0, 0, element.ActualWidth, element.ActualHeight));
@@ -179,23 +192,15 @@ public static class HoverTooltip
     {
         if (_popup is not null && _popup.XamlRoot == root) return _popup;
         if (_popup is not null) _popup.IsOpen = false;
-        _label = new TextBlock
-        {
-            Foreground = Resource<Brush>("ToolTipForeground"),
-            Style = Resource<Style>("CaptionTextBlockStyle"),
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = MaxTextWidth,
-        };
-        var bubble = new Border
-        {
-            Padding = new Thickness(8, 5, 8, 7),
-            Background = Resource<Brush>("ToolTipBackground"),
-            BorderBrush = Resource<Brush>("ToolTipBorderBrush"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = Resource<CornerRadius>("OverlayCornerRadius"),
-            IsHitTestVisible = false,
-            Child = _label,
-        };
+        var bubble = (Border)XamlReader.Load(BubbleXaml);
+        bubble.Padding = new Thickness(8, 5, 8, 7);
+        bubble.BorderThickness = new Thickness(1);
+        bubble.CornerRadius = Resource<CornerRadius>("OverlayCornerRadius");
+        bubble.IsHitTestVisible = false;
+        _label = (TextBlock)bubble.Child;
+        _label.Style = Resource<Style>("CaptionTextBlockStyle");
+        _label.TextWrapping = TextWrapping.Wrap;
+        _label.MaxWidth = MaxTextWidth;
         _popup = new Popup
         {
             XamlRoot = root,

@@ -11,6 +11,7 @@ using Microsoft.UI.Xaml.Shapes;
 using PopGuy.Controls;
 using PopGuy.Core.Emojis;
 using PopGuy.Platform.Windowing;
+using PopGuy.Services;
 using PopGuy.Toolbar;
 using CoreVirtualKeyStates = Windows.UI.Core.CoreVirtualKeyStates;
 using DrawingPoint = System.Drawing.Point;
@@ -115,6 +116,8 @@ public sealed partial class EmojiPickerWindow : Window
     public EmojiPickerWindow()
     {
         InitializeComponent();
+        // Settings → Appearance's theme.
+        ThemeApplier.Attach(this, RootGrid);
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.SetBorderAndTitleBar(false, false);
@@ -127,7 +130,14 @@ public sealed partial class EmojiPickerWindow : Window
         if (DesktopAcrylicController.IsSupported())
             SystemBackdrop = new ActiveAcrylicBackdrop();
         else
-            RootGrid.Background = (Brush)Application.Current.Resources["SolidBackgroundFillColorBaseBrush"];
+        {
+            // The solid fallback in the root's theme (Settings → Appearance's, not the system's), again on each switch.
+            void ApplyFallbackBackground() =>
+                RootGrid.Background = ThemeApplier.Brush("SolidBackgroundFillColorBaseBrush", RootGrid);
+            ApplyFallbackBackground();
+            RootGrid.Loaded += (_, _) => ApplyFallbackBackground();
+            RootGrid.ActualThemeChanged += (_, _) => ApplyFallbackBackground();
+        }
 
         _symbolIconFont = Application.Current.Resources.TryGetValue("SymbolThemeFontFamily", out var found) && found is FontFamily family
             ? family
