@@ -171,9 +171,9 @@ struct FollowUpView: View {
         .background(WindowDragArea())
     }
 
-    /// Drag handle: a plain icon (no button background) over the drag area.
+    /// Drag handle: a plain move icon (no button background) over the drag area.
     private var dragHandle: some View {
-        Image(systemName: "line.3.horizontal")
+        Image(systemName: "arrow.up.and.down.and.arrow.left.and.right")
             .font(footerButtonFont.weight(.semibold))
             .foregroundStyle(.secondary)
             .frame(width: footerButtonHeight, height: footerButtonHeight)

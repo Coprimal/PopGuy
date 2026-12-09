@@ -107,7 +107,7 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <!-- The drag handle: a plain icon (no button background) over the bar's drag area. -->
+                <!-- The drag handle: a plain move icon (no button background) over the bar's drag area. -->
                 <Grid
                     x:Name="DragHandle"
                     Width="32"
@@ -118,7 +118,7 @@
                         FontFamily="{ThemeResource SymbolThemeFontFamily}"
                         FontSize="14"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Glyph="&#xE700;" />
+                        Glyph="&#xE7C2;" />
                 </Grid>
                 <StackPanel
                     x:Name="HeaderButtons"

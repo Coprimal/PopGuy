@@ -112,16 +112,6 @@ public static class ToolbarWindowStyle
         return new(Math.Max(0, window.right - window.left - client.right), Math.Max(0, window.bottom - window.top - client.bottom));
     }
 
-    /// <summary>
-    /// Starts moving the window with the mouse, as a press on its title bar would: for a window without one, from a
-    /// left-button press on its own drag area. Returns when the button is released (Windows' move loop).
-    /// </summary>
-    public static void BeginDrag(nint hwnd)
-    {
-        PInvoke.ReleaseCapture();
-        PInvoke.SendMessage((HWND)hwnd, PInvoke.WM_NCLBUTTONDOWN, (nuint)PInvoke.HTCAPTION, 0);
-    }
-
     /// <summary>False once the window is destroyed.</summary>
     public static bool IsAlive(nint hwnd) => hwnd != 0 && PInvoke.IsWindow((HWND)hwnd);
 

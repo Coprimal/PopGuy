@@ -106,6 +106,9 @@ public sealed partial class FollowUpWindow : Window
 
     private bool _placed;
 
+    /// <summary>While the window bar moves the window: the cursor's offset from the window's top-left (physical pixels).</summary>
+    private PointInt32? _dragOffset;
+
     /// <summary>Opened with its input hidden and not revealed since: sized to its content (<see cref="FitCompact"/>).</summary>
     private bool _compact;
 
@@ -146,6 +149,9 @@ public sealed partial class FollowUpWindow : Window
         HoverTooltip.SetText(CopyButton, "Copy");
 
         HeaderBar.PointerPressed += OnHeaderPointerPressed;
+        HeaderBar.PointerMoved += OnHeaderPointerMoved;
+        HeaderBar.PointerReleased += OnHeaderPointerReleased;
+        HeaderBar.PointerCaptureLost += OnHeaderPointerCaptureLost;
         PinButton.Click += OnPinClick;
         RevealInputButton.Click += OnRevealInputClick;
         CloseButton.Click += OnCloseClick;
@@ -282,15 +288,38 @@ public sealed partial class FollowUpWindow : Window
 
     /// <summary>
     /// A left press on the window bar outside its buttons (they handle their own presses), the drag handle included,
-    /// moves the window, as a title bar would.
+    /// starts moving the window: the bar captures the pointer and the window follows the cursor until the release.
+    /// Moved by hand, since Windows' own move loop (a caption press sent to the window) only starts once the button
+    /// is released: XAML keeps the pointer captured.
     /// </summary>
     private void OnHeaderPointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse
-            || !e.GetCurrentPoint(HeaderBar).Properties.IsLeftButtonPressed) return;
+        if (_dragOffset is not null || !e.GetCurrentPoint(HeaderBar).Properties.IsLeftButtonPressed) return;
+        // Screen pixels, from the cursor: the window moves under the pointer, so XAML's window-relative points would drift.
+        var cursor = ToolbarWindowStyle.CursorPosition();
+        var position = AppWindow.Position;
+        _dragOffset = new PointInt32(cursor.X - position.X, cursor.Y - position.Y);
+        HeaderBar.CapturePointer(e.Pointer);
         e.Handled = true;
-        ToolbarWindowStyle.BeginDrag(Hwnd);
     }
+
+    private void OnHeaderPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_dragOffset is not { } offset) return;
+        var cursor = ToolbarWindowStyle.CursorPosition();
+        AppWindow.Move(new PointInt32(cursor.X - offset.X, cursor.Y - offset.Y));
+        e.Handled = true;
+    }
+
+    private void OnHeaderPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_dragOffset is null) return;
+        _dragOffset = null;
+        HeaderBar.ReleasePointerCapture(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnHeaderPointerCaptureLost(object sender, PointerRoutedEventArgs e) => _dragOffset = null;
 
     private void OnClosed(object sender, WindowEventArgs args)
     {
@@ -298,6 +327,9 @@ public sealed partial class FollowUpWindow : Window
         _viewModel.Detach();
         _viewModel.Changed -= Sync;
         HeaderBar.PointerPressed -= OnHeaderPointerPressed;
+        HeaderBar.PointerMoved -= OnHeaderPointerMoved;
+        HeaderBar.PointerReleased -= OnHeaderPointerReleased;
+        HeaderBar.PointerCaptureLost -= OnHeaderPointerCaptureLost;
         PinButton.Click -= OnPinClick;
         RevealInputButton.Click -= OnRevealInputClick;
         CloseButton.Click -= OnCloseClick;

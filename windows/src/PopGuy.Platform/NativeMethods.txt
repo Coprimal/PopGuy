@@ -185,7 +185,3 @@ GetGUIThreadInfo
 ClientToScreen
 AttachThreadInput
 GetCurrentThreadId
-ReleaseCapture
-SendMessage
-WM_NCLBUTTONDOWN
-HTCAPTION
