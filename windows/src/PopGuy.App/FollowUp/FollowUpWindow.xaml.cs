@@ -27,7 +27,7 @@ namespace PopGuy.FollowUp;
 /// comes from a <see cref="FollowUpViewModel"/> over the Core <see cref="FollowUpSession"/>; the message rows and the
 /// action buttons are built in code.
 /// <para>
-/// Closing: the header's Close, the title bar's close button and Alt+F4 ask with <see cref="FollowUpCloseTrigger.CloseButton"/>
+/// Closing: the header's Close and Alt+F4 ask with <see cref="FollowUpCloseTrigger.CloseButton"/>
 /// (a pinned window closes, an unpinned one shows "Close this follow-up?"); Esc while the window is active asks with
 /// <see cref="FollowUpCloseTrigger.Escape"/>; the window losing the foreground to another app asks with
 /// <see cref="FollowUpCloseTrigger.ClickOutside"/> (macOS: a click outside the panel), except while
@@ -67,7 +67,7 @@ namespace PopGuy.FollowUp;
 /// </summary>
 public sealed partial class FollowUpWindow : Window
 {
-    // The window's size in DIPs (macOS: a 440 × 460 card, at least 360 × 320, plus the title bar here).
+    // The window's size in DIPs (macOS: a 440 × 460 card, at least 360 × 320).
     private const double DefaultWidth = 440;
     private const double DefaultHeight = 500;
     private const double MinWidth = 360;
@@ -129,6 +129,9 @@ public sealed partial class FollowUpWindow : Window
             presenter.IsMinimizable = false;
             presenter.IsMaximizable = false;
             presenter.IsResizable = true;
+            // No title bar (macOS: a borderless panel): its tool-window close button sat flush against the right edge,
+            // beside the header's own Close. The border stays for resizing; the header moves the window (OnHeaderPointerPressed).
+            presenter.SetBorderAndTitleBar(true, false);
         }
         // Before the first show: a topmost tool window (no taskbar button). The toolbar's style, with activation
         // allowed again at once, since this window takes the foreground for typing.
@@ -141,6 +144,7 @@ public sealed partial class FollowUpWindow : Window
         HoverTooltip.SetText(StopButton, "Stop");
         HoverTooltip.SetText(CopyButton, "Copy");
 
+        HeaderBar.PointerPressed += OnHeaderPointerPressed;
         PinButton.Click += OnPinClick;
         RevealInputButton.Click += OnRevealInputClick;
         CloseButton.Click += OnCloseClick;
@@ -265,7 +269,7 @@ public sealed partial class FollowUpWindow : Window
     }
 
     /// <summary>
-    /// The title bar's close button and Alt+F4 are the close button: the window stays until the session agrees, asked
+    /// Alt+F4 is the close button: the window stays until the session agrees, asked
     /// on the next dispatcher turn (not from inside the Closing event).
     /// </summary>
     private void OnAppWindowClosing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -275,11 +279,24 @@ public sealed partial class FollowUpWindow : Window
         DispatcherQueue.TryEnqueue(() => RequestClose(FollowUpCloseTrigger.CloseButton));
     }
 
+    /// <summary>
+    /// A left press on the header outside its buttons (they handle their own presses) moves the window, as a title
+    /// bar would.
+    /// </summary>
+    private void OnHeaderPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse
+            || !e.GetCurrentPoint(HeaderBar).Properties.IsLeftButtonPressed) return;
+        e.Handled = true;
+        ToolbarWindowStyle.BeginDrag(Hwnd);
+    }
+
     private void OnClosed(object sender, WindowEventArgs args)
     {
         _closed = true;
         _viewModel.Detach();
         _viewModel.Changed -= Sync;
+        HeaderBar.PointerPressed -= OnHeaderPointerPressed;
         PinButton.Click -= OnPinClick;
         RevealInputButton.Click -= OnRevealInputClick;
         CloseButton.Click -= OnCloseClick;

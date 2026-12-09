@@ -94,11 +94,14 @@
         <!--
             Header: the selected text (as the toolbar's header: a quote glyph, at most two lines, the full selection as its
             tooltip, always shown), then the window's buttons: the Pin toggle (its glyph, tooltip and name set in code) and
-            Close.
+            Close. The window has no title bar: a press on the header outside its buttons moves the window (macOS: the
+            draggable header).
         -->
         <Grid
+            x:Name="HeaderBar"
             Grid.Row="0"
             Padding="12"
+            Background="Transparent"
             ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
