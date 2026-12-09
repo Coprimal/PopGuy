@@ -92,25 +92,65 @@
         </Grid.RowDefinitions>
 
         <!--
-            Header: the selected text (as the toolbar's header: a quote glyph, at most two lines, the full selection as its
-            tooltip, always shown), then the window's buttons: the Pin toggle (its glyph, tooltip and name set in code) and
-            Close. The window has no title bar: a press on the header outside its buttons moves the window (macOS: the
-            draggable header).
+            Header (macOS): a window bar with the drag handle on the left and the window's buttons on the right (the Pin
+            toggle, its glyph, tooltip and name set in code, then Close), then the selected text (as the toolbar's header:
+            a quote glyph, at most two lines, the full selection as its tooltip, always shown). The window has no title
+            bar: a press on the window bar outside its buttons moves the window (OnHeaderPointerPressed).
         -->
-        <Grid
-            x:Name="HeaderBar"
+        <StackPanel
             Grid.Row="0"
-            Padding="12"
-            Background="Transparent"
-            ColumnSpacing="8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
+            Padding="12,8,12,12"
+            Spacing="6">
+            <Grid x:Name="HeaderBar" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <!-- The drag handle: a plain icon (no button background) over the bar's drag area. -->
+                <Grid
+                    x:Name="DragHandle"
+                    Width="32"
+                    Height="32"
+                    AutomationProperties.Name="Move window"
+                    Background="Transparent">
+                    <FontIcon
+                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                        FontSize="14"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Glyph="&#xE700;" />
+                </Grid>
+                <StackPanel
+                    x:Name="HeaderButtons"
+                    Grid.Column="2"
+                    Orientation="Horizontal"
+                    Spacing="8">
+                    <Button
+                        x:Name="PinButton"
+                        AllowFocusOnInteraction="False"
+                        AutomationProperties.Name="Pin"
+                        Style="{StaticResource PanelIconButtonStyle}">
+                        <FontIcon
+                            x:Name="PinIcon"
+                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                            FontSize="12"
+                            Glyph="&#xE718;" />
+                    </Button>
+                    <Button
+                        x:Name="CloseButton"
+                        AllowFocusOnInteraction="False"
+                        AutomationProperties.Name="Close"
+                        Style="{StaticResource PanelIconButtonStyle}">
+                        <FontIcon
+                            FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                            FontSize="12"
+                            Glyph="&#xE711;" />
+                    </Button>
+                </StackPanel>
+            </Grid>
             <Border
                 x:Name="SelectedTextHeader"
                 Padding="8,6,8,6"
-                VerticalAlignment="Top"
                 Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                 CornerRadius="{ThemeResource ControlCornerRadius}">
                 <Grid ColumnSpacing="6">
@@ -135,35 +175,7 @@
                         TextWrapping="Wrap" />
                 </Grid>
             </Border>
-            <StackPanel
-                x:Name="HeaderButtons"
-                Grid.Column="1"
-                VerticalAlignment="Top"
-                Orientation="Horizontal"
-                Spacing="4">
-                <Button
-                    x:Name="PinButton"
-                    AllowFocusOnInteraction="False"
-                    AutomationProperties.Name="Pin"
-                    Style="{StaticResource PanelIconButtonStyle}">
-                    <FontIcon
-                        x:Name="PinIcon"
-                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                        FontSize="12"
-                        Glyph="&#xE718;" />
-                </Button>
-                <Button
-                    x:Name="CloseButton"
-                    AllowFocusOnInteraction="False"
-                    AutomationProperties.Name="Close"
-                    Style="{StaticResource PanelIconButtonStyle}">
-                    <FontIcon
-                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
-                        FontSize="12"
-                        Glyph="&#xE711;" />
-                </Button>
-            </StackPanel>
-        </Grid>
+        </StackPanel>
 
         <Rectangle
             Grid.Row="1"

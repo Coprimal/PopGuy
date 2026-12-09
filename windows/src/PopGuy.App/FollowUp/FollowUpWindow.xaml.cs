@@ -130,7 +130,7 @@ public sealed partial class FollowUpWindow : Window
             presenter.IsMaximizable = false;
             presenter.IsResizable = true;
             // No title bar (macOS: a borderless panel): its tool-window close button sat flush against the right edge,
-            // beside the header's own Close. The border stays for resizing; the header moves the window (OnHeaderPointerPressed).
+            // beside the header's own Close. The border stays for resizing; the window bar moves the window (OnHeaderPointerPressed).
             presenter.SetBorderAndTitleBar(true, false);
         }
         // Before the first show: a topmost tool window (no taskbar button). The toolbar's style, with activation
@@ -140,6 +140,7 @@ public sealed partial class FollowUpWindow : Window
 
         SelectedTextLabel.Text = viewModel.SelectedTextDisplay;
         HoverTooltip.SetText(SelectedTextHeader, viewModel.SelectedTextTooltip);
+        HoverTooltip.SetText(DragHandle, "Drag to move");
         HoverTooltip.SetText(CloseButton, "Close");
         HoverTooltip.SetText(StopButton, "Stop");
         HoverTooltip.SetText(CopyButton, "Copy");
@@ -280,8 +281,8 @@ public sealed partial class FollowUpWindow : Window
     }
 
     /// <summary>
-    /// A left press on the header outside its buttons (they handle their own presses) moves the window, as a title
-    /// bar would.
+    /// A left press on the window bar outside its buttons (they handle their own presses), the drag handle included,
+    /// moves the window, as a title bar would.
     /// </summary>
     private void OnHeaderPointerPressed(object sender, PointerRoutedEventArgs e)
     {
