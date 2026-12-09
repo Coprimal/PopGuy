@@ -94,7 +94,7 @@ struct ToolbarPreviewView: View {
     /// layout (the Actions editor passes an in-flight drag order).
     ///
     /// Safe to call repeatedly on the same view model: `update(...)` only resets
-    /// transient selection/action state (action result, edit/prompt/refine/dictionary
+    /// transient selection/action state (action result, edit/prompt/dictionary
     /// state, script task, speak replay) — all inert in the non-interactive preview.
     static func seed(
         _ viewModel: ToolbarViewModel,

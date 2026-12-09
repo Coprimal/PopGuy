@@ -65,7 +65,6 @@ private final class SpyHandler: ToolbarActionHandling {
 
     func prompt(promptText: String, text: String, viewModel: ToolbarViewModel) { promptCalled = true }
 
-    func refine(target: RefineTarget, text: String, previousResult: String, instruction: String, viewModel: ToolbarViewModel) {}
 
     func dictionary(text: String, targetLanguage: TargetLanguage, viewModel: ToolbarViewModel) {
         dictionaryCalled = true

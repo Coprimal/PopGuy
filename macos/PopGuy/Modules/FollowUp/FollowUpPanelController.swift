@@ -1,0 +1,248 @@
+// FollowUpPanelController.swift
+// PopGuy — FollowUp
+//
+// Owns the Follow-up windows: one non-activating floating AppKit panel per
+// conversation, hosting a SwiftUI FollowUpView, with its own FollowUpSession
+// and FollowUpRunner. Several windows may be open at once (pinned ones stay
+// until their close button).
+//
+// Window rules:
+//   - Opens where the toolbar was, clamped to the screen's visible frame;
+//     resizable within a minimum and maximum size.
+//   - Made key without activating PopGuy, so the input can type while the
+//     source app stays frontmost.
+//   - Escape (while key), a mouse-down outside the panel (AppKit global event
+//     monitor) and a new selection elsewhere ask the session to close: an
+//     unpinned window shows its confirmation, a pinned one ignores them.
+//   - Put back pastes into the source app with synthetic Cmd+V (OutputHandler).
+//     Close triggers are ignored while it runs (the paste moves focus to the
+//     source app and changes its selection). Afterwards an unpinned window shows
+//     its confirmation; a pinned one stays as it is.
+//   - Closing removes the monitors, stops the runner (which releases a local
+//     model reservation) and drops the window.
+//
+// UNTRUSTED DATA: the selection and results are plain text.
+
+import AppKit
+import SwiftUI
+
+@MainActor
+final class FollowUpPanelController {
+
+    // MARK: Sizing (unzoomed card points)
+
+    /// Card size of a new window (scaled by the toolbar zoom).
+    private static let defaultCardSize = CGSize(width: 440, height: 460)
+    /// Largest card size the user can resize to.
+    private static let maximumCardSize = CGSize(width: 1000, height: 1200)
+
+    // MARK: State
+
+    /// Open windows by id.
+    private(set) var windows: [UUID: (panel: FloatingPanel, session: FollowUpSession, runner: FollowUpRunner)] = [:]
+    /// AppKit event monitor tokens of each window.
+    private var monitors: [UUID: [Any]] = [:]
+    /// True while a Put back runs. App-wide on purpose: the paste changes the
+    /// source app's selection, which must not ask any window to close.
+    private var isPuttingBack = false
+
+    private let handler: ActionEngineHandler
+    private let settings: SettingsStore
+    private let outputHandler: OutputHandler
+
+    init(handler: ActionEngineHandler, settings: SettingsStore, outputHandler: OutputHandler) {
+        self.handler = handler
+        self.settings = settings
+        self.outputHandler = outputHandler
+    }
+
+    // MARK: Open
+
+    /// Open a Follow-up window for `seed` where the toolbar was (`near`: the
+    /// toolbar panel's frame, AppKit screen coordinates). Returns its id.
+    @discardableResult
+    func open(seed: FollowUpSeed, pinned: Bool, inputRevealed: Bool, near anchor: CGRect) -> UUID {
+        let id = UUID()
+        let runner = FollowUpRunner(handler: handler)
+        let session = FollowUpSession(seed: seed, runner: runner)
+        session.isPinned = pinned
+        session.isInputRevealed = inputRevealed
+
+        let screenFrame = visibleFrameForSelection(anchor)
+        let frame = Self.initialFrame(near: anchor, zoom: settings.toolbarZoom.scale, within: screenFrame)
+        let panel = FloatingPanel(contentRect: frame, styleMask: [], backing: .buffered, defer: false)
+        // FloatingPanel forces a borderless mask; a Follow-up window is also
+        // resizable from its edges.
+        panel.styleMask.insert(.resizable)
+        // Take clicks on the whole frame, the transparent shadow margin too, so
+        // the edges can be grabbed for resizing.
+        panel.ignoresMouseEvents = false
+        let inset = 2 * FollowUpView.shadowInset
+        panel.contentMinSize = NSSize(
+            width: FollowUpView.minimumCardSize.width + inset,
+            height: FollowUpView.minimumCardSize.height + inset
+        )
+        panel.contentMaxSize = NSSize(
+            width: max(panel.contentMinSize.width, min(Self.maximumCardSize.width + inset, screenFrame.width)),
+            height: max(panel.contentMinSize.height, min(Self.maximumCardSize.height + inset, screenFrame.height))
+        )
+
+        let view = FollowUpView(
+            session: session,
+            settings: settings,
+            onClose: { [weak self] in self?.closeWindow(id) },
+            onPutBack: { [weak self] text in await self?.putBack(text, windowID: id) },
+            onCopy: { [weak self] text in self?.outputHandler.copy(text) }
+        )
+        // The controller owns the frame (the message list fills it), so the
+        // hosting view fills the panel and sets no window size constraints.
+        let hostingView = NSHostingView(rootView: view)
+        hostingView.sizingOptions = []
+        hostingView.autoresizingMask = [.width, .height]
+        hostingView.frame = NSRect(origin: .zero, size: frame.size)
+        panel.contentView = hostingView
+
+        windows[id] = (panel: panel, session: session, runner: runner)
+        installMonitors(for: id)
+        panel.setFrame(frame, display: false)
+        // Key without activating PopGuy (non-activating panel): the source app
+        // stays frontmost while the input takes the keyboard.
+        panel.makeKeyAndOrderFront(nil)
+        return id
+    }
+
+    /// The window's frame: top-left at the toolbar's top-left, clamped inside
+    /// `screenFrame` (shrunk to fit when the screen is smaller).
+    private static func initialFrame(near anchor: CGRect, zoom: CGFloat, within screenFrame: CGRect) -> CGRect {
+        let inset = 2 * FollowUpView.shadowInset
+        let availableWidth = screenFrame.width - 2 * panelEdgeInset
+        let availableHeight = screenFrame.height - 2 * panelEdgeInset
+        let width = min(max(defaultCardSize.width * zoom, FollowUpView.minimumCardSize.width) + inset, availableWidth)
+        let height = min(max(defaultCardSize.height * zoom, FollowUpView.minimumCardSize.height) + inset, availableHeight)
+
+        let minX = screenFrame.minX + panelEdgeInset
+        let maxX = screenFrame.maxX - panelEdgeInset - width
+        let minY = screenFrame.minY + panelEdgeInset
+        let maxY = screenFrame.maxY - panelEdgeInset - height
+        let x = min(max(anchor.minX, minX), max(minX, maxX))
+        let y = min(max(anchor.maxY - height, minY), max(minY, maxY))
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    // MARK: Close
+
+    /// A new text selection was made: every unpinned window asks to close.
+    /// Called by ToolbarController.
+    func selectionDidChange() {
+        for id in Array(windows.keys) {
+            requestClose(id, trigger: .newSelection)
+        }
+    }
+
+    /// Close every window (app quit).
+    func closeAll() {
+        for id in Array(windows.keys) {
+            closeWindow(id)
+        }
+    }
+
+    /// Forward a close trigger to the window's session; close when it agrees.
+    /// Ignored while a Put back runs.
+    private func requestClose(_ id: UUID, trigger: FollowUpSession.CloseTrigger) {
+        guard !isPuttingBack, let session = windows[id]?.session else { return }
+        if session.requestClose(trigger: trigger) {
+            closeWindow(id)
+        }
+    }
+
+    private func closeWindow(_ id: UUID) {
+        removeMonitors(for: id)
+        guard let entry = windows.removeValue(forKey: id) else { return }
+        entry.session.stop()
+        // Also covers a run the session no longer tracks; releases a local
+        // model reservation.
+        entry.runner.stop()
+        // A tooltip child panel would otherwise reappear with the window:
+        // ordering out does not run the SwiftUI hover teardown.
+        HoverTooltipPanelPresenter.shared.hide(anchor: nil)
+        let panel = entry.panel
+        panel.orderOut(nil)
+        // Drop the SwiftUI tree on the next tick, not inside the button action
+        // that may have asked to close.
+        DispatchQueue.main.async {
+            panel.contentView = nil
+        }
+    }
+
+    // MARK: Put back and Copy
+
+    /// Paste `text` into the seed's source app, then let an unpinned window show
+    /// its close confirmation. Nothing happens (no pasteboard write) when the
+    /// source app is gone or its pid now belongs to another app.
+    private func putBack(_ text: String, windowID id: UUID) async {
+        guard !isPuttingBack, let seed = windows[id]?.session.seed,
+              let pid = Self.pasteTargetPID(for: seed) else { return }
+        isPuttingBack = true
+        let result = await outputHandler.pasteIntoApp(text, pid: pid)
+        isPuttingBack = false
+        // The window may have closed during the paste.
+        guard result == .pasted, windows[id] != nil else { return }
+        requestClose(id, trigger: .putBack)
+    }
+
+    /// The seed's pid when Put back is allowed and the process is still the
+    /// app the selection came from (a pid can be reused by another app).
+    private static func pasteTargetPID(for seed: FollowUpSeed) -> pid_t? {
+        guard seed.canPasteBack, let pid = seed.sourcePID,
+              let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated
+        else { return nil }
+        if let bundleID = seed.sourceBundleID, app.bundleIdentifier != bundleID {
+            return nil
+        }
+        return pid
+    }
+
+    // MARK: Event monitors
+
+    private func installMonitors(for id: UUID) {
+        // Escape while this window is key. Local monitors see every PopGuy
+        // window's keys, so other windows' events pass through untouched.
+        let escape = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard event.keyCode == 53 else { return event }
+            let windowNumber = event.windowNumber
+            let handled = MainActor.assumeIsolated { () -> Bool in
+                guard let self, let panel = self.windows[id]?.panel,
+                      panel.isKeyWindow, windowNumber == panel.windowNumber else { return false }
+                // Escape cancels an input method composition first.
+                if let textView = panel.firstResponder as? NSTextView, textView.hasMarkedText() {
+                    return false
+                }
+                self.requestClose(id, trigger: .escape)
+                return true
+            }
+            return handled ? nil : event
+        }
+
+        // A mouse-down in another app (global monitors never see PopGuy's own
+        // windows) outside this panel.
+        let mouse = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let panel = self.windows[id]?.panel else { return }
+                // Global monitor events have no window: read the screen location.
+                if !panel.frame.contains(NSEvent.mouseLocation) {
+                    self.requestClose(id, trigger: .clickOutside)
+                }
+            }
+        }
+
+        monitors[id] = [escape, mouse].compactMap { $0 }
+    }
+
+    private func removeMonitors(for id: UUID) {
+        for token in monitors.removeValue(forKey: id) ?? [] {
+            NSEvent.removeMonitor(token)
+        }
+    }
+}

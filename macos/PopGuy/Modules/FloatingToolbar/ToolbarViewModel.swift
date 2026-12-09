@@ -75,20 +75,6 @@ enum TargetLanguage: String, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Refine target
-
-/// The action whose result a refine run revises. Carries whatever the original
-/// run needed beyond the selection: the Translate language, the Prompt text, or
-/// the custom action itself (resolved by the handler like `custom(action:)`).
-enum RefineTarget: Equatable {
-    case improve
-    case shorten
-    case proofread
-    case translate(TargetLanguage)
-    case prompt(String)
-    case custom(CustomAction)
-}
-
 // MARK: - Action handling protocol
 
 /// Protocol seam so Phase 3 can inject ActionEngine without modifying this file.
@@ -131,10 +117,6 @@ protocol ToolbarActionHandling: AnyObject {
 
     /// Begin a one-off Prompt action: run the user-typed prompt against the selected text.
     func prompt(promptText: String, text: String, viewModel: ToolbarViewModel)
-
-    /// Revise `previousResult` of `target` per the user's `instruction`. `text` is
-    /// the original selection (used for the prompt, quote stripping and history).
-    func refine(target: RefineTarget, text: String, previousResult: String, instruction: String, viewModel: ToolbarViewModel)
 
     /// Cancel any in-flight stream. Called when the toolbar is dismissed.
     func cancel()
@@ -267,20 +249,13 @@ final class ToolbarViewModel: ObservableObject {
     /// toolbar open (prevent-close).
     @Published var promptDraft: String = ""
 
-    /// The prompt text of the last Prompt run, kept so Regenerate / Refine can
-    /// reuse it after `promptDraft` is cleared.
+    /// The prompt text of the last Prompt run, kept so Regenerate can reuse it
+    /// after `promptDraft` is cleared.
     private(set) var lastPromptText: String?
 
-    /// Whether the built-in Translate provider takes a model (false for DeepL /
-    /// Google Translate, which cannot follow a refine instruction). Set by
-    /// ToolbarController on each presentation.
-    @Published var translateUsesModel: Bool = true
-
-    /// True while the inline refine input area is open.
-    @Published var isRefineInputActive: Bool = false
-
-    /// The user's in-progress refine instruction.
-    @Published var refineDraft: String = ""
+    /// Whether the Follow-up footer button may show (`SettingsStore.followUpEnabled`).
+    /// Set by ToolbarController on each presentation.
+    @Published var followUpEnabled = true
 
     /// Speak settings (accent, voice, rate, pitch, dictionary toggle).
     /// Set by ToolbarController on each presentation from SettingsStore.
@@ -597,7 +572,6 @@ final class ToolbarViewModel: ObservableObject {
         promptDraft = ""
         lastPromptText = nil
         historyRecordID = nil
-        clearRefineState()
         clearDictionaryState()
         // Stop any audio from the previous selection and drop its replay cache.
         speakCoordinator?.clearReplay()
@@ -1017,7 +991,7 @@ final class ToolbarViewModel: ObservableObject {
         return false
     }
 
-    // MARK: - Regenerate / Refine
+    // MARK: - Regenerate
 
     /// The custom action that produced the current state, if any.
     private var activeCustomAction: CustomAction? {
@@ -1042,27 +1016,9 @@ final class ToolbarViewModel: ObservableObject {
         }
     }
 
-    /// True when the current result can be revised with an instruction: it must
-    /// be regenerable and come from a provider that takes a model (DeepL and
-    /// Google Translate cannot follow instructions). A completion-only local model
-    /// ignores instructions too: it rewrites the whole refine input verbatim.
-    var canRefine: Bool {
-        guard canRegenerate else { return false }
-        if activeActionKind == .translate { return translateUsesModel }
-        if let action = activeCustomAction {
-            if action.providerKind == .mlxLocal,
-               LocalModelCatalog.model(for: action.model)?.completionPrompt != nil {
-                return false
-            }
-            return action.providerKind.usesModel
-        }
-        return true
-    }
-
     /// Re-run the action that produced the current result on the original selection.
     func regenerate() {
         guard canRegenerate else { return }
-        clearRefineState()
         switch activeActionKind {
         case .improve:   triggerImprove()
         case .shorten:   triggerShorten()
@@ -1075,57 +1031,6 @@ final class ToolbarViewModel: ObservableObject {
         }
     }
 
-    /// Open the inline refine input. No-op when the result cannot be refined.
-    func openRefineInput() {
-        guard canRefine else { return }
-        isRefineInputActive = true
-    }
-
-    /// Close the refine input and discard the draft.
-    func cancelRefineInput() {
-        clearRefineState()
-    }
-
-    /// Revise the current result per the typed instruction. The handler gets the
-    /// original selection and the result as currently shown (edited buffer or
-    /// merged hunks). The active action ids are kept so the next `finishWith`
-    /// renders (and diffs against the original selection) like the first run.
-    func runRefine() {
-        let instruction = refineDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !instruction.isEmpty, canRefine,
-              let target = refineTarget, let handler = actionHandler else { return }
-        let previousResult = displayedResult
-        onActPerformed?()
-        cancelScriptAction()
-        isEditing = false
-        clearRefineState()
-        actionState = .running(progress: "")
-        handler.refine(
-            target: target,
-            text: capturedText,
-            previousResult: previousResult,
-            instruction: instruction,
-            viewModel: self
-        )
-    }
-
-    /// The refine target matching the action that produced the current result.
-    private var refineTarget: RefineTarget? {
-        switch activeActionKind {
-        case .improve:   return .improve
-        case .shorten:   return .shorten
-        case .proofread: return .proofread
-        case .translate: return .translate(targetLanguage)
-        case .prompt:    return lastPromptText.map { .prompt($0) }
-        case nil:        return activeCustomAction.map { .custom($0) }
-        }
-    }
-
-    private func clearRefineState() {
-        isRefineInputActive = false
-        refineDraft = ""
-    }
-
     // MARK: - Follow-up seed
 
     /// History record of the current result, set by the action handler right
@@ -1133,14 +1038,18 @@ final class ToolbarViewModel: ObservableObject {
     /// history is off; cleared on a new selection and on reset.
     var historyRecordID: UUID?
 
+    /// True when the Follow-up button shows: Follow-up is on and `followUpSeed`
+    /// would be non-nil. Cheap (no Accessibility or workspace calls) because the
+    /// view body reads it on every render; the seed is built only on click.
+    var canFollowUp: Bool {
+        followUpEnabled && followUpSource != nil
+    }
+
     /// Snapshot handed to a Follow-up window, or nil unless the current state is
     /// a successful result of a Follow-up-eligible action
     /// (`FollowUpTranscript.isSeedEligible`).
     var followUpSeed: FollowUpSeed? {
-        guard case .result = actionState, !isDictionaryAction,
-              let source = resultSource,
-              FollowUpTranscript.isSeedEligible(source.id, customActions: customActions)
-        else { return nil }
+        guard let source = followUpSource else { return nil }
 
         // The view model keeps no pid: read it from the source element through
         // the Accessibility API. No element → no pid → no Put back.
@@ -1161,7 +1070,7 @@ final class ToolbarViewModel: ObservableObject {
             // Copy copies `displayedResult` for every non-dictionary result.
             firstMessage: displayedResult,
             actionName: source.name,
-            isDiffCapable: activeActionKind == .improve || activeActionKind == .proofread,
+            isDiffCapable: FollowUpMessage.isDiffCapable(actionID: source.id),
             sourceBundleID: sourceBundleID,
             sourceAppName: appName,
             sourcePID: sourcePID,
@@ -1174,6 +1083,17 @@ final class ToolbarViewModel: ObservableObject {
             ),
             historyRecordID: historyRecordID
         )
+    }
+
+    /// The producing action of the current state when it is a successful result
+    /// of a Follow-up-eligible action; nil otherwise. Shared by `canFollowUp` and
+    /// `followUpSeed` so the two cannot drift.
+    private var followUpSource: (id: ActionIdentifier, name: String)? {
+        guard case .result = actionState, !isDictionaryAction,
+              let source = resultSource,
+              FollowUpTranscript.isSeedEligible(source.id, customActions: customActions)
+        else { return nil }
+        return source
     }
 
     /// Identifier and history name of the action that produced the current state.
@@ -1301,7 +1221,7 @@ final class ToolbarViewModel: ObservableObject {
         // I-A: compute diff ONCE here, not on every body re-evaluation in the view.
         // Improve and Proofread render a diff (their output closely mirrors the
         // input, so highlighting what changed is the point of the result view).
-        if activeActionKind == .improve || activeActionKind == .proofread {
+        if let kind = activeActionKind, FollowUpMessage.isDiffCapable(actionID: .builtin(kind)) {
             diffSegments = DiffAlgorithm.diff(original: capturedText, improved: result)
         } else {
             diffSegments = []
@@ -1376,7 +1296,6 @@ final class ToolbarViewModel: ObservableObject {
         promptDraft = ""
         lastPromptText = nil
         historyRecordID = nil
-        clearRefineState()
         sourceDomain = nil
         ocrPreviewImage = nil
         isCollapsed = false

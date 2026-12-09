@@ -50,6 +50,9 @@ nonisolated struct FollowUpMessage: Identifiable, Equatable, Sendable {
     var isStreaming: Bool
     /// AI: the user stopped the run; `text` is the partial result.
     var isStopped: Bool
+    /// AI: the turn rewrites its baseline (a typed instruction or a diff-capable
+    /// action), so its view defaults to the diff. False for user messages.
+    let isDiffCapable: Bool
 
     init(
         id: UUID = UUID(),
@@ -60,7 +63,8 @@ nonisolated struct FollowUpMessage: Identifiable, Equatable, Sendable {
         baseline: String? = nil,
         isError: Bool = false,
         isStreaming: Bool = false,
-        isStopped: Bool = false
+        isStopped: Bool = false,
+        isDiffCapable: Bool = false
     ) {
         self.id = id
         self.role = role
@@ -71,6 +75,13 @@ nonisolated struct FollowUpMessage: Identifiable, Equatable, Sendable {
         self.isError = isError
         self.isStreaming = isStreaming
         self.isStopped = isStopped
+        self.isDiffCapable = isDiffCapable
+    }
+
+    /// True when the action `id` renders a diff against its input: Improve and
+    /// Proofread, as in the toolbar (`FollowUpSeed.isDiffCapable`).
+    static func isDiffCapable(actionID id: ActionIdentifier) -> Bool {
+        id == .builtin(.improve) || id == .builtin(.proofread)
     }
 
     /// A finished, successful AI result: the only messages later turns build on.
@@ -91,6 +102,15 @@ nonisolated struct FollowUpRunRequest: Sendable, Equatable {
         case instruction(prompt: String, typed: String)
         /// A Follow-up action button.
         case action(ActionIdentifier)
+
+        /// A typed instruction rewrites the text; an action does only when it
+        /// is diff-capable (Improve, Proofread).
+        var isDiffCapable: Bool {
+            switch self {
+            case .instruction: return true
+            case .action(let id): return FollowUpMessage.isDiffCapable(actionID: id)
+            }
+        }
     }
 
     let kind: Kind
@@ -160,6 +180,10 @@ final class FollowUpSession: ObservableObject {
         case closeButton
         case escape
         case clickOutside
+        /// A new text selection was made elsewhere.
+        case newSelection
+        /// A Put back into the source app finished.
+        case putBack
     }
 
     nonisolated enum CloseState: Sendable, Equatable {
@@ -210,7 +234,8 @@ final class FollowUpSession: ObservableObject {
             role: .ai,
             text: seed.firstMessage,
             actionName: seed.actionName,
-            baseline: seed.selectionText
+            baseline: seed.selectionText,
+            isDiffCapable: seed.isDiffCapable
         )]
         // Re-render disabled reasons when a local run starts or ends elsewhere.
         busyObservation = self.mlxBusy.objectWillChange.sink { [weak self] _ in
@@ -326,7 +351,8 @@ final class FollowUpSession: ObservableObject {
             instruction: typed,
             actionName: actionName,
             baseline: request.baseline,
-            isStreaming: true
+            isStreaming: true,
+            isDiffCapable: request.kind.isDiffCapable
         ))
         runningMessageID = messageID
         runningInstruction = typed
@@ -372,7 +398,8 @@ final class FollowUpSession: ObservableObject {
 
     /// Ask to close the window. Returns true when it should close now.
     /// Pinned: only the close button closes, without confirmation; other
-    /// triggers are ignored. Unpinned: every trigger shows the confirmation.
+    /// triggers (Escape, click outside, a new selection, a finished Put back)
+    /// are ignored. Unpinned: every trigger shows the confirmation.
     func requestClose(trigger: CloseTrigger) -> Bool {
         if isPinned {
             guard trigger == .closeButton else { return false }

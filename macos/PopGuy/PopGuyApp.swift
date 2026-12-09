@@ -81,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var toolbarController: ToolbarController?
     private var ocrCaptureController: OCRCaptureController?
     private var composerController: ComposerController?
+    private var followUpPanelController: FollowUpPanelController?
     private var emojiPickerController: EmojiPickerController?
     private var permissionObserver: NSObjectProtocol?
 
@@ -290,6 +291,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func applicationWillTerminate(_ notification: Notification) {
         composerController?.applicationWillTerminate()
+        followUpPanelController?.closeAll()
     }
 
     // MARK: - Onboarding
@@ -391,6 +393,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         )
         actionEngineHandler = handler
         controller.setActionHandler(handler)
+
+        // Wire the Follow-up windows (opened from the toolbar's Follow-up button).
+        let followUpPanels = FollowUpPanelController(
+            handler: handler,
+            settings: settingsStore,
+            outputHandler: controller.outputHandler
+        )
+        followUpPanelController = followUpPanels
+        controller.setFollowUpPanels(followUpPanels)
 
         controller.start()
 

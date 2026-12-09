@@ -253,6 +253,10 @@ struct ToolbarView: View {
     /// input area opens.
     let onActivatePromptInput: () -> Void
 
+    /// Opens a Follow-up window for the current result. Defaults to a no-op so
+    /// the editor and preview call sites keep using the memberwise init unchanged.
+    var onFollowUp: () -> Void = {}
+
     /// Renders the bar as expanded even while `viewModel.isCollapsed` is true.
     /// Used only by ToolbarController's offscreen width measurement.
     var forceExpanded: Bool = false
@@ -280,7 +284,6 @@ struct ToolbarView: View {
     /// Overflow (burger) menu — native inline Menu (same pattern as Settings filters).
 
     @FocusState private var promptFieldFocused: Bool
-    @FocusState private var refineFieldFocused: Bool
 
     /// Measured width of the action bar. The card's width is driven by this row
     /// (the widest one), so the result body below uses it to fill the full card
@@ -1016,19 +1019,6 @@ struct ToolbarView: View {
                             .padding(.trailing, resultContentTrailing)
                     }
                 }
-                if viewModel.isRefineInputActive {
-                    inlineInputArea(
-                        placeholder: "How should it change? (e.g. shorter, more formal)",
-                        text: $viewModel.refineDraft,
-                        hint: nil,
-                        focus: $refineFieldFocused,
-                        onRun: { viewModel.runRefine() },
-                        // Closes only the field — the result stays on screen.
-                        onCancel: { viewModel.cancelRefineInput() }
-                    )
-                    // The result container has no trailing inset (scrollbar flush).
-                    .padding(.trailing, resultContentTrailing)
-                }
                 resultButtons(
                     effective: currentResultEffectiveText,
                     isEditable: viewModel.isResultEditable,
@@ -1352,7 +1342,7 @@ struct ToolbarView: View {
         .frame(width: resultWidth, alignment: .leading)
     }
 
-    /// Shared inline text input (Prompt and Refine): a multi-line field, an
+    /// Shared inline text input (Prompt): a multi-line field, an
     /// optional hint, and a left-aligned Run / Cancel row. Callers add padding.
     private func inlineInputArea(
         placeholder: String,
@@ -1493,8 +1483,8 @@ struct ToolbarView: View {
                 }
             }
 
-            // Regenerate / Refine — icon-only to keep the footer compact; hidden
-            // while editing the result text.
+            // Regenerate / Follow-up — icon-only to keep the footer compact;
+            // hidden while editing the result text.
             if viewModel.canRegenerate && !viewModel.isEditing {
                 Button { viewModel.regenerate() } label: {
                     Image(systemName: "arrow.clockwise")
@@ -1505,18 +1495,14 @@ struct ToolbarView: View {
                 .toolbarTooltip("Regenerate", controlRadius: metrics.controlRadius)
             }
 
-            if viewModel.canRefine && !viewModel.isEditing {
-                Button {
-                    viewModel.openRefineInput()
-                    // Non-activating panel: make it key so the field takes keystrokes.
-                    onActivatePromptInput()
-                } label: {
-                    Image(systemName: "text.bubble")
+            if viewModel.canFollowUp && !viewModel.isEditing {
+                Button(action: onFollowUp) {
+                    Image(systemName: "bubble.left.and.bubble.right")
                         .font(footerButtonFont)
                 }
                 .buttonStyle(PanelButtonStyle(height: footerButtonHeight, iconOnly: true))
-                .disabled(isPastingBack || viewModel.isRefineInputActive)
-                .toolbarTooltip("Refine", controlRadius: metrics.controlRadius)
+                .disabled(isPastingBack)
+                .toolbarTooltip("Follow-up", controlRadius: metrics.controlRadius)
             }
 
             // For Dictionary, push Cancel to the trailing edge, away from Listen.
@@ -1983,7 +1969,8 @@ private extension View {
 ///
 /// When `compact` is true the text label is hidden and a hover tooltip is shown
 /// instead (using the same ~120 ms overlay pattern as `ToolbarUtilityButton`).
-private struct ToolbarActionButton: View {
+/// Internal so the Follow-up window renders its action buttons the same way.
+struct ToolbarActionButton: View {
     let icon: ActionIcon
     let label: String
     /// Shows the spinner — true only for the action currently executing.

@@ -1044,7 +1044,7 @@ final class SettingsStore: ObservableObject {
 
     /// True when `providerKind` + `model` can follow a free-form instruction:
     /// never DeepL or Google Translate (no model, no prompt) and never a local
-    /// MLX model that only completes text (the guard the toolbar's Refine uses).
+    /// MLX model that only completes text (the guard Follow-up instructions use).
     nonisolated static func isInstructionCapable(providerKind: ProviderKind, model: String) -> Bool {
         guard providerKind.usesModel else { return false }
         if providerKind == .mlxLocal, LocalModelCatalog.model(for: model)?.completionPrompt != nil {

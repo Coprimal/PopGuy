@@ -97,6 +97,14 @@ final class ToolbarController {
     /// Stored so hide() can cancel any in-flight stream (I-E).
     private weak var actionHandler: (any ToolbarActionHandling)?
 
+    /// The Follow-up windows: opened by the toolbar's Follow-up button, told
+    /// about every new selection. Injected by AppDelegate after init.
+    private var followUpPanels: FollowUpPanelController?
+
+    /// Text of the last selection forwarded to the Follow-up windows. A trailing
+    /// same-text event (e.g. after the Follow-up click) is not a new selection.
+    private var lastForwardedSelectionText: String?
+
     // NSEvent monitor tokens — removed on hide() to avoid leaking handlers.
     private var globalMouseMonitor: Any?
     private var localKeyMonitor: Any?
@@ -238,6 +246,9 @@ final class ToolbarController {
             },
             onActivatePromptInput: { [weak self] in
                 self?.activatePromptInput()
+            },
+            onFollowUp: { [weak self] in
+                self?.openFollowUp()
             }
         )
         // The hosting view sizes itself to the SwiftUI content (intrinsic) and is
@@ -330,6 +341,33 @@ final class ToolbarController {
     func setActionHandler(_ handler: any ToolbarActionHandling) {
         viewModel.actionHandler = handler
         actionHandler = handler
+    }
+
+    /// Inject the Follow-up window controller. Called after init, before start().
+    func setFollowUpPanels(_ panels: FollowUpPanelController) {
+        followUpPanels = panels
+    }
+
+    /// Follow-up button: open a window for the current result where the toolbar
+    /// is, then end the toolbar session. The seed is a value snapshot and the
+    /// window runs on its own runner, so hiding (which resets the view model and
+    /// cancels the toolbar's finished run) takes nothing from it.
+    private func openFollowUp() {
+        guard let followUpPanels, let seed = viewModel.followUpSeed else { return }
+        followUpPanels.open(seed: seed, pinned: false, inputRevealed: true, near: panel.frame)
+        hide()
+    }
+
+    /// True when `window` is one of the open Follow-up panels.
+    private func isFollowUpWindow(_ window: NSWindow?) -> Bool {
+        guard let window, let followUpPanels else { return false }
+        return followUpPanels.windows.values.contains { $0.panel === window }
+    }
+
+    /// True when the AppKit window numbered `windowNumber` is a Follow-up panel.
+    private func isFollowUpWindow(number windowNumber: Int) -> Bool {
+        guard let followUpPanels else { return false }
+        return followUpPanels.windows.values.contains { $0.panel.windowNumber == windowNumber }
     }
 
     /// Show the toolbar for the currently selected text without running any action.
@@ -541,8 +579,19 @@ final class ToolbarController {
                 guard self.settings.popGuyEnabled else { continue }
                 // The composer's image strip selected a mention in PopGuy's own editor.
                 var pid: pid_t = 0
-                if AXUIElementGetPid(event.sourceElement.element, &pid) == .success, pid == getpid(),
-                   ComposerEditorHandle.isOwnSelection(event.text) { continue }
+                if AXUIElementGetPid(event.sourceElement.element, &pid) == .success, pid == getpid() {
+                    if ComposerEditorHandle.isOwnSelection(event.text) { continue }
+                    // A selection inside a Follow-up window: no toolbar, and not a
+                    // new selection for the windows. The capture reads the focused
+                    // element, which lives in PopGuy's key window.
+                    if self.isFollowUpWindow(NSApp.keyWindow) { continue }
+                }
+                // Every other selection is new for the Follow-up windows (an
+                // unpinned one asks to close), even when the toolbar won't show.
+                if event.text != self.lastForwardedSelectionText {
+                    self.lastForwardedSelectionText = event.text
+                    self.followUpPanels?.selectionDidChange()
+                }
                 // Trigger gate: text-select path only — not the chord.
                 // Double-click trigger active (a double-click selects a single word):
                 // run its assigned default action directly — reusing the captured
@@ -668,7 +717,6 @@ final class ToolbarController {
 
         // I-C: set default target language from settings (falls back to .english for unknown codes).
         viewModel.targetLanguage = TargetLanguage(bcp47: settings.defaultTargetLanguage)
-        viewModel.translateUsesModel = settings.translateConfig.providerKind.usesModel
         viewModel.dictionaryTargetLanguage = TargetLanguage(bcp47: settings.dictionaryConfig.definitionLanguage)
 
         // I-D: push enabled flags into the view model so ToolbarView can conditionally render.
@@ -687,6 +735,7 @@ final class ToolbarController {
 
         // Push the result font size so ToolbarView renders at the configured scale.
         viewModel.resultFontSize = settings.resultFontSize
+        viewModel.followUpEnabled = settings.followUpEnabled
         viewModel.toolbarZoom = settings.toolbarZoom
         viewModel.includeFontInZoom = settings.zoomIncludesFontSize
         viewModel.showsSelectedText = settings.showSelectedText
@@ -1329,16 +1378,15 @@ final class ToolbarController {
 
     /// What Enter does now: the "Enter on a result" action, else its fallback,
     /// when the result offers it, the source app is frontmost, and no text input
-    /// or confirmation needs the key (editor, prompt, refine field). Nil when
-    /// Enter is left alone, always when the action is "Do nothing" (its fallback
-    /// is then off).
+    /// or confirmation needs the key (editor, prompt field). Nil when Enter is
+    /// left alone, always when the action is "Do nothing" (its fallback is then
+    /// off).
     private var enterAction: EnterResultAction? {
         guard settings.enterResultAction != .nothing,
               isShowing,
               isSourceAppFrontmost,
               !viewModel.isEditing,
               !viewModel.isPromptInputActive,
-              !viewModel.isRefineInputActive,
               !viewModel.isShowingCloseConfirmation else { return nil }
         return [settings.enterResultAction, settings.enterResultFallback].first(where: offers)
     }
@@ -1375,11 +1423,6 @@ final class ToolbarController {
         // draft falls through to normal dismiss handling.
         if viewModel.isPromptInputActive,
            !viewModel.promptDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return
-        }
-        // Same rule for a non-empty Refine instruction draft.
-        if viewModel.isRefineInputActive,
-           !viewModel.refineDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return
         }
         if isActionRunning {
@@ -1435,6 +1478,11 @@ final class ToolbarController {
             guard let self else { return event }
             // ESC = keyCode 53
             if event.keyCode == 53 {
+                // Escape in a Follow-up window belongs to that window's own monitor.
+                let windowNumber = event.windowNumber
+                if MainActor.assumeIsolated({ self.isFollowUpWindow(number: windowNumber) }) {
+                    return event
+                }
                 Task { @MainActor [weak self] in
                     self?.handleDismissRequest()
                 }
@@ -1487,7 +1535,6 @@ final class ToolbarController {
             && viewModel.speakPhase == .idle
             && !viewModel.canReplaySpeak
             && !viewModel.isPromptInputActive
-            && !viewModel.isRefineInputActive
             && !viewModel.isShowingCloseConfirmation
             && viewModel.ocrPreviewImage == nil
     }

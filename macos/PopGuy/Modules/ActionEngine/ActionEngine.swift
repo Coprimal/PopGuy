@@ -35,15 +35,6 @@
 
 import Foundation
 
-// MARK: - FollowUp
-
-/// A refine request: revise `previousResult` according to `instruction`.
-/// Both values are plain text and are never token-expanded.
-nonisolated struct FollowUp: Sendable, Equatable {
-    let previousResult: String
-    let instruction: String
-}
-
 // MARK: - ProviderFactory
 
 /// A closure that produces a Provider given a kind and an API key.
@@ -149,10 +140,6 @@ nonisolated struct ActionEngine: Sendable {
         Return only the corrected text — no commentary, no preamble
         """
 
-    /// System-role directive for a follow-up (refine) run. The user's instruction
-    /// is appended after it on its own "Instruction:" line.
-    static let refineDirective = "You previously produced a result for the text below. Revise that previous result according to the user's instruction. Return only the revised result, with no preamble or explanation."
-
     /// Appended to the system prompt (or input) when the user enables
     /// "Preserve & render formatting" — asks the model to keep the input's
     /// Markdown formatting in its output.
@@ -193,17 +180,12 @@ nonisolated struct ActionEngine: Sendable {
     ///   - promptContext: Values for the `{{app}}`, `{{domain}}`, `{{date}}` and
     ///                      `{{language}}` tokens in the action prompt and the global
     ///                      prompt. Defaults to `.empty` (tokens expand to "").
-    ///   - followUp: When non-nil, turns the run into a refine of a previous
-    ///                      result (see `applyFollowUp`). Applied after token
-    ///                      expansion, before the global prompt. Non-LLM providers
-    ///                      (DeepL, Google Translate) ignore the system prompt, so
-    ///                      the instruction has no effect there.
     ///   - literalPrompt: When non-nil, used as the action's system prompt exactly
     ///                      as given (a typed Follow-up instruction): no prompt-token
     ///                      expansion and no selection guard, and `input` is sent
     ///                      unchanged. The global prompt and Preserve formatting
     ///                      still apply. The action then only supplies the provider
-    ///                      options. Never combined with `followUp`.
+    ///                      options.
     /// - Returns: An `AsyncThrowingStream<String, Error>` of token deltas.
     func dispatch(
         action: Action,
@@ -215,7 +197,6 @@ nonisolated struct ActionEngine: Sendable {
         preserveFormatting: Bool = false,
         globalPrompt: String = "",
         promptContext: PromptContext = .empty,
-        followUp: FollowUp? = nil,
         literalPrompt: String? = nil
     ) async throws -> AsyncThrowingStream<String, Error> {
 
@@ -250,7 +231,7 @@ nonisolated struct ActionEngine: Sendable {
         // prompt is a complete user request. Otherwise only the context tokens are
         // expanded and the input is unchanged. A literal prompt is plain text:
         // it skips expansion (a "{{text}}" in it stays literal) and the guard.
-        var (systemPrompt, effectiveInput): (String?, String)
+        let (systemPrompt, effectiveInput): (String?, String)
         if let literalPrompt {
             (systemPrompt, effectiveInput) = (literalPrompt, input)
         } else {
@@ -260,15 +241,6 @@ nonisolated struct ActionEngine: Sendable {
                 input: input,
                 context: promptContext
             )
-        }
-
-        // Follow-up (refine): runs after token expansion so the instruction and
-        // previous result are never expanded. The instruction goes in the system
-        // role because the CLI providers treat the whole input as data.
-        if let followUp {
-            let refined = Self.applyFollowUp(systemPrompt: systemPrompt, input: effectiveInput, followUp: followUp)
-            systemPrompt = refined.systemPrompt
-            effectiveInput = refined.input
         }
 
         // Prepend the user's global prompt (if any) so it reads as overarching
@@ -467,28 +439,6 @@ nonisolated struct ActionEngine: Sendable {
         )
         if consumedText { return (selectionFrame(tag: tag), output) }
         return (isUserAuthored ? customSelectionGuard + "\n\n" + output : output, input)
-    }
-
-    // MARK: - Follow-up (refine)
-
-    /// Compose a refine request. The system prompt gets the refine directive and
-    /// the user's instruction appended (after any existing system prompt); the
-    /// input becomes labelled "Original text" and "Previous result" sections.
-    /// Pure: no token expansion of any argument.
-    static func applyFollowUp(
-        systemPrompt: String?,
-        input: String,
-        followUp: FollowUp
-    ) -> (systemPrompt: String, input: String) {
-        let directive = refineDirective + "\n\nInstruction: " + followUp.instruction
-        let system: String
-        if let systemPrompt, !systemPrompt.isEmpty {
-            system = systemPrompt + "\n\n" + directive
-        } else {
-            system = directive
-        }
-        let composedInput = "Original text:\n" + input + "\n\nPrevious result:\n" + followUp.previousResult
-        return (system, composedInput)
     }
 
     // MARK: - Wrapping-quote cleanup

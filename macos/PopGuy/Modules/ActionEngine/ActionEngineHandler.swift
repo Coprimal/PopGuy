@@ -645,35 +645,74 @@ final class ActionEngineHandler: ToolbarActionHandling {
         }
     }
 
-    // MARK: - Refine
+    // MARK: - Follow-up plans
 
-    /// Engine action, config, history name and `{{language}}` value for a refine
-    /// target — the same values the matching per-action method uses. Returns nil
-    /// for custom types that never stream through ActionEngine.
-    /// `pickerLanguage` is the `{{language}}` value of the non-translation targets
-    /// (the toolbar's Translate picker language).
-    private func resolve(target: RefineTarget, pickerLanguage: String)
+    /// Run plan for a Follow-up window action button: the same engine action,
+    /// config and `{{language}}` value the toolbar uses for that action. Nil for
+    /// actions that are not Follow-up buttons (Prompt, Speak, Look up, scripts,
+    /// deleted custom actions). `context` is the seed's context; its language is
+    /// the toolbar's Translate picker language, which built-in Translate targets.
+    func followUpPlan(for id: ActionIdentifier, context: PromptContext) -> FollowUpRunPlan? {
+        guard let resolved = resolveFollowUpAction(id, pickerLanguage: context.language) else { return nil }
+        let actionContext = PromptContext(
+            appName: context.appName,
+            domain: context.domain,
+            date: context.date,
+            language: resolved.language
+        )
+        return makeFollowUpPlan(action: resolved.action, literalInstruction: nil, config: resolved.config,
+                                context: actionContext, historyActionName: resolved.actionName)
+    }
+
+    /// Provider a Follow-up action button runs on, without the Keychain lookup
+    /// (cheap enough for view bodies); nil when `id` is not a Follow-up button.
+    func followUpProviderKind(for id: ActionIdentifier) -> ProviderKind? {
+        resolveFollowUpAction(id, pickerLanguage: "")?.config.providerKind
+    }
+
+    /// Provider of typed Follow-up instructions; nil when no usable Follow-up
+    /// model is set.
+    var followUpInstructionProviderKind: ProviderKind? {
+        settings.followUpConfig?.providerKind
+    }
+
+    /// What a typed Follow-up instruction sends as its input.
+    var followUpSendMode: FollowUpSendMode {
+        settings.followUpSendMode
+    }
+
+    /// Engine action, config, history name and `{{language}}` value of a
+    /// Follow-up action button — the same values the matching per-action method
+    /// uses. Nil for actions that are not Follow-up buttons and for custom types
+    /// that never stream through ActionEngine. `pickerLanguage` is the toolbar's
+    /// Translate picker language: built-in Translate targets it (the default
+    /// target language when it is not a picker language), and it is the
+    /// `{{language}}` value of the other built-in and custom AI actions.
+    private func resolveFollowUpAction(_ id: ActionIdentifier, pickerLanguage: String)
         -> (action: Action, config: ActionConfig, actionName: String, language: String)? {
-        switch target {
-        case .improve:
+        let customActions = settings.customActions
+        guard FollowUpTranscript.isButtonEligible(id, customActions: customActions) else { return nil }
+        switch id {
+        case .builtin(.improve):
             let config = settings.config(for: .improve)
             return (.improve(customPrompt: config.customPrompt, tone: config.tone ?? .neutral),
                     config, "Improve", pickerLanguage)
-        case .shorten:
+        case .builtin(.shorten):
             let config = settings.config(for: .shorten)
             return (.shorten(customPrompt: config.customPrompt, tone: config.tone ?? .neutral),
                     config, "Shorten", pickerLanguage)
-        case .proofread:
+        case .builtin(.proofread):
             let config = settings.config(for: .proofread)
             return (.proofread(customPrompt: config.customPrompt), config, "Proofread", pickerLanguage)
-        case .translate(let language):
+        case .builtin(.translate):
+            let language = TargetLanguage(rawValue: pickerLanguage)
+                ?? TargetLanguage(bcp47: settings.defaultTargetLanguage)
             let config = settings.config(for: .translate)
             return (.translate(targetLanguage: language.bcp47, customPrompt: config.customPrompt,
                                tone: config.tone ?? .neutral),
                     config, "Translate", language.rawValue)
-        case .prompt(let promptText):
-            return (.custom(prompt: promptText), settings.config(for: .prompt), "Prompt", pickerLanguage)
-        case .custom(let action):
+        case .custom(let uuid):
+            guard let action = customActions.first(where: { $0.id == uuid }) else { return nil }
             // Same placeholder config as custom(action:): ActionEngine reads only
             // providerKind and model for custom/translation actions.
             let config = ActionConfig(id: .improve, providerKind: action.providerKind, model: action.model)
@@ -690,124 +729,6 @@ final class ActionEngineHandler: ToolbarActionHandling {
             case .speech, .dictionary, .openURL, .runShortcut, .appleScript, .shellScript:
                 return nil
             }
-        }
-    }
-
-    func refine(target: RefineTarget, text: String, previousResult: String, instruction: String, viewModel: ToolbarViewModel) {
-        // Resolve before touching state so a non-streaming custom type cannot
-        // cancel an in-flight run.
-        guard let resolved = resolve(target: target, pickerLanguage: viewModel.targetLanguage.rawValue) else { return }
-
-        cancelCurrentTask()
-        generation += 1
-        let myGen = generation
-        let config = resolved.config
-        let actionName = resolved.actionName
-        let apiKey = keychain.key(for: config.providerKind) ?? ""
-        let baseURLOverride = resolveBaseURL(for: config.providerKind)
-        let executablePath = resolveExecutablePath(for: config.providerKind)
-        let preserveFormatting = settings.preserveFormatting
-        let globalPrompt = settings.globalPrompt
-        let followUp = FollowUp(previousResult: previousResult, instruction: instruction)
-
-        let startedAt = Date()
-        // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
-        let sourceBundleID = viewModel.sourceBundleID
-        let promptContext = makePromptContext(viewModel: viewModel, language: resolved.language)
-        let localModelToken = reserveLocalModel(for: config.providerKind)
-        streamTask = Task { @MainActor in
-            defer { self.releaseLocalModel(localModelToken) }
-            do {
-                let stream = try await engine.dispatch(
-                    action: resolved.action,
-                    input: text,
-                    config: config,
-                    apiKey: apiKey,
-                    baseURLOverride: baseURLOverride,
-                    executablePathOverride: executablePath,
-                    preserveFormatting: preserveFormatting,
-                    globalPrompt: globalPrompt,
-                    promptContext: promptContext,
-                    followUp: followUp
-                )
-                var accumulated = ""
-                for try await token in stream {
-                    guard myGen == self.generation else { return }
-                    accumulated += token
-                    viewModel.appendProgress(token)
-                }
-                guard myGen == self.generation else { return }
-                let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
-                viewModel.finishWith(result: output)
-                let recordID = recordHistory(actionName: actionName, providerKind: config.providerKind, model: config.model,
-                                             input: text, output: output, success: true, errorMessage: nil,
-                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
-                attachHistoryRecord(recordID, selection: text, to: viewModel)
-            } catch {
-                guard myGen == self.generation else { return }
-                viewModel.failWith(message: error.localizedDescription)
-                recordHistory(actionName: actionName, providerKind: config.providerKind, model: config.model,
-                              input: text, output: "", success: false, errorMessage: error.localizedDescription,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
-            }
-        }
-    }
-
-    // MARK: - Follow-up plans
-
-    /// Run plan for a Follow-up window action button: the same engine action,
-    /// config and `{{language}}` value the toolbar uses for that action. Nil for
-    /// actions that are not Follow-up buttons (Prompt, Speak, Look up, scripts,
-    /// deleted custom actions). `context` is the seed's context; its language is
-    /// the toolbar's Translate picker language, which built-in Translate targets.
-    func followUpPlan(for id: ActionIdentifier, context: PromptContext) -> FollowUpRunPlan? {
-        guard let target = followUpTarget(for: id, language: context.language),
-              let resolved = resolve(target: target, pickerLanguage: context.language) else { return nil }
-        let actionContext = PromptContext(
-            appName: context.appName,
-            domain: context.domain,
-            date: context.date,
-            language: resolved.language
-        )
-        return makeFollowUpPlan(action: resolved.action, literalInstruction: nil, config: resolved.config,
-                                context: actionContext, historyActionName: resolved.actionName)
-    }
-
-    /// Provider a Follow-up action button runs on, without the Keychain lookup
-    /// (cheap enough for view bodies); nil when `id` is not a Follow-up button.
-    func followUpProviderKind(for id: ActionIdentifier) -> ProviderKind? {
-        guard let target = followUpTarget(for: id, language: "") else { return nil }
-        return resolve(target: target, pickerLanguage: "")?.config.providerKind
-    }
-
-    /// Provider of typed Follow-up instructions; nil when no usable Follow-up
-    /// model is set.
-    var followUpInstructionProviderKind: ProviderKind? {
-        settings.followUpConfig?.providerKind
-    }
-
-    /// What a typed Follow-up instruction sends as its input.
-    var followUpSendMode: FollowUpSendMode {
-        settings.followUpSendMode
-    }
-
-    /// Refine target of a Follow-up action button; nil for actions that are not
-    /// Follow-up buttons. `language` is the toolbar's Translate picker language,
-    /// which built-in Translate targets (the default target language when it is
-    /// not a picker language).
-    private func followUpTarget(for id: ActionIdentifier, language: String) -> RefineTarget? {
-        let customActions = settings.customActions
-        guard FollowUpTranscript.isButtonEligible(id, customActions: customActions) else { return nil }
-        switch id {
-        case .builtin(.improve):   return .improve
-        case .builtin(.shorten):   return .shorten
-        case .builtin(.proofread): return .proofread
-        case .builtin(.translate):
-            return .translate(TargetLanguage(rawValue: language)
-                              ?? TargetLanguage(bcp47: settings.defaultTargetLanguage))
-        case .custom(let uuid):
-            guard let action = customActions.first(where: { $0.id == uuid }) else { return nil }
-            return .custom(action)
         case .builtin(.prompt), .speak, .dictionary:
             return nil
         }
