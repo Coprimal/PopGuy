@@ -21,11 +21,13 @@ import { HeroDemo } from "../components/demo/HeroDemo";
 import {
   CustomScene,
   EmojiScene,
+  FollowUpScene,
   HistoryScene,
   HotkeyScene,
   ImproveScene,
   LookupScene,
   OcrScene,
+  PinScene,
   PlatformScene,
   SpeakScene,
   TranslateScene
@@ -63,6 +65,20 @@ const features = [
     title: "Translate",
     text: "DeepL, Google Translate, or any AI model.",
     Scene: TranslateScene
+  },
+  {
+    size: 3,
+    tall: true,
+    title: "Follow-up",
+    text: "Keep working on a result in its own window. Ask for a change or run another action, then put the answer back.",
+    Scene: FollowUpScene
+  },
+  {
+    size: 3,
+    tall: true,
+    title: "Pin",
+    text: "Pin a result to keep it on screen while you work. Pin as many as you like; each stays until you close it.",
+    Scene: PinScene
   },
   {
     size: 2,
@@ -242,8 +258,8 @@ export function HomePage() {
           </p>
         </div>
         <div className="bento">
-          {features.map(({ size, title, text, Scene }) => (
-            <article key={title} className={`bento__card bento__card--${size} reveal`}>
+          {features.map(({ size, tall, title, text, Scene }) => (
+            <article key={title} className={`bento__card bento__card--${size} ${tall ? "bento__card--tall" : ""} reveal`}>
               <div className="bento__visual">
                 <Scene />
               </div>
