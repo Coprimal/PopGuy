@@ -8,6 +8,7 @@ using PopGuy.Core.Settings;
 using PopGuy.Core.Speak;
 using PopGuy.Core.Toolbar;
 using PopGuy.EmojiPicker;
+using PopGuy.FollowUp;
 using PopGuy.Ocr;
 using PopGuy.Platform.Browser;
 using PopGuy.Platform.Capture;
@@ -37,7 +38,9 @@ namespace PopGuy.Toolbar;
 /// like a selection with no source app, copy-only, under a thumbnail of the region (macOS handleOCRCapture). The
 /// Compose hotkey opens a Terminal Composer for the foreground window, and the Emoji Picker hotkey toggles the
 /// <see cref="EmojiPickerController"/> picker for it (closing the toolbar). PopGuy's own windows are never a source,
-/// except the open composer: its selection shows the toolbar, and Paste back replaces it in-process.
+/// except the open composer: its selection shows the toolbar, and Paste back replaces it in-process. A result's
+/// Follow-up opens a <see cref="FollowUpController"/> window and hides the toolbar; every new passive selection outside
+/// those windows is passed on to them (an unpinned one asks to close), a selection inside them is not.
 /// <para>
 /// Threading: the chord and hotkey events and the three input loops run on the thread pool; everything that touches the
 /// window, the view model or the presentation state runs on the UI thread (<see cref="DispatcherQueue"/>). Captures
@@ -59,6 +62,7 @@ internal sealed class ToolbarController : IDisposable
     private readonly OcrCaptureController _ocr;
     private readonly ComposerController _composer;
     private readonly EmojiPickerController _emojiPicker;
+    private readonly FollowUpController _followUp;
     private readonly GlobalInput _input;
     private readonly ChordMonitor _chord;
     private readonly HotkeyService _hotkeys;
@@ -100,6 +104,13 @@ internal sealed class ToolbarController : IDisposable
     private CapturedSelection? _current;
     private int _presentation;
     private bool _pasting;
+
+    /// <summary>
+    /// The text of the last selection passed to <see cref="FollowUpController.SelectionChanged"/> (macOS
+    /// lastForwardedSelectionText): the trailing events of one selection ask the windows once. Cleared on hide, so the
+    /// same text selected again later counts.
+    /// </summary>
+    private string? _lastForwardedSelectionText;
 
     /// <summary>The window last given to <see cref="GlobalInput.ArmEnterFor"/> (0: none).</summary>
     private nint _enterArmedFor;
@@ -150,8 +161,8 @@ internal sealed class ToolbarController : IDisposable
 
     public ToolbarController(
         SettingsStore settings, ToolbarSession session, SpeakCoordinator speak, ToolbarWindow window, OcrCaptureController ocr,
-        ComposerController composer, EmojiPickerController emojiPicker, GlobalInput input, ChordMonitor chord,
-        HotkeyService hotkeys, SelectionPipeline pipeline, DispatcherQueue dispatcher, Action<string> log)
+        ComposerController composer, EmojiPickerController emojiPicker, FollowUpController followUp, GlobalInput input,
+        ChordMonitor chord, HotkeyService hotkeys, SelectionPipeline pipeline, DispatcherQueue dispatcher, Action<string> log)
     {
         _settings = settings;
         _session = session;
@@ -161,6 +172,7 @@ internal sealed class ToolbarController : IDisposable
         _ocr = ocr;
         _composer = composer;
         _emojiPicker = emojiPicker;
+        _followUp = followUp;
         _input = input;
         _chord = chord;
         _hotkeys = hotkeys;
@@ -198,6 +210,7 @@ internal sealed class ToolbarController : IDisposable
         _viewModel.SettingsRequested += OnSettingsRequested;
         _viewModel.ReplayRequested += OnReplayRequested;
         _viewModel.ListenRequested += OnListenRequested;
+        _viewModel.FollowUpRequested += OnFollowUpRequested;
         _viewModel.BindSpeak(_speak);
         _session.ScriptFinished += OnScriptFinished;
         _ocr.OnText = OnOcrText;
@@ -233,6 +246,7 @@ internal sealed class ToolbarController : IDisposable
         _viewModel.SettingsRequested -= OnSettingsRequested;
         _viewModel.ReplayRequested -= OnReplayRequested;
         _viewModel.ListenRequested -= OnListenRequested;
+        _viewModel.FollowUpRequested -= OnFollowUpRequested;
         _session.ScriptFinished -= OnScriptFinished;
         _ocr.OnText = null;
         _ocr.OnFailed = null;
@@ -335,11 +349,13 @@ internal sealed class ToolbarController : IDisposable
     /// own Esc handler never sees them). Esc closes it like an outside click; the app still gets the key. Any other key
     /// re-checks the selection once the app has handled it (80 ms, like the pipeline's debounce; key repeats check once),
     /// while the toolbar only offers its actions: when UI Automation reports no selection any more, the toolbar hides. A
-    /// new selection made by the key re-shows it through the pipeline instead; an inconclusive read keeps it. Key loop.
+    /// new selection made by the key re-shows it through the pipeline instead; an inconclusive read keeps it. Keys in a
+    /// Follow-up window are not the source app's: its Esc is the window's own (macOS). Key loop.
     /// </summary>
     private void OnSourceAppKey(KeyEvent key)
     {
         if (key.IsKeyUp || key.IsPopGuyMarker) return;
+        if (_followUp.IsOwnWindow(ToolbarWindowStyle.ForegroundWindow())) return;
         if (key.VirtualKey == 0x1B) // VK_ESCAPE
         {
             _dispatcher.TryEnqueue(RequestDismissKeepingDraft);
@@ -606,7 +622,8 @@ internal sealed class ToolbarController : IDisposable
 
     /// <summary>
     /// A passive selection (spec-1 §1.3, macOS order): nothing while PopGuy is off or the selection is in PopGuy itself
-    /// (as for the chord and the hotkeys). A double-click with its trigger on shows the toolbar, then runs the assigned
+    /// (as for the chord and the hotkeys), a Follow-up window included. Any other selection is new for the Follow-up
+    /// windows (once per text), even when the toolbar won't show. A double-click with its trigger on shows the toolbar, then runs the assigned
     /// action if there is one (macOS doubleClickActionFeatureEnabled is on; the selection is reused, no re-capture), and
     /// skips the text-select gate. Anything else needs the text-select trigger and, with "Only in editable text" on, an
     /// editable selection. Placed at the gesture: the release point and drag direction, or the selection rect (a
@@ -615,13 +632,26 @@ internal sealed class ToolbarController : IDisposable
     private void RouteSelection(SelectionPipelineEvent selection)
     {
         var settings = _settings.Current;
-        if (!settings.PopGuyEnabled || !IsSource(selection.Source)) return;
+        if (!settings.PopGuyEnabled) return;
+        // A selection inside a Follow-up window: no toolbar, and not a new selection for the windows.
+        if (selection.Source.IsOwnProcess && _followUp.IsOwnWindow(selection.Source.Hwnd))
+        {
+            _log("selection: dropped, follow-up window");
+            return;
+        }
+        if (!IsSource(selection.Source)) return;
         var result = selection.Capture;
         // The composer's image strip selected a mention in its own editor (its preview would be covered).
         if (selection.Source.IsOwnProcess && _composer.IsOwnSelection(selection.Source.Hwnd, result.Text))
         {
             _log("selection: dropped, composer's own selection");
             return;
+        }
+        // Every other selection is new for the Follow-up windows (an unpinned one asks to close).
+        if (!string.Equals(result.Text, _lastForwardedSelectionText, StringComparison.Ordinal))
+        {
+            _lastForwardedSelectionText = result.Text;
+            _followUp.SelectionChanged();
         }
         var anchor = selection.Anchor;
         var capture = new CapturedSelection(result.Text, result.IsEditable, FirstRect(result.SelectionRects), selection.Source,
@@ -862,6 +892,7 @@ internal sealed class ToolbarController : IDisposable
         _speak.ClearReplay();
         _window.Hide();
         _current = null;
+        _lastForwardedSelectionText = null;
         _shown = false;
         _pasting = false;
         _enterRegenerating = false;
@@ -933,8 +964,8 @@ internal sealed class ToolbarController : IDisposable
         _shown && (ToolbarWindowStyle.WindowRect(_toolbarHwnd).Contains(point) || ToolbarWindowStyle.IsToolbarOrOwnedAt(point, _toolbarHwnd));
 
     /// <summary>
-    /// An outside click or Esc: like <see cref="RequestDismiss"/>, but a non-empty prompt or refine draft keeps the
-    /// toolbar open so an accidental click or Esc does not discard the text (macOS). Esc reaches the toolbar only while
+    /// An outside click or Esc: like <see cref="RequestDismiss"/>, but a non-empty prompt draft keeps the toolbar
+    /// open so an accidental click or Esc does not discard the text (macOS). Esc reaches the toolbar only while
     /// it is activated (text input): a non-activating window gets no keys.
     /// </summary>
     private void RequestDismissKeepingDraft()
@@ -1025,6 +1056,24 @@ internal sealed class ToolbarController : IDisposable
     private void OnSettingsRequested()
     {
         SettingsRequested?.Invoke();
+        Hide();
+    }
+
+    /// <summary>
+    /// Follow-up (macOS openFollowUp): opens a window for the current result where the toolbar is, then hides the
+    /// toolbar. The window takes the foreground first, so the hide does not hand it back to the source app. The seed is
+    /// a snapshot, so the hide (which stops the session) takes nothing from it. The window's Put back pastes into the
+    /// source this run captured: none for an OCR capture (no source app) or the composer (PopGuy's own window).
+    /// Nothing while a paste is in flight.
+    /// </summary>
+    private void OnFollowUpRequested()
+    {
+        if (!_window.IsShown || _pasting || _current is not { Blocked: false } capture) return;
+        var source = capture.IsOcr || _composer.IsComposerWindow(capture.Source.Hwnd) ? null : capture.Source;
+        if (_session.TryGetFollowUpSeed(canPasteBack: capture.IsEditable && source is not null) is not { } seed) return;
+        var near = ToolbarWindowStyle.WindowRect(_toolbarHwnd);
+        _log($"follow-up: open, {seed.FirstMessage.Length} chars, {(source is null ? "no source" : "with source")}");
+        _followUp.Open(seed, source, pinned: false, inputRevealed: true, near: near.IsEmpty ? null : near);
         Hide();
     }
 
@@ -1128,7 +1177,7 @@ internal sealed class ToolbarController : IDisposable
     /// </summary>
     private void OnEnterKey()
     {
-        // The hook already kept Enter from the source app; if the state changed between the hook and here (a refine
+        // The hook already kept Enter from the source app; if the state changed between the hook and here (a text
         // field just opened, a paste already in flight, the user switched windows), the key is dropped. Accepted: the
         // window is tiny, and replaying Enter could land in the wrong place.
         if (_enterPressDropped)
@@ -1190,7 +1239,7 @@ internal sealed class ToolbarController : IDisposable
         if (_composer.IsComposerWindow(capture.Source.Hwnd))
         {
             // The composer is PopGuy's own window: its selection is replaced in-process, no clipboard or synthetic keys.
-            // A prompt or refine field that has the foreground gives it back to the composer first.
+            // A text field that has the foreground gives it back to the composer first.
             _window.EndTextInput(handBack: true);
             var replaced = _composer.ReplaceSelection(capture.Source.Hwnd, text);
             _log($"paste: composer {(replaced ? "replaced" : "closed")}, {text.Length} chars");
@@ -1255,7 +1304,7 @@ internal sealed class ToolbarController : IDisposable
         reason is "transactionInProgress" or "clipboardBusy" or "tooLarge" or "formatsSkipped" or "writeFailed";
 
     /// <summary>Why a paste was refused, for the "Copied instead" note (PasteBack's reasons).</summary>
-    private static string RefusalReason(string reason) => reason switch
+    internal static string RefusalReason(string reason) => reason switch
     {
         "console" or "integratedTerminal" or "unknownFocusInEditor" => "PopGuy doesn't paste into terminals.",
         "remoteDesktop" => "PopGuy doesn't paste into remote sessions.",

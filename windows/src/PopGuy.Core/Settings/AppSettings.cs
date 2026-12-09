@@ -212,7 +212,7 @@ public sealed record AppSettings
     /// <summary>
     /// The provider and model for typed Follow-up instructions: the chosen Follow-up provider and model when both are
     /// set and can follow an instruction, else the Prompt action's config when it can, else null (the window then
-    /// disables its input). DeepL and Google Translate never can (the toolbar Refine guard); Windows has no
+    /// disables its input). DeepL and Google Translate never can (translation only); Windows has no
     /// completion-only local model, so the macOS check for one has no equivalent here.
     /// </summary>
     public ActionConfig? EffectiveFollowUpConfig()

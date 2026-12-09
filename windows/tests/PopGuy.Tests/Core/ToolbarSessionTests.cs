@@ -12,8 +12,8 @@ namespace PopGuy.Tests.Core;
 
 // Key feature: the toolbar state machine (ToolbarViewModel.swift + ActionEngineHandler.swift): a run streams to a
 // result with throttled notifications, a provider failure shows its message verbatim, and each run writes one history
-// record with its success flag, only while history is on. Refine revises the shown result through the same action;
-// Regenerate re-runs the plain action; Copy takes the edited result.
+// record with its success flag, only while history is on. Regenerate re-runs the same action; Copy takes the edited
+// result.
 public sealed class ToolbarSessionTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "PopGuyTests-" + Guid.NewGuid().ToString("N"));
@@ -155,36 +155,6 @@ public sealed class ToolbarSessionTests : IDisposable
         await Session(new FakeProvider(["ok"]), historyEnabled: false).RunAsync(Improve);
 
         Assert.Empty(_history.Records);
-    }
-
-    [Fact]
-    public async Task RefineSendsThePreviousResultAndTheInstructionThroughTheSameAction()
-    {
-        var provider = new FakeProvider(["a fox"]);
-        var session = Session(provider);
-        await session.RunAsync(Shorten);
-
-        await session.RefineAsync("  more formal ");
-
-        Assert.Equal(2, provider.Calls.Count);
-        var (system, input) = provider.Calls[1];
-        Assert.StartsWith(provider.Calls[0].SystemPrompt!, system); // Shorten's prompt, then the refine directive
-        Assert.EndsWith(ActionEngine.RefineDirective + "\n\nInstruction: more formal", system);
-        Assert.Equal("Original text:\nthe quick brown fox\n\nPrevious result:\na fox", input);
-    }
-
-    [Fact]
-    public async Task RegenerateAfterARefineRerunsThePlainAction()
-    {
-        var provider = new FakeProvider(["a fox"]);
-        var session = Session(provider);
-        await session.RunAsync(Shorten);
-        await session.RefineAsync("more formal");
-
-        await session.RegenerateAsync();
-
-        Assert.Equal(3, provider.Calls.Count);
-        Assert.Equal(provider.Calls[0], provider.Calls[2]);
     }
 
     [Fact]
@@ -331,7 +301,6 @@ public sealed class ToolbarSessionTests : IDisposable
             session.DictionaryResults.Select(r => r.ProviderKind));
         Assert.False(session.IsDictionaryNotFound);
         Assert.False(session.IsResultEditable);
-        Assert.False(session.CanRefine);
         // The trimmed selection, in the Look up config's language (not the Translate picker's).
         Assert.Equal(("fox", "vi"), Assert.Single(minhqnd.Calls));
         var record = Assert.Single(_history.Records);

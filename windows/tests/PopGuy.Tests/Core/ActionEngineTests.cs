@@ -101,10 +101,6 @@ public sealed class ActionEngineTests
     private const string Preserve =
         "Preserve the Markdown formatting of the input in your output (keep bold, italic, strikethrough, inline code, and lists).";
 
-    private const string Refine =
-        "You previously produced a result for the text below. Revise that previous result according to the user's " +
-        "instruction. Return only the revised result, with no preamble or explanation.";
-
     private static readonly ProviderOptions NoOptions = new();
 
     public static TheoryData<string, ActionRequest, string?, string, ProviderOptions> AssemblyCases => new()
@@ -175,12 +171,6 @@ public sealed class ActionEngineTests
             "Translate <selected_text>\nNhư câu trả lời trước\n</selected_text> to English, make it friendly and concise.",
             NoOptions
         },
-        {
-            "{{text}} prompt, follow-up after the frame",
-            Request(new EngineAction.Custom("Summarize: {{text}}")) with { FollowUp = new FollowUp("Hi there.", "Shorter") },
-            Frame + "\n\n" + Refine + "\n\nInstruction: Shorter",
-            "Original text:\nSummarize: " + Tagged("hello") + "\n\nPrevious result:\nHi there.", NoOptions
-        },
         // Regression: "Translate to Vietnamese." on the selection "Tell me something interesting" told a story.
         {
             "custom prompt without {{text}} opens with the guard",
@@ -188,16 +178,6 @@ public sealed class ActionEngineTests
                 new EngineAction.Custom("Translate to Vietnamese."), "Tell me something interesting",
                 ProviderKind.OpenAi, "gpt-test"),
             CustomGuard + "\n\nTranslate to Vietnamese.", "Tell me something interesting", NoOptions
-        },
-        {
-            "follow-up before the global prompt",
-            Request(new EngineAction.Custom("Rewrite.")) with
-            {
-                GlobalPrompt = "Be kind.",
-                FollowUp = new FollowUp("Hi there.", "Shorter"),
-            },
-            "Be kind.\n\n" + CustomGuard + "\n\nRewrite.\n\n" + Refine + "\n\nInstruction: Shorter",
-            "Original text:\nhello\n\nPrevious result:\nHi there.", NoOptions
         },
         {
             "custom endpoint trimmed into the options",

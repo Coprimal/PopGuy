@@ -29,9 +29,6 @@ public abstract record EngineAction
     public sealed record Custom(string Prompt) : EngineAction;
 }
 
-/// <summary>A refine request: revise <paramref name="PreviousResult"/> per <paramref name="Instruction"/>. Never token-expanded.</summary>
-public sealed record FollowUp(string PreviousResult, string Instruction);
-
 /// <summary>One run of an action: the provider and model it maps to, and the settings snapshot taken at dispatch.</summary>
 public sealed record ActionRequest(EngineAction Action, string Input, ProviderKind ProviderKind, string Model)
 {
@@ -50,13 +47,10 @@ public sealed record ActionRequest(EngineAction Action, string Input, ProviderKi
     /// <summary>Values of the <c>{{app}}</c>, <c>{{domain}}</c>, <c>{{date}}</c> and <c>{{language}}</c> tokens.</summary>
     public PromptContext Context { get; init; } = PromptContext.Empty;
 
-    /// <summary>Turns the run into a refine of a previous result.</summary>
-    public FollowUp? FollowUp { get; init; }
-
     /// <summary>
     /// A typed Follow-up instruction, used as the system prompt exactly as given: no token expansion and no selection
     /// guard, and <see cref="ActionRequest.Input"/> is sent unchanged. The global prompt and Preserve formatting still
-    /// apply; <see cref="Action"/> then only supplies the provider options. Never combined with <see cref="FollowUp"/>.
+    /// apply; <see cref="Action"/> then only supplies the provider options.
     /// </summary>
     public string? LiteralPrompt { get; init; }
 }
@@ -69,11 +63,6 @@ public sealed record ActionRequest(EngineAction Action, string Input, ProviderKi
 /// <param name="apiKey">The stored key of a provider kind, or null; a missing key is sent as "" (the provider's 401 surfaces).</param>
 public sealed class ActionEngine(ProviderFactory factory, Func<ProviderKind, string?> apiKey)
 {
-    /// <summary>The system-role directive of a follow-up run; the instruction follows on its own "Instruction:" line.</summary>
-    public const string RefineDirective =
-        "You previously produced a result for the text below. Revise that previous result according to the user's " +
-        "instruction. Return only the revised result, with no preamble or explanation.";
-
     // Opens the built-in rewrite prompts, as on macOS. Without it, small local models answer a selected question (or
     // carry out a selected request) instead of editing it.
     private const string SelectionGuard =
@@ -183,10 +172,6 @@ public sealed class ActionEngine(ProviderFactory factory, Func<ProviderKind, str
             input = consumedText ? expanded : request.Input;
         }
 
-        // After expansion, so the instruction and the previous result are never expanded.
-        if (request.FollowUp is { } followUp)
-            (systemPrompt, input) = ApplyFollowUp(systemPrompt, input, followUp);
-
         // The global prompt goes first, as overarching context.
         var global = PromptTemplate.Expand(request.GlobalPrompt, text: null, request.Context).Output.Trim();
         if (global.Length > 0)
@@ -202,17 +187,6 @@ public sealed class ActionEngine(ProviderFactory factory, Func<ProviderKind, str
 
         await foreach (var token in provider.StreamAsync(systemPrompt, input, request.Model, options, ct))
             yield return token;
-    }
-
-    /// <summary>
-    /// Composes a refine request: the refine directive and the instruction follow any existing system prompt; the input
-    /// becomes labelled "Original text" and "Previous result" sections. Pure: nothing is token-expanded.
-    /// </summary>
-    public static (string SystemPrompt, string Input) ApplyFollowUp(string? systemPrompt, string input, FollowUp followUp)
-    {
-        var directive = RefineDirective + "\n\nInstruction: " + followUp.Instruction;
-        var system = string.IsNullOrEmpty(systemPrompt) ? directive : systemPrompt + "\n\n" + directive;
-        return (system, "Original text:\n" + input + "\n\nPrevious result:\n" + followUp.PreviousResult);
     }
 
     // Opening/closing double-quote pairs a model may wrap its whole reply in: "", “” and „“.

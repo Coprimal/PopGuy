@@ -115,6 +115,23 @@ public sealed class FollowUpSessionTests : IDisposable
         Assert.Equal(FollowUpCloseState.Open, session.CloseState);
     }
 
+    // macOS parity: a new selection elsewhere and a finished Put back confirm on an unpinned window, and leave a pinned
+    // one as it is.
+    [Theory]
+    [InlineData(FollowUpCloseTrigger.NewSelection)]
+    [InlineData(FollowUpCloseTrigger.PutBack)]
+    public void NewSelectionAndPutBackConfirmWhenUnpinnedAndAreIgnoredWhenPinned(FollowUpCloseTrigger trigger)
+    {
+        var unpinned = Session(new ScriptedProvider());
+        Assert.False(unpinned.RequestClose(trigger));
+        Assert.Equal(FollowUpCloseState.Confirming, unpinned.CloseState);
+
+        var pinned = Session(new ScriptedProvider());
+        pinned.IsPinned = true;
+        Assert.False(pinned.RequestClose(trigger));
+        Assert.Equal(FollowUpCloseState.Open, pinned.CloseState);
+    }
+
     // ActionRequest.LiteralPrompt: a "{{text}}" typed in the instruction reaches the provider as written, with no
     // expansion and no custom selection guard; the input is the latest result in one tagged block.
     [Fact]

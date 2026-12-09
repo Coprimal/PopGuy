@@ -22,7 +22,7 @@ namespace PopGuy.Toolbar;
 /// The floating toolbar (spec-1 §3.1): a borderless, topmost tool window that never takes the foreground from the
 /// source app (the app whose text is selected). Tier 1 of the plan, lifted from the Phase 3 spike: WS_EX_NOACTIVATE
 /// plus <c>AllowFocusOnInteraction="False"</c> buttons, a WM_MOUSEACTIVATE → MA_NOACTIVATE subclass on every HWND, and
-/// a foreground hand-back after each press. Text input (the prompt, refine and edit boxes) is the one exception: the
+/// a foreground hand-back after each press. Text input (the prompt and edit boxes) is the one exception: the
 /// toolbar is activated for it and gives the foreground back when it ends (see <see cref="EndTextInput"/>). The menus
 /// (More actions, the Translate picker) are popup windows that take the foreground while open; it goes back when they
 /// close. It hosts <see cref="ToolbarView"/> (the content), which shows <see cref="ViewModel"/>; the window is sized to

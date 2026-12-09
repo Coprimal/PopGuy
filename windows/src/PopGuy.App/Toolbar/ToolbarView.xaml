@@ -3,7 +3,7 @@
     The toolbar's content (macOS ToolbarView.swift; the look is Fluent): the action bar and the body. ToolbarWindow hosts
     it, and the Settings window can show it as a preview; window concerns (size, position, activation, drag) stay in the
     window. Every button has AllowFocusOnInteraction="False": focus would activate the toolbar window and take the
-    foreground from the source app. Only the text boxes (prompt, refine, edit) take focus: the window activates for them
+    foreground from the source app. Only the text boxes (prompt, edit) take focus: the window activates for them
     on purpose (ToolbarWindow's text input). The card's background is Transparent, never unset: an unset background does
     not hit-test, and the padding is the window's drag handle. Tooltips come only from HoverTooltip (set in code on every
     icon-only button, whose automation name is its title), never the default ones; the selectable text blocks and the
@@ -443,9 +443,9 @@
 
             <!--
                 Result: the Diff/Text toggle (Improve and Proofread), the selectable text, the inline diff or the
-                rendered Markdown (or the editor while editing), the refine input, then Copy, Paste back (editable
-                sources only), Edit/Done (non-diff results), Regenerate and Refine (Edit, Regenerate and Refine icon
-                only, as on macOS). A lookup
+                rendered Markdown (or the editor while editing), then Copy, Paste back (editable sources only),
+                Edit/Done (non-diff results), Regenerate and Follow-up (Edit, Regenerate and Follow-up icon only, as on
+                macOS). A lookup
                 shows its definitions and Listen instead (LookupView), without the text or the buttons.
             -->
             <StackPanel
@@ -569,30 +569,6 @@
                     SelectionFlyout="{x:Null}"
                     TextWrapping="Wrap"
                     Visibility="{x:Bind ViewModel.ShowsEditor, Mode=OneWay}" />
-                <!-- The refine input (macOS inlineInputArea): Enter runs, Shift+Enter is a new line; Cancel closes it. -->
-                <StackPanel Spacing="6" Visibility="{x:Bind ViewModel.IsRefineInputActive, Mode=OneWay}">
-                    <TextBox
-                        x:Name="RefineBox"
-                        MaxHeight="100"
-                        AcceptsReturn="True"
-                        ContextFlyout="{x:Null}"
-                        PlaceholderText="How should it change? (e.g. shorter, more formal)"
-                        SelectionFlyout="{x:Null}"
-                        TextWrapping="Wrap" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button
-                            x:Name="RefineRunButton"
-                            AllowFocusOnInteraction="False"
-                            Content="Run"
-                            IsEnabled="False"
-                            Style="{StaticResource PanelAccentButtonStyle}" />
-                        <Button
-                            x:Name="RefineCancelButton"
-                            AllowFocusOnInteraction="False"
-                            Content="Cancel"
-                            Style="{StaticResource PanelButtonStyle}" />
-                    </StackPanel>
-                </StackPanel>
                 <!-- Never wraps: the body grows to fit it (FitBodyWidth). -->
                 <StackPanel
                     x:Name="ResultActions"
@@ -635,7 +611,7 @@
                             <TextBlock Text="Paste back" />
                         </StackPanel>
                     </Button>
-                    <!-- Icon only, like Regenerate and Refine; the tooltip is set in code. -->
+                    <!-- Icon only, like Regenerate; the tooltip is set in code. -->
                     <Button
                         x:Name="EditButton"
                         AutomationProperties.Name="Edit"
@@ -673,13 +649,13 @@
                             FontSize="14"
                             Glyph="&#xE72C;" />
                     </Button>
+                    <!-- Opens a Follow-up window for the result (macOS: the footer's Follow-up). -->
                     <Button
-                        x:Name="RefineButton"
-                        AutomationProperties.Name="Refine"
+                        x:Name="FollowUpButton"
+                        AutomationProperties.Name="Follow-up"
                         AllowFocusOnInteraction="False"
-                        IsEnabled="{x:Bind ViewModel.RefineEnabled, Mode=OneWay}"
                         Style="{StaticResource PanelIconButtonStyle}"
-                        Visibility="{x:Bind ViewModel.ShowsRefine, Mode=OneWay}">
+                        Visibility="{x:Bind ViewModel.ShowsFollowUp, Mode=OneWay}">
                         <FontIcon
                             FontFamily="{ThemeResource SymbolThemeFontFamily}"
                             FontSize="14"

@@ -80,7 +80,6 @@ public sealed partial class ToolbarView : UserControl
 
     /// <summary>Which text boxes show, as last seen (the view model raises every state property on each refresh).</summary>
     private bool _promptShown;
-    private bool _refineShown;
     private bool _editorShown;
 
     /// <summary>A body fit is queued for after the current bindings (<see cref="QueueFitBodyWidth"/>).</summary>
@@ -104,6 +103,7 @@ public sealed partial class ToolbarView : UserControl
         CopyButton.Click += OnCopyClick;
         PasteBackButton.Click += OnPasteBackClick;
         RegenerateButton.Click += OnRegenerateClick;
+        FollowUpButton.Click += OnFollowUpClick;
         RetryButton.Click += OnRegenerateClick;
         CloseAnywayButton.Click += OnCloseAnywayClick;
         DisableConfirmButton.Click += OnDisableConfirmClick;
@@ -112,11 +112,8 @@ public sealed partial class ToolbarView : UserControl
         TextModeButton.Click += OnTextModeClick;
         EditButton.Click += OnEditClick;
         DoneButton.Click += OnDoneClick;
-        RefineButton.Click += OnRefineClick;
         PromptRunButton.Click += OnPromptRunClick;
         PromptCancelButton.Click += OnPromptCancelClick;
-        RefineRunButton.Click += OnRefineRunClick;
-        RefineCancelButton.Click += OnRefineCancelClick;
         SettingsButton.Click += OnSettingsClick;
         IgnoreSiteButton.Click += OnIgnoreSiteClick;
         IgnoreAppButton.Click += OnIgnoreAppClick;
@@ -138,15 +135,13 @@ public sealed partial class ToolbarView : UserControl
         HoverTooltip.SetText(LogoCardButton, "Open PopGuy");
         HoverTooltip.SetText(EditButton, "Edit");
         HoverTooltip.SetText(RegenerateButton, "Regenerate");
-        HoverTooltip.SetText(RefineButton, "Refine");
+        HoverTooltip.SetText(FollowUpButton, "Follow-up");
         HoverTooltip.SetText(ListenAgainButton, "Listen again");
         HoverTooltip.SetText(DiffToggleRow, "Click a highlighted change to revert or restore it");
         PromptBox.TextChanged += OnPromptTextChanged;
-        RefineBox.TextChanged += OnRefineTextChanged;
         EditBox.TextChanged += OnEditTextChanged;
         // Before the text box's own handling: Enter would already be a new line in KeyDown.
         PromptBox.PreviewKeyDown += OnInputPreviewKeyDown;
-        RefineBox.PreviewKeyDown += OnInputPreviewKeyDown;
         _diffView = new DiffView(DiffBlock, OnHunkClick);
         _markdownView = new MarkdownView(MarkdownBlock);
 
@@ -175,8 +170,8 @@ public sealed partial class ToolbarView : UserControl
         }
     }
 
-    /// <summary>The text boxes that take focus (prompt, refine, edit): the window's text input.</summary>
-    public IReadOnlyList<TextBox> TextBoxes => [PromptBox, RefineBox, EditBox];
+    /// <summary>The text boxes that take focus (prompt, edit): the window's text input.</summary>
+    public IReadOnlyList<TextBox> TextBoxes => [PromptBox, EditBox];
 
     /// <summary>The inline actions' buttons, in row order: the Settings layout editor hit-tests them.</summary>
     internal IEnumerable<(ActionIdentifier Id, FrameworkElement Button)> ActionButtons =>
@@ -199,7 +194,7 @@ public sealed partial class ToolbarView : UserControl
 
     /// <summary><paramref name="box"/> (one of <see cref="TextBoxes"/>) shows.</summary>
     public bool IsTextBoxShown(TextBox box) =>
-        box == PromptBox ? ViewModel.IsPromptInputActive : box == RefineBox ? ViewModel.IsRefineInputActive : ViewModel.ShowsEditor;
+        box == PromptBox ? ViewModel.IsPromptInputActive : ViewModel.ShowsEditor;
 
     /// <summary>Closes More actions and the Translate picker.</summary>
     public void CloseMenus()
@@ -222,6 +217,7 @@ public sealed partial class ToolbarView : UserControl
         CopyButton.Click -= OnCopyClick;
         PasteBackButton.Click -= OnPasteBackClick;
         RegenerateButton.Click -= OnRegenerateClick;
+        FollowUpButton.Click -= OnFollowUpClick;
         RetryButton.Click -= OnRegenerateClick;
         CloseAnywayButton.Click -= OnCloseAnywayClick;
         DisableConfirmButton.Click -= OnDisableConfirmClick;
@@ -230,11 +226,8 @@ public sealed partial class ToolbarView : UserControl
         TextModeButton.Click -= OnTextModeClick;
         EditButton.Click -= OnEditClick;
         DoneButton.Click -= OnDoneClick;
-        RefineButton.Click -= OnRefineClick;
         PromptRunButton.Click -= OnPromptRunClick;
         PromptCancelButton.Click -= OnPromptCancelClick;
-        RefineRunButton.Click -= OnRefineRunClick;
-        RefineCancelButton.Click -= OnRefineCancelClick;
         SettingsButton.Click -= OnSettingsClick;
         IgnoreSiteButton.Click -= OnIgnoreSiteClick;
         IgnoreAppButton.Click -= OnIgnoreAppClick;
@@ -248,10 +241,8 @@ public sealed partial class ToolbarView : UserControl
         MoreMenu.Closed -= OnMenuClosed;
         ClearMenu(MoreMenu);
         PromptBox.TextChanged -= OnPromptTextChanged;
-        RefineBox.TextChanged -= OnRefineTextChanged;
         EditBox.TextChanged -= OnEditTextChanged;
         PromptBox.PreviewKeyDown -= OnInputPreviewKeyDown;
-        RefineBox.PreviewKeyDown -= OnInputPreviewKeyDown;
         foreach (var button in _rowButtons) button.Click -= OnActionClick;
         ClearMenuList();
         if (_languageMenu is not null)
@@ -264,14 +255,13 @@ public sealed partial class ToolbarView : UserControl
         Bar.SizeChanged -= OnBarSizeChanged;
     }
 
-    /// <summary>Enter runs the prompt or the refine; Shift+Enter falls through as a new line (the editor keeps Enter).</summary>
+    /// <summary>Enter runs the prompt; Shift+Enter falls through as a new line (the editor keeps Enter).</summary>
     private void OnInputPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
         if (_closed || e.Key != VirtualKey.Enter) return;
         if (InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down)) return;
         e.Handled = true;
-        if (ReferenceEquals(sender, PromptBox)) ViewModel.SubmitPrompt();
-        else ViewModel.SubmitRefine();
+        ViewModel.SubmitPrompt();
     }
 
     private void OnCardKeyDown(object sender, KeyRoutedEventArgs e)
@@ -288,13 +278,6 @@ public sealed partial class ToolbarView : UserControl
         if (_closed) return;
         ViewModel.PromptDraft = LineEndings.ToLf(PromptBox.Text);
         PromptRunButton.IsEnabled = ViewModel.PromptDraft.Trim().Length > 0;
-    }
-
-    private void OnRefineTextChanged(object sender, TextChangedEventArgs e)
-    {
-        if (_closed) return;
-        ViewModel.RefineDraft = LineEndings.ToLf(RefineBox.Text);
-        RefineRunButton.IsEnabled = ViewModel.RefineDraft.Trim().Length > 0;
     }
 
     private void OnEditTextChanged(object sender, TextChangedEventArgs e)
@@ -750,12 +733,6 @@ public sealed partial class ToolbarView : UserControl
                 if (!ViewModel.IsPromptInputActive) PromptBox.Text = "";
                 TextBoxShown?.Invoke(PromptBox, ViewModel.IsPromptInputActive);
                 break;
-            case nameof(ToolbarViewModel.IsRefineInputActive):
-                if (ViewModel.IsRefineInputActive == _refineShown) break;
-                _refineShown = ViewModel.IsRefineInputActive;
-                if (!ViewModel.IsRefineInputActive) RefineBox.Text = "";
-                TextBoxShown?.Invoke(RefineBox, ViewModel.IsRefineInputActive);
-                break;
             case nameof(ToolbarViewModel.ShowsEditor):
                 if (ViewModel.ShowsEditor == _editorShown) break;
                 _editorShown = ViewModel.ShowsEditor;
@@ -925,6 +902,11 @@ public sealed partial class ToolbarView : UserControl
         if (!_closed) ViewModel.Regenerate();
     }
 
+    private void OnFollowUpClick(object sender, RoutedEventArgs e)
+    {
+        if (!_closed) ViewModel.RequestFollowUp();
+    }
+
     private void OnCloseAnywayClick(object sender, RoutedEventArgs e)
     {
         if (!_closed) ViewModel.RequestCloseAnyway();
@@ -964,11 +946,6 @@ public sealed partial class ToolbarView : UserControl
         if (!_closed) ViewModel.EndEditing();
     }
 
-    private void OnRefineClick(object sender, RoutedEventArgs e)
-    {
-        if (!_closed) ViewModel.OpenRefineInput();
-    }
-
     private void OnPromptRunClick(object sender, RoutedEventArgs e)
     {
         if (!_closed) ViewModel.SubmitPrompt();
@@ -977,16 +954,6 @@ public sealed partial class ToolbarView : UserControl
     private void OnPromptCancelClick(object sender, RoutedEventArgs e)
     {
         if (!_closed) ViewModel.RequestPromptCancel();
-    }
-
-    private void OnRefineRunClick(object sender, RoutedEventArgs e)
-    {
-        if (!_closed) ViewModel.SubmitRefine();
-    }
-
-    private void OnRefineCancelClick(object sender, RoutedEventArgs e)
-    {
-        if (!_closed) ViewModel.CancelRefineInput();
     }
 
     private void OnHunkClick(int hunk)
@@ -1010,7 +977,7 @@ public sealed partial class ToolbarView : UserControl
 
     /// <summary>
     /// The body is as wide as the bar, at least <see cref="MinBodyWidth"/>, so its text wraps (spec-1 §3.3), and wide
-    /// enough for the result buttons, which never wrap (VM QA: Refine was cut off at the minimum width).
+    /// enough for the result buttons, which never wrap (VM QA: the last one was cut off at the minimum width).
     /// </summary>
     private void FitBodyWidth()
     {

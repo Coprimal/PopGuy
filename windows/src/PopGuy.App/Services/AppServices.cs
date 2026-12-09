@@ -15,6 +15,7 @@ using PopGuy.Core.Speak;
 using PopGuy.Core.Speak.CloudTts;
 using PopGuy.Core.Toolbar;
 using PopGuy.EmojiPicker;
+using PopGuy.FollowUp;
 using PopGuy.LocalLLM;
 using PopGuy.Ocr;
 using PopGuy.Platform.Capture;
@@ -42,6 +43,7 @@ internal sealed class AppServices : IDisposable
     private readonly OcrCaptureController _ocr;
     private readonly ComposerController _composer;
     private readonly EmojiPickerController _emojiPicker;
+    private readonly FollowUpController _followUp;
     private readonly ToolbarController _controller;
     private readonly SpeakCoordinator _speak;
     private readonly SystemTts _systemTts = new();
@@ -108,9 +110,11 @@ internal sealed class AppServices : IDisposable
             _composer = new ComposerController(paths, new ComposeOutput(_input, log.Write), dispatcher, log.Write);
             // Its catalog is built only while the Emoji Picker is on (SyncEmojiPicker).
             _emojiPicker = new EmojiPickerController(Settings, paths, _input.IsUserKeyDown, log.Write);
+            // Its windows are made per toolbar result (the toolbar's Follow-up).
+            _followUp = new FollowUpController(engine, History, Settings, dispatcher, _input.IsUserKeyDown, log.Write);
             _controller = new ToolbarController(
-                Settings, session, _speak, _toolbar, _ocr, _composer, _emojiPicker, _input, chord, _hotkeys, _pipeline,
-                dispatcher, log.Write);
+                Settings, session, _speak, _toolbar, _ocr, _composer, _emojiPicker, _followUp, _input, chord, _hotkeys,
+                _pipeline, dispatcher, log.Write);
         }
         catch
         {
@@ -158,6 +162,9 @@ internal sealed class AppServices : IDisposable
 
     /// <summary>The Emoji Picker, for Settings (Clear Frequently Used). UI thread.</summary>
     public EmojiPickerController EmojiPicker => _emojiPicker;
+
+    /// <summary>The Follow-up windows (see <see cref="FollowUpController"/>). UI thread.</summary>
+    public FollowUpController FollowUp => _followUp;
 
     /// <summary>Settings → General's Setup Guide… (see <see cref="RequestSetupGuide"/>). UI thread.</summary>
     public event Action? SetupGuideRequested;
@@ -322,14 +329,16 @@ internal sealed class AppServices : IDisposable
     }
 
     /// <summary>
-    /// Saves the composer's draft and stops its pipe (while its window is still open), stops speech, then the triggers,
-    /// then the input they read, then the toolbar; flushes history last. UI thread.
+    /// Saves the composer's draft and stops its pipe (while its window is still open), closes the Follow-up windows
+    /// (their runs stop), stops speech, then the triggers, then the input they read, then the toolbar; flushes history
+    /// last. UI thread.
     /// </summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         Settings.Changed -= OnSettingsChanged;
         _composer.Shutdown();
+        _followUp.CloseAll();
         _emojiPicker.Close();
         Updates.Dispose();
         _speak.Stop();

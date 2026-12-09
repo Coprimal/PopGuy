@@ -50,9 +50,9 @@ public sealed class OcrThumbnail(SoftwareBitmapSource source, SoftwareBitmap bit
 /// <see cref="Fail"/> (an error with no run to retry, e.g. the admin-app error) and <see cref="ShowNotice"/> (a note
 /// next to a result, e.g. "Copied instead"). The layout (the inline row, More actions, the system buttons, zoom, the
 /// result font, the Translate target) is read from the settings on every presentation. The window's clicks become the
-/// <c>…Requested</c> / <see cref="ActionInvoked"/> events, which the controller handles; Regenerate, Retry, Refine and
-/// Edit go to the session directly. The prompt and refine drafts live here (the controller's Esc and outside-click rules
-/// read them), and so does an OCR capture's thumbnail (<see cref="ShowOcrThumbnail"/>). Speak is orthogonal to the
+/// <c>…Requested</c> / <see cref="ActionInvoked"/> events, which the controller handles; Regenerate, Retry and Edit go
+/// to the session directly. The prompt draft lives here (the controller's Esc and outside-click rules read it), and so
+/// does an OCR capture's thumbnail (<see cref="ShowOcrThumbnail"/>). Speak is orthogonal to the
 /// session's state (macOS): <see cref="BindSpeak"/> mirrors the coordinator's phase, replay and spoken text, and copies
 /// the phase into <see cref="ToolbarSession.SpeakPhase"/>. UI thread only, except the session's and the coordinator's
 /// <c>Changed</c>, which may arrive on any thread and are marshalled here.
@@ -66,9 +66,9 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         nameof(ShowsSpinner), nameof(ShowsProgressText), nameof(ProgressText), nameof(ResultText), nameof(ErrorMessage),
         nameof(CanRetry), nameof(ShowsPasteBack), nameof(Notice), nameof(HasNotice), nameof(IsConfirmingClose),
         nameof(IsDiffResult), nameof(ShowDiff), nameof(ShowsDiffView), nameof(ShowsPlainResult), nameof(DiffSegments),
-        nameof(RejectedHunks), nameof(ShowsMarkdownResult), nameof(IsPromptInputActive), nameof(IsRefineInputActive),
-        nameof(IsEditing), nameof(IsResultEditable), nameof(ShowsEditor), nameof(ShowsEditButton), nameof(ShowsDoneButton),
-        nameof(ShowsRegenerate), nameof(ShowsRefine), nameof(RefineEnabled), nameof(ShowsPromptDivider),
+        nameof(RejectedHunks), nameof(ShowsMarkdownResult), nameof(IsPromptInputActive), nameof(IsEditing),
+        nameof(IsResultEditable), nameof(ShowsEditor), nameof(ShowsEditButton), nameof(ShowsDoneButton),
+        nameof(ShowsRegenerate), nameof(ShowsFollowUp), nameof(ShowsPromptDivider),
         nameof(ShowsReadView), nameof(IsConfirmingIgnore), nameof(ShowsSystemGroup), nameof(ShowsSpeakDivider),
         nameof(IsDictionaryResult), nameof(DictionaryResults), nameof(IsDictionaryNotFound), nameof(ShowsResultActions),
         nameof(ShowsSpeakArea), nameof(ShowsSpokenText), nameof(ShowsListenAgain), nameof(ShowsSpeakFallback),
@@ -135,10 +135,10 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     private bool _preserveFormatting;
     private bool _detached;
     private bool _promptInputActive;
-    private bool _refineInputActive;
     private bool _editing;
     private bool _resultEditable;
-    private bool _canRefine;
+    private bool _followUpEnabled = true;
+    private bool _hasFollowUpSeed;
     private SpeakCoordinator? _speak;
     private SpeakPhase _speakPhase;
     private bool _canReplaySpeak;
@@ -222,6 +222,9 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
 
     /// <summary>A lookup's Listen was clicked; the argument is the entry of the provider tab shown.</summary>
     public event Action<DictionaryEntry>? ListenRequested;
+
+    /// <summary>Follow-up was clicked: the controller opens a Follow-up window for the result and hides the toolbar.</summary>
+    public event Action? FollowUpRequested;
 
     /// <summary>The inline row (<see cref="ToolbarLayout.PrincipalOrdered"/>), in order.</summary>
     public IReadOnlyList<ToolbarActionItem> Actions => _actions;
@@ -418,7 +421,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
 
     /// <summary>Enter may run the "Enter on a result" action: a result shows and no text input or confirmation needs the key.</summary>
     public bool AcceptsEnterKey =>
-        IsResult && !IsDictionaryResult && !IsEditing && !IsRefineInputActive && !IsPromptInputActive
+        IsResult && !IsDictionaryResult && !IsEditing && !IsPromptInputActive
         && !IsConfirmingClose && !IsConfirmingIgnore;
 
     /// <summary>The result offers <paramref name="action"/>: its button shows.</summary>
@@ -432,7 +435,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
 
     /// <summary>
     /// A lookup's result (Look up or a Dictionary custom action): the definitions show instead of the text, with Listen
-    /// and no Copy, Paste back, Edit, Regenerate or Refine (macOS).
+    /// and no Copy, Paste back, Edit or Regenerate (macOS).
     /// </summary>
     public bool IsDictionaryResult => IsResult && _isLookup;
 
@@ -464,7 +467,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         _showSelectedText && _selectedTextDisplay.Length > 0 && _failMessage is null && !_isLookup
         && _state is ToolbarState.Running or ToolbarState.Result or ToolbarState.Error;
 
-    /// <summary>The result's button row (Copy, Paste back, Edit, Regenerate, Refine); a lookup has none.</summary>
+    /// <summary>The result's button row (Copy, Paste back, Edit, Regenerate); a lookup has none.</summary>
     public bool ShowsResultActions => !IsDictionaryResult;
 
     public string Notice => _notice;
@@ -483,9 +486,6 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     /// <summary>A divider between the prompt input and the running, result or error panel below it.</summary>
     public bool ShowsPromptDivider => IsPromptInputActive && (IsRunning || IsResult || IsError);
 
-    /// <summary>The refine input shows below the result.</summary>
-    public bool IsRefineInputActive => IsResult && _refineInputActive;
-
     /// <summary>The result is being edited.</summary>
     public bool IsEditing => IsResult && _editing;
 
@@ -502,13 +502,14 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
 
     public bool ShowsDoneButton => IsEditing;
 
-    /// <summary>Regenerate and Refine hide while editing, as on macOS.</summary>
+    /// <summary>Regenerate hides while editing, as on macOS.</summary>
     public bool ShowsRegenerate => IsResult && !IsEditing && !IsDictionaryResult;
 
-    public bool ShowsRefine => IsResult && _canRefine && !IsEditing;
-
-    /// <summary>Refine is disabled while its input is open.</summary>
-    public bool RefineEnabled => !IsRefineInputActive;
+    /// <summary>
+    /// Follow-up (macOS canFollowUp): Follow-up is on and the result can seed a window (a finished result of a
+    /// seed-eligible action); hidden while editing, as on macOS.
+    /// </summary>
+    public bool ShowsFollowUp => _followUpEnabled && _hasFollowUpSeed && !IsEditing;
 
     /// <summary>The Speak phase (macOS speakPhase): the Speak button is Speak when idle, else Stop.</summary>
     public SpeakPhase SpeakPhase => _speakPhase;
@@ -542,9 +543,6 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     /// <summary>The prompt input's text, as typed.</summary>
     public string PromptDraft { get; set; } = "";
 
-    /// <summary>The refine input's text, as typed.</summary>
-    public string RefineDraft { get; set; } = "";
-
     /// <summary>
     /// The toolbar only offers its actions (macOS isAwaitingAction): nothing run, spoken, typed or confirmed yet. Only
     /// then does a selection cleared from the keyboard close it; a result stays up.
@@ -553,9 +551,8 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         _failMessage is null && _state is ToolbarState.IdleState && _speakPhase == SpeakPhase.Idle && !_canReplaySpeak
         && !_promptInputActive && !_confirmingIgnore;
 
-    /// <summary>A non-empty prompt or refine draft is open: an outside click or Esc keeps the toolbar (macOS).</summary>
-    public bool HasOpenDraft =>
-        (IsPromptInputActive && PromptDraft.Trim().Length > 0) || (IsRefineInputActive && RefineDraft.Trim().Length > 0);
+    /// <summary>A non-empty prompt draft is open: an outside click or Esc keeps the toolbar (macOS).</summary>
+    public bool HasOpenDraft => IsPromptInputActive && PromptDraft.Trim().Length > 0;
 
     // Controller → view model.
 
@@ -575,7 +572,6 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         // Only the OCR path shows a thumbnail, after this (macOS update).
         ClearOcrThumbnail();
         PromptDraft = "";
-        RefineDraft = "";
         _actions = Items(settings, ToolbarLayout.PrincipalOrdered(settings));
         _overflow = Items(settings, ToolbarLayout.OverflowOrdered(settings));
         // The logo always shows in "Show logo only" mode: the toolbar expands from it (macOS).
@@ -599,6 +595,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         foreach (var name in LayoutProperties) Raise(name);
         _preserveFormatting = settings.PreserveFormatting;
         _showSelectedText = settings.ShowSelectedText;
+        _followUpEnabled = settings.FollowUpEnabled;
         IsEditable = isEditable;
         ClearMessages();
         Refresh();
@@ -644,7 +641,6 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         SetExpandsLeading(false);
         ClearOcrThumbnail();
         PromptDraft = "";
-        RefineDraft = "";
         ClearMessages();
         Refresh();
     }
@@ -782,27 +778,6 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
 
     public void RequestPromptCancel() => PromptCancelRequested?.Invoke();
 
-    /// <summary>Refine (macOS openRefineInput): opens the refine input below the result, if the result can be refined.</summary>
-    public void OpenRefineInput() => _session.OpenRefineInput();
-
-    /// <summary>The refine input's Cancel: closes the input only, the result stays.</summary>
-    public void CancelRefineInput()
-    {
-        RefineDraft = "";
-        _session.CancelRefineInput();
-    }
-
-    /// <summary>Run or Enter in the refine input: a blank draft does nothing; else the result is revised.</summary>
-    public void SubmitRefine()
-    {
-        var instruction = RefineDraft.Trim();
-        if (instruction.Length == 0) return;
-        RefineDraft = "";
-        ClearMessages();
-        _ = _session.RefineAsync(instruction);
-        Refresh();
-    }
-
     /// <summary>Edit: the editor replaces the result text, seeded with <see cref="ResultText"/>.</summary>
     public void BeginEditing() => _session.BeginEditing();
 
@@ -841,6 +816,8 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
 
     public void RequestSettings() => SettingsRequested?.Invoke();
 
+    public void RequestFollowUp() => FollowUpRequested?.Invoke();
+
     public void RequestReplay() => ReplayRequested?.Invoke();
 
     public void RequestListen(DictionaryEntry entry) => ListenRequested?.Invoke(entry);
@@ -872,7 +849,6 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     /// <summary>Regenerate (on a result) and Retry (on a failed run): the same selection and action again.</summary>
     public void Regenerate()
     {
-        RefineDraft = "";
         ClearMessages();
         _ = _session.RegenerateAsync();
         Refresh();
@@ -921,10 +897,11 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         _diff = _session.DiffSegments;
         _rejected = _session.RejectedHunks;
         _promptInputActive = _session.IsPromptInputActive;
-        _refineInputActive = _session.IsRefineInputActive;
         _editing = _session.IsEditing;
         _resultEditable = _session.IsResultEditable;
-        _canRefine = _session.CanRefine;
+        // Only whether a seed exists (state and action checks, no clipboard or UI Automation); the controller reads the
+        // seed itself on the click.
+        _hasFollowUpSeed = _session.TryGetFollowUpSeed(canPasteBack: false) is not null;
         _isLookup = _session.DictionaryAction is not null;
         _lookupResults = _session.DictionaryResults;
         _lookupNotFound = _session.IsDictionaryNotFound;

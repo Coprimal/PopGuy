@@ -85,7 +85,7 @@ public sealed record SpeakVoice(SpeakAccent Accent, SpeakSettings Settings, TtsP
 /// App marshals to its UI thread): on every state transition, and while streaming at most once per
 /// <see cref="ProgressInterval"/>. A run that is stopped or replaced leaves no trace: no state change, no history
 /// (macOS generation guard, spec-2 §2.7). There is no automatic retry (spec-2 §2.8): Retry and Regenerate run again.
-/// It also holds the text inputs' state: the prompt input, the refine input and the editable result. A scriptable
+/// It also holds the text inputs' state: the prompt input and the editable result. A scriptable
 /// custom action runs through <paramref name="scripts"/> (none: it changes nothing) under the same rules, and so do
 /// Look up and a Dictionary custom action through <paramref name="dictionary"/>: their result is the providers'
 /// entries (<see cref="DictionaryResults"/>), not text.
@@ -107,8 +107,7 @@ public sealed class ToolbarSession(
     private int _generation;
     private CancellationTokenSource? _cts;
 
-    // The last run as the user started it (a refine keeps its action, so Regenerate re-runs the plain action, as on
-    // macOS) and the provider it resolved to (DeepL and Google Translate cannot follow a refine instruction).
+    // The last run as the user started it and the provider it resolved to.
     private ToolbarRun? _lastRun;
     private ProviderKind? _lastKind;
 
@@ -118,9 +117,8 @@ public sealed class ToolbarSession(
     // The history record of the result shown (macOS historyRecordID); cleared by every new run and Stop.
     private Guid? _lastHistoryId;
 
-    // The text inputs (macOS isPromptInputActive, isRefineInputActive, isEditing). The drafts are the App's.
+    // The text inputs (macOS isPromptInputActive, isEditing). The drafts are the App's.
     private bool _promptInputActive;
-    private bool _refineInputActive;
     private bool _editing;
 
     // The edit buffer of a non-diff result (macOS editedResult): seeded with every result, changed only while editing.
@@ -175,8 +173,7 @@ public sealed class ToolbarSession(
     }
 
     /// <summary>
-    /// The selection the last run started on (a refine keeps the original selection, not the previous result); "" when
-    /// there has been no run.
+    /// The selection the last run started on; "" when there has been no run.
     /// </summary>
     public string SelectedText
     {
@@ -188,7 +185,7 @@ public sealed class ToolbarSession(
     }
 
     /// <summary>
-    /// The text Copy, Paste back and a refine use: for a diff, the merged text (accepted hunks, the original text of
+    /// The text Copy and Paste back use: for a diff, the merged text (accepted hunks, the original text of
     /// rejected ones); else the edit buffer (the result, as the user edited it); "" without a result.
     /// </summary>
     public string CopyText()
@@ -284,16 +281,6 @@ public sealed class ToolbarSession(
         }
     }
 
-    /// <summary>The refine input is open below the result.</summary>
-    public bool IsRefineInputActive
-    {
-        get
-        {
-            lock (_gate)
-                return _refineInputActive;
-        }
-    }
-
     /// <summary>The result is being edited (<see cref="BeginEditing"/>).</summary>
     public bool IsEditing
     {
@@ -314,38 +301,11 @@ public sealed class ToolbarSession(
         }
     }
 
-    /// <summary>
-    /// The result can be revised with an instruction: it came from a run, through a provider that takes a model (DeepL
-    /// and Google Translate cannot follow an instruction).
-    /// </summary>
-    public bool CanRefine
-    {
-        get
-        {
-            lock (_gate)
-                return CanRefineLocked();
-        }
-    }
-
     /// <summary>Opens the prompt input (the App checks the selection first).</summary>
     public void OpenPromptInput() => SetFlag(ref _promptInputActive, true);
 
     /// <summary>Closes the prompt input; the App discards its draft.</summary>
     public void CancelPromptInput() => SetFlag(ref _promptInputActive, false);
-
-    /// <summary>Opens the refine input below the result; changes nothing when the result cannot be refined.</summary>
-    public void OpenRefineInput()
-    {
-        lock (_gate)
-        {
-            if (_refineInputActive || !CanRefineLocked()) return;
-            _refineInputActive = true;
-        }
-        Changed?.Invoke();
-    }
-
-    /// <summary>Closes the refine input (the result stays); the App discards its draft.</summary>
-    public void CancelRefineInput() => SetFlag(ref _refineInputActive, false);
 
     /// <summary>Starts editing the result; changes nothing for a diff result or without a result.</summary>
     public void BeginEditing()
@@ -391,31 +351,9 @@ public sealed class ToolbarSession(
     /// when the run ends; the App need not await it. Speak, a missing custom action, Prompt without text, and a lookup
     /// without a dictionary engine change nothing.
     /// </summary>
-    public Task RunAsync(ToolbarRun run) => Start(run, followUp: null);
+    public Task RunAsync(ToolbarRun run) => Start(run);
 
-    /// <summary>
-    /// Refine: revises the result (as Copy would take it, <see cref="CopyText"/>) per <paramref name="instruction"/>,
-    /// through the same action on the same selection (<see cref="ActionRequest.FollowUp"/>). A blank instruction, or a
-    /// result that cannot be refined (<see cref="CanRefine"/>), changes nothing.
-    /// </summary>
-    public Task RefineAsync(string instruction)
-    {
-        var trimmed = instruction.Trim();
-        ToolbarRun? run;
-        string previous;
-        lock (_gate)
-        {
-            if (trimmed.Length == 0 || !CanRefineLocked()) return Task.CompletedTask;
-            run = _lastRun!;
-            previous = CopyTextLocked();
-        }
-        return Start(run, new FollowUp(previous, trimmed));
-    }
-
-    /// <summary>
-    /// Re-runs the last run on the same selection (Regenerate on a result, Retry on an error). After a refine, the plain
-    /// action runs again without the instruction, as on macOS.
-    /// </summary>
+    /// <summary>Re-runs the last run on the same selection (Regenerate on a result, Retry on an error).</summary>
     public Task RegenerateAsync()
     {
         ToolbarRun? run;
@@ -459,14 +397,13 @@ public sealed class ToolbarSession(
         lock (_gate)
         {
             CancelLocked();
-            if (_state is ToolbarState.IdleState && !_promptInputActive && !_refineInputActive && !_editing)
+            if (_state is ToolbarState.IdleState && !_promptInputActive && !_editing)
                 return;
             _state = ToolbarState.Idle;
             ClearDiffLocked();
             ClearLookupLocked();
             _edited = "";
             _promptInputActive = false;
-            _refineInputActive = false;
             _editing = false;
         }
         Changed?.Invoke();
@@ -490,7 +427,6 @@ public sealed class ToolbarSession(
             ClearLookupLocked();
             _edited = text;
             _editing = false;
-            _refineInputActive = false;
         }
         Changed?.Invoke();
     }
@@ -506,14 +442,14 @@ public sealed class ToolbarSession(
             return generation == _generation;
     }
 
-    // A new run (or a refine) replaces the one in flight; editing and the refine input end, and a Prompt run closes
-    // the prompt input (macOS startPrompt). Every other run leaves the prompt input as it is, as on macOS.
-    private Task Start(ToolbarRun run, FollowUp? followUp)
+    // A new run replaces the one in flight; editing ends, and a Prompt run closes the prompt input (macOS
+    // startPrompt). Every other run leaves the prompt input as it is, as on macOS.
+    private Task Start(ToolbarRun run)
     {
         var s = settings();
-        if (followUp is null && ScriptAction(run, s) is { } script)
+        if (ScriptAction(run, s) is { } script)
             return scripts is null ? Task.CompletedTask : StartScript(run, script, s);
-        if (followUp is null && ResolveLookup(run, s) is { } lookup)
+        if (ResolveLookup(run, s) is { } lookup)
             return dictionary is null ? Task.CompletedTask : StartLookup(run, lookup, s);
         if (Resolve(run, s) is not { } resolved)
             return Task.CompletedTask;
@@ -531,13 +467,12 @@ public sealed class ToolbarSession(
             _lastActionName = resolved.ActionName;
             _state = new ToolbarState.Running("");
             _editing = false;
-            _refineInputActive = false;
             ClearLookupLocked();
             if (run.Action == ActionIdentifier.Builtin(ActionKind.Prompt))
                 _promptInputActive = false;
         }
         Changed?.Invoke();
-        return Stream(run, resolved, s, followUp, generation, ct);
+        return Stream(run, resolved, s, generation, ct);
     }
 
     private static CustomAction? ScriptAction(ToolbarRun run, AppSettings s) =>
@@ -545,7 +480,7 @@ public sealed class ToolbarSession(
             ? s.CustomActions.FirstOrDefault(a => a.Id == run.Action.CustomId && a.IsScriptable)
             : null;
 
-    // macOS ToolbarViewModel's scriptable branch (spec-4 §4.4). No refine (no provider), no diff.
+    // macOS ToolbarViewModel's scriptable branch (spec-4 §4.4). No provider, no diff.
     private Task StartScript(ToolbarRun run, CustomAction action, AppSettings s)
     {
         int generation;
@@ -561,7 +496,6 @@ public sealed class ToolbarSession(
             _lastActionName = null;
             _state = new ToolbarState.Running("");
             _editing = false;
-            _refineInputActive = false;
             ClearLookupLocked();
         }
         Changed?.Invoke();
@@ -640,7 +574,7 @@ public sealed class ToolbarSession(
         return new(name, custom.DictionaryConfig, AllProviders: false, custom.DictionaryConfig.Provider.DisplayName());
     }
 
-    // The lookup shows the running state at once (click reacts first); no refine, no diff, no edit.
+    // The lookup shows the running state at once (click reacts first); no diff, no edit.
     private Task StartLookup(ToolbarRun run, Lookup lookup, AppSettings s)
     {
         int generation;
@@ -656,7 +590,6 @@ public sealed class ToolbarSession(
             _lastActionName = null;
             _state = new ToolbarState.Running("");
             _editing = false;
-            _refineInputActive = false;
             _lookupAction = run.Action;
             _lookupResults = [];
             _lookupNotFound = false;
@@ -835,7 +768,7 @@ public sealed class ToolbarSession(
     }
 
     private async Task Stream(
-        ToolbarRun run, Resolved resolved, AppSettings s, FollowUp? followUp, int generation, CancellationToken ct)
+        ToolbarRun run, Resolved resolved, AppSettings s, int generation, CancellationToken ct)
     {
         var startedAt = _clock.GetUtcNow();
         var request = new ActionRequest(resolved.Action, run.Text, resolved.Kind, resolved.Model)
@@ -847,7 +780,6 @@ public sealed class ToolbarSession(
             Context = new PromptContext(
                 run.SourceAppName ?? "", run.SourceDomain ?? "",
                 PromptContext.DateString(startedAt, _clock.LocalTimeZone), resolved.Language),
-            FollowUp = followUp,
         };
 
         var buffer = new StringBuilder();
@@ -941,10 +873,6 @@ public sealed class ToolbarSession(
         action is { Type: ActionIdentifierType.Builtin, BuiltinKind: ActionKind.Improve or ActionKind.Proofread };
 
     private bool IsResultEditableLocked() => _state is ToolbarState.Result && _diff.Count == 0 && _lookupAction is null;
-
-    private bool CanRefineLocked() =>
-        _state is ToolbarState.Result && _lastRun is not null
-        && _lastKind is not (null or ProviderKind.DeepL or ProviderKind.GoogleTranslate);
 
     /// <summary>Sets a text-input flag; raises <see cref="Changed"/> only when it changed.</summary>
     private void SetFlag(ref bool flag, bool value)

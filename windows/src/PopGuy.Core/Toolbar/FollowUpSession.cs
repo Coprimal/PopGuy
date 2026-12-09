@@ -84,8 +84,12 @@ public sealed record FollowUpMessage(Guid Id, FollowUpRole Role, string Text)
     public bool IsSuccessfulResult => Role == FollowUpRole.Ai && !IsError && !IsStreaming && !IsStopped;
 }
 
-/// <summary>What asked a Follow-up window to close.</summary>
-public enum FollowUpCloseTrigger { CloseButton, Escape, ClickOutside }
+/// <summary>
+/// What asked a Follow-up window to close (macOS <c>FollowUpSession.CloseTrigger</c>): its close button, Esc, the
+/// window losing the foreground to another app, a new text selection elsewhere, or a successful Put back. Only the
+/// close button closes a pinned window; the others are ignored there.
+/// </summary>
+public enum FollowUpCloseTrigger { CloseButton, Escape, ClickOutside, NewSelection, PutBack }
 
 /// <summary>A Follow-up window's close state.</summary>
 public enum FollowUpCloseState
@@ -322,7 +326,8 @@ public sealed class FollowUpSession
 
     /// <summary>
     /// Asks to close the window; true when it should close now. Pinned: only the close button closes, without
-    /// confirmation (the run stops); other triggers are ignored. Unpinned: every trigger shows the confirmation.
+    /// confirmation (the run stops); other triggers (Escape, ClickOutside, NewSelection, PutBack) are ignored. Unpinned:
+    /// every trigger shows the confirmation.
     /// </summary>
     public bool RequestClose(FollowUpCloseTrigger trigger)
     {
