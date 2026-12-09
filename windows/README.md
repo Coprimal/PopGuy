@@ -15,8 +15,10 @@ The Windows port of PopGuy: C# on .NET 10 with WinUI 3 (Windows App SDK), for Wi
 | `src/PopGuy.LocalLLM` | `net10.0`: local models through LLamaSharp (llama.cpp CPU backend): the GGUF catalog, the downloader and the provider. |
 | `src/PopGuy.App` | The WinUI 3 app (assembly `PopGuy`, root namespace `PopGuy`, so App code uses `namespace PopGuy.<Folder>`). |
 | `tests/PopGuy.Tests` | xUnit v3 tests for Core and LocalLLM. |
-| `tests/PopGuy.Platform.Tests` | xUnit v3 tests for Platform (Windows only, run on CI). |
+| `tests/PopGuy.Platform.Tests` | xUnit v3 tests for Platform (Windows only: run on CI, or in the Windows VM with `scripts/vm-build.sh -Test`). |
 | `CHANGELOG.md` | The Windows release notes (Keep a Changelog), one section per shared version; `../scripts/publish-release.sh` puts it in the release body. |
+| `scripts/vm-build.sh` | Builds (and with `-Test` tests) the App in the Windows VM from this checkout; see Local build in the Windows VM. |
+| `scripts/vm-build.ps1` | The in-VM half of `vm-build.sh`: mirrors the sources onto `C:\Build\PopGuy\src`, publishes, checks the app folder, runs the tests. |
 | `scripts/vm-install.ps1` | Installs a CI build (`-Folder`) or a release installer (`-Setup`) in the QA VM. |
 | `scripts/fetch-release.sh` | Waits for a tag's `windows-release.yml` run and downloads and checks its packages (`../scripts/ship.sh` runs it; see Releasing). |
 | `scripts/install-notes.md` | How to install, and why SmartScreen warns, appended to every release's notes. |
@@ -27,7 +29,7 @@ Project graph: `App → Platform → Core`, `App → LocalLLM`, `Tests → Core,
 
 ## Prerequisites and local checks (macOS)
 
-The Windows app is built only on GitHub Actions. On a Mac you can run the Core and LocalLLM tests and type-check Platform with the .NET 10 SDK installed in `~/.dotnet`:
+The Windows app builds only on Windows: on GitHub Actions (see CI) or in the Windows VM (see Local build in the Windows VM). On a Mac you can run the Core and LocalLLM tests and type-check Platform with the .NET 10 SDK installed in `~/.dotnet`:
 
 ```sh
 ~/.dotnet/dotnet test windows/tests/PopGuy.Tests/PopGuy.Tests.csproj
@@ -72,9 +74,48 @@ gh run list --branch windows --limit 5
 gh run download <run id> -n PopGuy-win-arm64 -D ~/Downloads/PopGuy-win/<run id>
 ```
 
+## Local build in the Windows VM
+
+Instead of waiting for CI, the maintainer builds and tests the App in the Windows VM (Windows 11, ARM64) with `scripts/vm-build.sh`, run on the Mac. This README names the VM only by its role: its VMPal name is in the maintainer's global CLAUDE.md ("The VMs") and is the script's default; `POPGUY_WIN_VM=<name>` overrides it. The VM needs the .NET SDK 10.0.402 (the version `windows.yml` pins) installed machine-wide.
+
+```sh
+windows/scripts/vm-build.sh                                 # Debug app, arm64
+windows/scripts/vm-build.sh -Arch x64                       # x64 cross-build (runs emulated)
+windows/scripts/vm-build.sh -Arch both -Test                # both apps, then the tests
+windows/scripts/vm-build.sh -NoApp -Test                    # tests only
+windows/scripts/vm-build.sh -Configuration Release
+POPGUY_LOCK_SESSION=<session> windows/scripts/vm-build.sh -Launch   # build, then start the app in the VM
+```
+
+The script takes the lock, checks that the VM is ready (starting it when it is stopped or suspended), mirrors `windows/` plus the `macos/` files the Windows projects link (emoji data, example plugins) to `~/Downloads/PopGuyBuild-src` (the VM's `Z:\Downloads\PopGuyBuild-src`), keeping timestamps so MSBuild stays incremental, then runs `scripts/vm-build.ps1` in the VM. `-Test` runs `PopGuy.Tests` (without the NativeLLM category) and `PopGuy.Platform.Tests`. `-Launch` stops any running PopGuy in the VM and starts the new build (arm64 for `-Arch both`).
+
+Folders in the VM (everything on `C:`, never on `Z:`):
+
+| Path | What |
+|---|---|
+| `C:\Build\PopGuy\src` | The sources, mirrored from `Z:\Downloads\PopGuyBuild-src` with `robocopy /MIR` (never a clone); `bin` and `obj` live here. |
+| `C:\Build\PopGuy\nuget` | The NuGet package cache (`NUGET_PACKAGES`). |
+| `C:\Build\PopGuy\app\<arch>` | The published app: unpackaged and self-contained, `popguy-edit.exe` in `bin\`, checked like CI's `package` job. |
+| `C:\Build\PopGuy\.lock` | Held while a PopGuy build runs, so a second one is refused; a run also refuses to start while another project's build runs in the VM. |
+
+**Lock contract.** The VM is shared with other sessions and projects, so every run holds the Windows lock `~/.vmpal-locks/windows.lock` on the Mac:
+
+- Standalone (no `POPGUY_LOCK_SESSION`): the lock must be absent. The script takes it and, on exit, stops the VM if it started it and removes the lock.
+- Orchestrated (`POPGUY_LOCK_SESSION=<session>`): the caller already holds the lock (`project=PopGuy`, `session=<session>`). The script reuses it, never deletes it and never stops the VM; it only appends `started_vm=` when it starts the VM. `-Launch` needs this mode, because the launched app keeps the VM in use after the script ends.
+
+**Exit status:**
+
+- `0`: success.
+- `75`: the Windows VM is not available now (the lock is held by someone else, an agent or a mask is on the VM, or another build runs in it). Wait and re-run; never take the lock over.
+- `3`: lock contract misuse (`-Launch` without `POPGUY_LOCK_SESSION`, `POPGUY_LOCK_SESSION` set but no lock file, or the lock held by another PopGuy session).
+- `2`: `-Launch` together with `-NoApp`.
+- Anything else: a build or test failure, or a hard not-ready case (the VM's volume not mounted, the VM missing, VMPal not running).
+
 ## VM testing
 
-QA runs in the VMPal VM "Windows VM 2" (Windows 11, ARM64). Never build in the VM. The Mac's `~/Downloads` is `Z:\Downloads` there.
+QA runs in the Windows VM (Windows 11, ARM64). The only builds in it are the ones `scripts/vm-build.sh` runs (see above): never clone the repository or build by hand there. The Mac's `~/Downloads` is `Z:\Downloads` there.
+
+A local build starts with `vm-build.sh -Launch`. A CI build or a release installer goes through `vm-install.ps1`:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File Z:\Downloads\PopGuy-win\<run id>\vm-install.ps1 -Folder Z:\Downloads\PopGuy-win\<run id> -Launch
@@ -123,4 +164,4 @@ Decided by the Phase 3 spike gate (VM QA, 2026-10-25): the toolbar is a **WinUI 
 
 ## Build cache
 
-The machine's shared Cargo target dir and Xcode DerivedData don't apply here. .NET builds into each project's `bin/` and `obj/` (gitignored). NuGet packages are cached in `~/.nuget/packages` (on Windows CI `%USERPROFILE%\.nuget\packages`). There is no repo `nuget.config`; packages come from nuget.org.
+The machine's shared Cargo target dir and Xcode DerivedData don't apply here. .NET builds into each project's `bin/` and `obj/` (gitignored). NuGet packages are cached in `~/.nuget/packages` (on Windows CI `%USERPROFILE%\.nuget\packages`, in the Windows VM `C:\Build\PopGuy\nuget`). There is no repo `nuget.config`; packages come from nuget.org.

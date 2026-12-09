@@ -367,7 +367,8 @@ Shipped PopGuy vX.Y.Z — one release, Latest:
   `appcast.xml`, which `publish-appcast.sh` commits; `publish-cask.sh` commits only to the tap
   `Coprimal/homebrew-tap`). Never stage build artifacts
   (`build/export/`, `build/windows-release/`), secrets, or `ExportOptions.plist`.
-- **Windows builds only on GitHub Actions** — never `dotnet publish`/`vpk` on this Mac or in a VM.
+- **Windows release builds only on GitHub Actions** (until the local release leg lands) — never `vpk`/release
+  `dotnet publish` on this Mac or in a VM; dev builds use `windows/scripts/vm-build.sh`.
 - **Windows is not code-signed** (no Azure Trusted Signing outside the US/Canada): every release
   body carries the SmartScreen note from `windows/scripts/install-notes.md`, which
   `publish-release.sh --windows` appends. Never remove it while unsigned.
