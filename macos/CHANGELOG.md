@@ -15,6 +15,8 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+## [1.5.0] - 2026-12-09
+
 ### Added
 - Results can start with the text you selected, on up to two lines; hover it to see more (very long selections are shortened). Turn it on with "Show selected text" in Settings → Appearance.
 - Theme: Settings → Appearance → Theme makes PopGuy follow the system, or always use Light or Dark, in every window.
@@ -23,9 +25,11 @@ heading, which the release body shows under `## Windows`.
 - History: follow-up turns are saved with the original record, which gets a "Follow-up" badge and lists each turn under the original output.
 - Pin: the Pin button on an AI or translation result keeps the result open in its own window until you close it with its X button (Esc, clicks outside and new selections leave it alone), so you can keep several results on screen while you work. The window is sized to the result, and its Follow-up button beside Copy opens the instruction box (hidden while Follow-up is off). The window's pin button pins or unpins it; Put back shows only while it is unpinned. Pinning a result leaves your keyboard in the app you were typing in. New windows open slightly offset from the last one.
 - Follow-up: drag the window by its top bar (the handle on the left, or any empty spot beside the Pin and close buttons) to move it.
+- Settings → Providers: "Load models" fetches the model list straight from the provider (OpenAI, Anthropic, Ollama / LM Studio, Custom and the others) and shows it as an "N models" menu, replacing the built-in curated lists. You can still type any model id by hand.
 
 ### Changed
 - The Follow-up window replaces Refine: the toolbar's inline Refine instruction field is gone. Regenerate is unchanged.
+- The Diff/Text switch on results is now a capsule track with a sliding thumb.
 
 
 ## [1.4.17] - 2026-12-02
