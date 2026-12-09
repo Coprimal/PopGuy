@@ -72,6 +72,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         nameof(ShowsReadView), nameof(IsConfirmingIgnore), nameof(ShowsSystemGroup), nameof(ShowsSpeakDivider),
         nameof(IsDictionaryResult), nameof(DictionaryResults), nameof(IsDictionaryNotFound), nameof(ShowsResultActions),
         nameof(ShowsSpeakArea), nameof(ShowsSpokenText), nameof(ShowsListenAgain), nameof(ShowsSpeakFallback),
+        nameof(SelectedTextTooltip), nameof(SelectedTextDisplay), nameof(ShowsSelectedText),
     ];
 
     /// <summary>The properties that follow the speak coordinator; raised together on every speak refresh.</summary>
@@ -146,6 +147,10 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     private bool _isLookup;
     private IReadOnlyList<DictionaryProviderResult> _lookupResults = [];
     private bool _lookupNotFound;
+    private bool _showSelectedText = true;
+    private string _selectedText = "";
+    private string _selectedTextDisplay = "";
+    private string _selectedTextTooltip = "";
     private OcrThumbnail? _ocrThumbnail;
     private double _ocrThumbnailWidth;
     private double _ocrThumbnailHeight;
@@ -437,6 +442,28 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
     /// <summary>The lookup found nothing: "No definition found" shows.</summary>
     public bool IsDictionaryNotFound => IsDictionaryResult && _lookupNotFound;
 
+    /// <summary>
+    /// The header's tooltip: the selection the last run started on (the session's), uncollapsed, cut to
+    /// <see cref="SelectedTextTooltipLimit"/> characters plus an ellipsis (macOS selectedTextTooltipLimit). The tooltip
+    /// popup has no height cap, so a longer selection would run off the screen.
+    /// </summary>
+    public string SelectedTextTooltip => _selectedTextTooltip;
+
+    /// <summary>
+    /// The selection as the header shows it (macOS SelectedTextHeader.displayText): every whitespace run
+    /// (newlines too) one space, the ends trimmed.
+    /// </summary>
+    public string SelectedTextDisplay => _selectedTextDisplay;
+
+    /// <summary>
+    /// The selected-text header above a text action's running, result or error panel (macOS showsSelectedText): the
+    /// setting is on and a selection is known. Never with a lookup, an app-level error (<see cref="Fail"/>: the session
+    /// still holds the previous run) or idle (Speak, the emoji picker and a fresh presentation leave the state idle).
+    /// </summary>
+    public bool ShowsSelectedText =>
+        _showSelectedText && _selectedTextDisplay.Length > 0 && _failMessage is null && !_isLookup
+        && _state is ToolbarState.Running or ToolbarState.Result or ToolbarState.Error;
+
     /// <summary>The result's button row (Copy, Paste back, Edit, Regenerate, Refine); a lookup has none.</summary>
     public bool ShowsResultActions => !IsDictionaryResult;
 
@@ -571,6 +598,7 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         _targetLanguage = TargetLanguages.FromCode(settings.DefaultTargetLanguage);
         foreach (var name in LayoutProperties) Raise(name);
         _preserveFormatting = settings.PreserveFormatting;
+        _showSelectedText = settings.ShowSelectedText;
         IsEditable = isEditable;
         ClearMessages();
         Refresh();
@@ -900,8 +928,33 @@ public sealed partial class ToolbarViewModel : INotifyPropertyChanged
         _isLookup = _session.DictionaryAction is not null;
         _lookupResults = _session.DictionaryResults;
         _lookupNotFound = _session.IsDictionaryNotFound;
+        // Collapsed only when the selection changes: a stream refreshes about every 50 ms.
+        var selected = _session.SelectedText;
+        if (!string.Equals(selected, _selectedText, StringComparison.Ordinal))
+        {
+            _selectedText = selected;
+            _selectedTextDisplay = CollapseWhitespace(selected);
+            _selectedTextTooltip = TruncateForTooltip(selected);
+        }
         foreach (var name in StateProperties) Raise(name);
     }
+
+    /// <summary>Longest selection the header's tooltip shows in full (macOS selectedTextTooltipLimit).</summary>
+    private const int SelectedTextTooltipLimit = 600;
+
+    /// <summary>The first <see cref="SelectedTextTooltipLimit"/> characters plus "…"; a surrogate pair is never split.</summary>
+    private static string TruncateForTooltip(string text)
+    {
+        if (text.Length <= SelectedTextTooltipLimit) return text;
+        var length = char.IsHighSurrogate(text[SelectedTextTooltipLimit - 1])
+            ? SelectedTextTooltipLimit - 1
+            : SelectedTextTooltipLimit;
+        return string.Concat(text.AsSpan(0, length), "…");
+    }
+
+    /// <summary>Every whitespace run (spaces, tabs, newlines) becomes one space; the ends are trimmed.</summary>
+    private static string CollapseWhitespace(string text) =>
+        string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>Reads the coordinator's state once (a queued refresh shows the latest) and mirrors the phase.</summary>
     private void RefreshSpeak()

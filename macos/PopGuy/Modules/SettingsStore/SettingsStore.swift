@@ -62,6 +62,26 @@ nonisolated enum ResultFontSize: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+// MARK: - AppTheme
+
+/// App-wide appearance: follow the system, or force Light or Dark.
+nonisolated enum AppTheme: String, CaseIterable, Identifiable, Codable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    /// User-facing label for the Appearance picker.
+    var displayName: String {
+        switch self {
+        case .system: return "System"
+        case .light:  return "Light"
+        case .dark:   return "Dark"
+        }
+    }
+}
+
 // MARK: - ToolbarZoom
 
 /// Zoom level applied to the entire floating toolbar (chrome + optionally the
@@ -206,6 +226,8 @@ final class SettingsStore: ObservableObject {
         static let emojiPickerShortcut        = "settings.emojiPickerShortcut"
         static let emojiSkinTone              = "settings.emojiSkinTone"
         static let confirmCloseAfterResult    = "settings.confirmCloseAfterResult"
+        static let showSelectedText           = "settings.showSelectedText"
+        static let appTheme                   = "settings.appTheme"
         static let enterResultAction          = "settings.enterResultAction"
         static let enterResultFallback        = "settings.enterResultFallback"
         static let showDockIconWithSettings   = "settings.showDockIconWithSettings"
@@ -617,6 +639,12 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(confirmCloseAfterResult, forKey: Keys.confirmCloseAfterResult) }
     }
 
+    /// When true, the toolbar shows the selected text in a header above the
+    /// result (default: true).
+    @Published var showSelectedText: Bool {
+        didSet { defaults.set(showSelectedText, forKey: Keys.showSelectedText) }
+    }
+
     /// What Enter does while a result shows. The toolbar takes the keyboard when a
     /// result it applies to is ready, so Enter does not reach the source app
     /// (default: .pasteBack).
@@ -639,6 +667,11 @@ final class SettingsStore: ObservableObject {
     /// Font size for the result body shown in the floating toolbar (default: .normal).
     @Published var resultFontSize: ResultFontSize {
         didSet { defaults.set(resultFontSize.rawValue, forKey: Keys.resultFontSize) }
+    }
+
+    /// App-wide appearance: System, Light or Dark (default: .system).
+    @Published var appTheme: AppTheme {
+        didSet { defaults.set(appTheme.rawValue, forKey: Keys.appTheme) }
     }
 
     /// When on, the toolbar renders Markdown formatting in the result and the
@@ -834,10 +867,12 @@ final class SettingsStore: ObservableObject {
         }
         emojiSkinTone = defaults.string(forKey: Keys.emojiSkinTone).flatMap(SkinTone.init(rawValue:)) ?? .none
         confirmCloseAfterResult  = defaults.object(forKey: Keys.confirmCloseAfterResult) as? Bool ?? true
+        showSelectedText         = defaults.object(forKey: Keys.showSelectedText) as? Bool ?? true
         enterResultAction        = defaults.string(forKey: Keys.enterResultAction).flatMap(EnterResultAction.init(rawValue:)) ?? .pasteBack
         enterResultFallback      = defaults.string(forKey: Keys.enterResultFallback).flatMap(EnterResultAction.init(rawValue:)) ?? .nothing
         showDockIconWithSettings = defaults.object(forKey: Keys.showDockIconWithSettings) as? Bool ?? true
         resultFontSize = defaults.string(forKey: Keys.resultFontSize).flatMap(ResultFontSize.init(rawValue:)) ?? .normal
+        appTheme = defaults.string(forKey: Keys.appTheme).flatMap(AppTheme.init(rawValue:)) ?? .system
         preserveFormatting = defaults.bool(forKey: Keys.preserveFormatting)
         globalPrompt = defaults.string(forKey: Keys.globalPrompt) ?? ""
         toolbarZoom = defaults.string(forKey: Keys.toolbarZoom).flatMap(ToolbarZoom.init(rawValue:)) ?? .x1

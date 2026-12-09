@@ -169,6 +169,19 @@ public sealed class ToolbarSession(
     }
 
     /// <summary>
+    /// The selection the last run started on (a refine keeps the original selection, not the previous result); "" when
+    /// there has been no run.
+    /// </summary>
+    public string SelectedText
+    {
+        get
+        {
+            lock (_gate)
+                return _lastRun?.Text ?? "";
+        }
+    }
+
+    /// <summary>
     /// The text Copy, Paste back and a refine use: for a diff, the merged text (accepted hunks, the original text of
     /// rejected ones); else the edit buffer (the result, as the user edited it); "" without a result.
     /// </summary>

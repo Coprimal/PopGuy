@@ -367,6 +367,42 @@
                 Fill="{ThemeResource DividerStrokeColorDefaultBrush}"
                 Visibility="{x:Bind ViewModel.ShowsPromptDivider, Mode=OneWay}" />
 
+            <!--
+                The selected text (macOS SelectedTextHeader), above a text action's running, result or error panel:
+                smaller secondary text on a subtle fill, led by a quote glyph, at most two lines with an ellipsis. The
+                full selection is its tooltip (set in code). The negative bottom margin leaves the panel below the
+                same 8 px gap as its own rows (its top padding is 14).
+            -->
+            <Border
+                x:Name="SelectedTextHeader"
+                Margin="12,14,12,-6"
+                Padding="8,6,8,6"
+                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                CornerRadius="{ThemeResource ControlCornerRadius}"
+                Visibility="{x:Bind ViewModel.ShowsSelectedText, Mode=OneWay}">
+                <Grid ColumnSpacing="6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon
+                        Margin="0,2,0,0"
+                        VerticalAlignment="Top"
+                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                        FontSize="11"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Glyph="&#xE9B2;" />
+                    <TextBlock
+                        Grid.Column="1"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        MaxLines="2"
+                        Style="{StaticResource CaptionTextBlockStyle}"
+                        Text="{x:Bind ViewModel.SelectedTextDisplay, Mode=OneWay}"
+                        TextTrimming="CharacterEllipsis"
+                        TextWrapping="Wrap" />
+                </Grid>
+            </Border>
+
             <!-- Running: the spinner, or the streamed text so far, then Stop. -->
             <StackPanel
                 Padding="12,14,12,14"

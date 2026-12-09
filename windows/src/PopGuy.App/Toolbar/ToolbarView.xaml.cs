@@ -164,6 +164,7 @@ public sealed partial class ToolbarView : UserControl
             RebuildActionRow();
             RebuildMenuList();
             SyncLookup();
+            SyncSelectedTextTooltip();
             Lookup.SetSpeakState(_viewModel.SpeakPhase, _viewModel.CanReplaySpeak);
             UpdateBindings();
         }
@@ -685,6 +686,9 @@ public sealed partial class ToolbarView : UserControl
                 // Raised with every state refresh; LookupView rebuilds only when the results change.
                 SyncLookup();
                 break;
+            case nameof(ToolbarViewModel.ShowsSelectedText):
+                SyncSelectedTextTooltip();
+                break;
             case nameof(ToolbarViewModel.TargetLanguage):
                 if (_languageLabel is not null) _languageLabel.Text = ViewModel.TargetLanguage.Code;
                 break;
@@ -744,6 +748,10 @@ public sealed partial class ToolbarView : UserControl
                 break;
         }
     }
+
+    /// <summary>The selected-text header's tooltip: the selection, uncollapsed and capped; none while the header is hidden.</summary>
+    private void SyncSelectedTextTooltip() =>
+        HoverTooltip.SetText(SelectedTextHeader, ViewModel.ShowsSelectedText ? ViewModel.SelectedTextTooltip : null);
 
     private void SyncLookup()
     {

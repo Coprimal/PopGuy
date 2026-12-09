@@ -19,10 +19,14 @@ namespace PopGuy.Settings.Pages;
 /// sentence shows the result text's size: the font size, grown by the zoom when "Include font size in zoom" is on. A
 /// change from elsewhere (the tray's Show Logo Only too) shows while the page is open. A SelectorBar (as on the Ignore
 /// page) shows the Toolbar Style, Toolbar Zoom or Result Text tab under the preview; a new page opens on Toolbar Style.
+/// The Theme selector above the preview only saves the setting; this page does not apply the theme to any window.
 /// </summary>
 public sealed partial class AppearancePage : Page
 {
     private const string SettingsButtonTooltip = "Settings stay available from the PopGuy tray icon";
+
+    /// <summary>The saved <see cref="AppSettings.AppTheme"/> values, in ThemeBox's item order.</summary>
+    private static readonly string[] ThemeValues = ["system", "light", "dark"];
 
     private AppServices? _services;
     private ActionsViewModel? _model;
@@ -53,6 +57,9 @@ public sealed partial class AppearancePage : Page
             Save("hideToolbarLogo", s => s with { HideToolbarLogo = HideLogoToggle.IsOn });
         InlineSystemButtonsToggle.Toggled += (_, _) =>
             Save("inlineToolbarSystemButtons", s => s with { InlineToolbarSystemButtons = InlineSystemButtonsToggle.IsOn });
+        ShowSelectedTextToggle.Toggled += (_, _) =>
+            Save("showSelectedText", s => s with { ShowSelectedText = ShowSelectedTextToggle.IsOn });
+        ThemeBox.SelectionChanged += (_, _) => OnThemeChanged();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
     }
@@ -114,6 +121,8 @@ public sealed partial class AppearancePage : Page
         ZoomFontToggle.IsOn = current.ZoomIncludesFontSize;
         HideLogoToggle.IsOn = current.HideToolbarLogo;
         InlineSystemButtonsToggle.IsOn = current.InlineToolbarSystemButtons;
+        ShowSelectedTextToggle.IsOn = current.ShowSelectedText;
+        ThemeBox.SelectedIndex = Math.Max(0, Array.IndexOf(ThemeValues, current.AppTheme));
         _syncing = false;
         ToolbarPreview.Refresh();
         UpdateToolbarStyleCaption();
@@ -142,6 +151,13 @@ public sealed partial class AppearancePage : Page
         HideLogoCard.Description = ShowLogoOnlyToggle.IsOn
             ? "The logo always shows while Show logo only is on."
             : "Hide the PopGuy logo to save space on the toolbar.";
+    }
+
+    private void OnThemeChanged()
+    {
+        var index = ThemeBox.SelectedIndex;
+        if (index < 0 || index >= ThemeValues.Length) return;
+        Save("appTheme", s => s with { AppTheme = ThemeValues[index] });
     }
 
     private void OnZoomChanged()

@@ -408,6 +408,10 @@ final class ToolbarViewModel: ObservableObject {
     /// ToolbarController on each presentation from SettingsStore.
     @Published var includeFontInZoom: Bool = true
 
+    /// Whether text-action results show the selected text above them. Set by
+    /// ToolbarController on each presentation from SettingsStore.
+    @Published var showsSelectedText: Bool = true
+
     /// When on, non-diff results render Markdown formatting (and the prompt asks
     /// the provider to preserve the input's formatting). Set by ToolbarController
     /// on each presentation from SettingsStore.

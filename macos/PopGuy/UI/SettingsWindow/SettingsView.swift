@@ -1491,7 +1491,9 @@ struct VoiceTestButton: View {
 ///   • Toolbar Style: Bar / Menu layout, "Show logo only" (a trigger shows
 ///     just the logo; click to expand), and the toolbar's Settings button.
 ///   • Toolbar Zoom: global scale for chrome and optionally the result font.
-///   • Result text: font size of the result body (small / normal / big).
+///   • Result text: font size of the result body (small / normal / big) and
+///     the selected-text header above the result.
+/// The app's Theme (System / Light / Dark) sits above every tab.
 private struct AppearanceView: View {
     @ObservedObject var settings: SettingsStore
 
@@ -1507,6 +1509,7 @@ private struct AppearanceView: View {
     @State private var inlineSystemButtons: Bool = false
     @State private var showLogoOnly: Bool = false
     @State private var toolbarStyle: ToolbarStyle = .bar
+    @State private var appTheme: AppTheme = .system
     /// The section the header-row tabs show.
     @State private var tab: AppearanceTab = .style
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1546,6 +1549,27 @@ private struct AppearanceView: View {
     private func pageBody(_ tab: AppearanceTab) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: SettingsMetrics.cardSpacing) {
+                // The app-wide theme, above every tab: it is not a toolbar section.
+                SettingsGroup(nil) {
+                    LabeledContent {
+                        CapsuleTabs(
+                            selection: $appTheme,
+                            tabs: Array(AppTheme.allCases),
+                            title: { Text($0.displayName) },
+                            compact: true
+                        )
+                        .fixedSize()
+                        .onChange(of: appTheme) { newValue in
+                            settings.appTheme = newValue
+                        }
+                    } label: {
+                        Text("Theme")
+                        Text("Follow the macOS setting, or always use the light or dark look.")
+                            .font(.settingsCaption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 switch tab {
                 case .style:
                     // No title: the header-row tab already names the section.
@@ -1715,6 +1739,20 @@ private struct AppearanceView: View {
                                 .animation(previewAnimation, value: toolbarZoom)
                                 .animation(previewAnimation, value: zoomIncludesFontSize)
                         }
+
+                        SettingsDivider()
+
+                        LabeledContent {
+                            // Bound straight to the store: a Toggle writes on the click.
+                            Toggle("Show selected text", isOn: $settings.showSelectedText)
+                                .toggleStyle(CompactSwitch())
+                                .labelsHidden()
+                        } label: {
+                            Text("Show selected text")
+                            Text("Shows the text PopGuy is working on above the result. Always shown on pinned and follow-up windows.")
+                                .font(.settingsCaption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -1729,6 +1767,7 @@ private struct AppearanceView: View {
             inlineSystemButtons = settings.inlineToolbarSystemButtons
             showLogoOnly = settings.showLogoOnly
             toolbarStyle = settings.toolbarStyle
+            appTheme = settings.appTheme
         }
         // Store-to-state syncs live on the page, not on a tab's control, so
         // they also run while another tab shows (the Hide logo row reads
@@ -1739,6 +1778,9 @@ private struct AppearanceView: View {
         // Also toggled from the menu bar while this page is open.
         .onChange(of: settings.showLogoOnly) { newValue in
             showLogoOnly = newValue
+        }
+        .onChange(of: settings.appTheme) { newValue in
+            appTheme = newValue
         }
     }
 }

@@ -689,6 +689,7 @@ final class ToolbarController {
         viewModel.resultFontSize = settings.resultFontSize
         viewModel.toolbarZoom = settings.toolbarZoom
         viewModel.includeFontInZoom = settings.zoomIncludesFontSize
+        viewModel.showsSelectedText = settings.showSelectedText
         viewModel.preserveFormatting = settings.preserveFormatting
 
         // Speak: copy enabled flag, settings, and cloud TTS config per presentation.

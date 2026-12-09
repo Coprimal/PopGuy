@@ -162,12 +162,25 @@ public sealed record AppSettings
 
     [JsonPropertyName("inlineToolbarSystemButtons")] public bool InlineToolbarSystemButtons { get; init; }
 
+    /// <summary>Shows the selected text as a one-line header above a result (macOS <c>showSelectedText</c>).</summary>
+    [JsonPropertyName("showSelectedText")] public bool ShowSelectedText { get; init; } = true;
+
+    /// <summary>
+    /// The app's theme: <c>"system"</c>, <c>"light"</c> or <c>"dark"</c> (macOS <c>appTheme</c>). Any other value,
+    /// including null, reads as <c>"system"</c>.
+    /// </summary>
+    [JsonPropertyName("appTheme")]
+    public string AppTheme { get => _appTheme; init => _appTheme = NormalizeAppTheme(value); }
+    private readonly string _appTheme = "system";
+
     // History (§1.9).
     [JsonPropertyName("historyEnabled")] public bool HistoryEnabled { get; init; } = true;
     [JsonPropertyName("historyStoreFullText")] public bool HistoryStoreFullText { get; init; } = true;
 
     /// <summary>Keys this build does not know (a newer version's), written back unchanged on save.</summary>
     [JsonExtensionData] public Dictionary<string, JsonElement>? UnknownKeys { get; init; }
+
+    private static string NormalizeAppTheme(string? value) => value is "light" or "dark" ? value : "system";
 
     /// <summary>The fresh-install order: Improve, Shorten, Proofread, Prompt, Translate, Look up, Speak.</summary>
     public static IReadOnlyList<ActionIdentifier> DefaultBuiltinOrder { get; } =

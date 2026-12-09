@@ -104,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var updaterCancellable: AnyCancellable?
     private var popGuyEnabledCancellable: AnyCancellable?
     private var showDockIconCancellable: AnyCancellable?
+    private var appThemeCancellable: AnyCancellable?
 
     // MARK: - Onboarding
 
@@ -156,6 +157,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // (status item, CGEventTap chord, accessibility pipeline) which crash
         // the preview host. The env var is only set while previewing.
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
+
+        // Apply the app theme before any window or panel is shown, and on every
+        // change. The DEBUG `--appearance=` QA flag (below) takes priority.
+        if !Self.hasDebugAppearanceOverride {
+            NSApp.appearance = Self.appearance(for: settingsStore.appTheme)
+            appThemeCancellable = settingsStore.$appTheme
+                .dropFirst()
+                .receive(on: RunLoop.main)
+                .sink { theme in NSApp.appearance = Self.appearance(for: theme) }
+        }
 
         buildStatusMenu()
         // One-time background conversion of legacy Babylon indexes to SQLite; a no-op
@@ -256,6 +267,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 NSApp.terminate(nil)
             }
         }
+        #endif
+    }
+
+    /// `nil` follows the system appearance.
+    private static func appearance(for theme: AppTheme) -> NSAppearance? {
+        switch theme {
+        case .system: return nil
+        case .light:  return NSAppearance(named: .aqua)
+        case .dark:   return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    /// True when the DEBUG `--appearance=light|dark` QA flag forces the appearance.
+    private static var hasDebugAppearanceOverride: Bool {
+        #if DEBUG
+        ProcessInfo.processInfo.arguments.contains { $0.hasPrefix("--appearance=") }
+        #else
+        false
         #endif
     }
 

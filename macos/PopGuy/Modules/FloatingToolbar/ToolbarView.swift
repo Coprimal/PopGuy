@@ -915,6 +915,10 @@ struct ToolbarView: View {
             // items — making it unsafe to parse. Full Markdown rendering happens only
             // on the final `.result` state once the complete response is available.
             VStack(alignment: .leading, spacing: z(8)) {
+                if showsSelectedTextHeader {
+                    selectedTextHeader
+                        .padding(.trailing, resultContentTrailing)
+                }
                 if progress.isEmpty {
                     ProgressView()
                         .progressViewStyle(.circular)
@@ -936,6 +940,10 @@ struct ToolbarView: View {
             // custom). Improve and Proofread render DiffView and must not get an
             // Edit button.
             VStack(alignment: .leading, spacing: z(8)) {
+                if showsSelectedTextHeader {
+                    selectedTextHeader
+                        .padding(.trailing, resultContentTrailing)
+                }
                 if viewModel.isDictionaryAction {
                     if viewModel.isDictionaryNotFound {
                         Text("No definition found")
@@ -1039,21 +1047,51 @@ struct ToolbarView: View {
             .frame(width: resultWidth, alignment: .leading)
 
         case .error(let message):
-            HStack(alignment: .top, spacing: z(6)) {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(chromeFont(.caption1))
-                    .foregroundStyle(.red)
-                SelectableToolbarErrorText(
-                    message: message,
-                    font: chromeNSFont(.caption1),
-                    textColor: .systemRed
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
+            VStack(alignment: .leading, spacing: z(8)) {
+                if showsSelectedTextHeader {
+                    selectedTextHeader
+                }
+                HStack(alignment: .top, spacing: z(6)) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(chromeFont(.caption1))
+                        .foregroundStyle(.red)
+                    SelectableToolbarErrorText(
+                        message: message,
+                        font: chromeNSFont(.caption1),
+                        textColor: .systemRed
+                    )
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(1)
+                }
             }
             .padding(resultPadding)
             .frame(width: resultWidth, alignment: .leading)
         }
+    }
+
+    /// True when the result area leads with the selected text: every text action,
+    /// script runs included. Look up renders its own view; Speak never enters
+    /// `actionState`, so it needs no check here.
+    private var showsSelectedTextHeader: Bool {
+        guard viewModel.showsSelectedText, !viewModel.isDictionaryAction else { return false }
+        return !viewModel.capturedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// Longest selection shown in full in the header's tooltip; the tooltip
+    /// panel has no height cap, so longer selections are cut with an ellipsis.
+    private static let selectedTextTooltipLimit = 600
+
+    /// The selected-text header. It scales with the result font (not the bare
+    /// zoom) so its caption size always stays below the result text, and wraps
+    /// to the result area's fixed width instead of widening the panel.
+    private var selectedTextHeader: some View {
+        let text = viewModel.capturedText
+        let tooltip = text.count > Self.selectedTextTooltipLimit
+            ? String(text.prefix(Self.selectedTextTooltipLimit)) + "…"
+            : text
+        return SelectedTextHeader(text: text, zoom: effectiveFontScale)
+            .fixedSize(horizontal: false, vertical: true)
+            .toolbarTooltip(tooltip, controlRadius: metrics.controlRadius)
     }
 
     private var currentResultEffectiveText: String {

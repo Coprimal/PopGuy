@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-    Settings → Appearance (macOS SettingsView.swift AppearanceView): a live toolbar preview at the top, then a SelectorBar
+    Settings → Appearance (macOS SettingsView.swift AppearanceView): the app's Theme (System / Light / Dark, a ComboBox
+    as in Windows 11 Settings' "Choose your mode") at the top, a live toolbar preview under it, then a SelectorBar
     (tabs, as on the Ignore page) switches between Toolbar Style (Bar / Menu, Show logo only and Show Settings button on
     toolbar), Toolbar Zoom (zoom, Hide logo (disabled while Show logo only is on) and the system buttons gap) and Result
-    Text (font size with a sample), as Windows 11 Settings cards; the bar names them, so no tab repeats its name as a
-    heading. WinUI has no segmented picker: a SelectorBar stands in. The preview is the Actions page's layout editor in
+    Text (font size with a sample, Show selected text), as Windows 11 Settings cards; the bar names them, so no tab
+    repeats its name as a heading. WinUI has no segmented picker: a SelectorBar stands in. The preview is the Actions page's layout editor in
     preview-only mode (macOS reuses ToolbarPreviewView in both); it always shows the bar and stays above every tab.
     The header is the window's.
 -->
@@ -19,19 +20,34 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
+
+        <!-- The app's theme, above every tab (macOS: a segmented picker above the tabs). Items in the order System, Light, Dark (code maps them). -->
+        <controls:SettingsCard
+            Grid.Row="0"
+            MaxWidth="1000"
+            Margin="24,16,24,0"
+            Description="Follow the Windows setting, or always use the light or dark look."
+            Header="Theme">
+            <ComboBox x:Name="ThemeBox" MinWidth="140" AutomationProperties.Name="Theme">
+                <ComboBoxItem Content="System" />
+                <ComboBoxItem Content="Light" />
+                <ComboBoxItem Content="Dark" />
+            </ComboBox>
+        </controls:SettingsCard>
 
         <!-- The toolbar at its real size for the zoom, from the saved settings (macOS ToolbarPreviewView); above every tab. -->
         <settings:ToolbarLayoutEditor
             x:Name="ToolbarPreview"
-            Grid.Row="0"
+            Grid.Row="1"
             MaxWidth="1000"
-            Margin="24,16,24,0" />
+            Margin="24,12,24,0" />
 
         <SelectorBar
             x:Name="TabBar"
-            Grid.Row="1"
+            Grid.Row="2"
             Margin="20,8,24,4"
             AutomationProperties.Name="Appearance sections">
             <SelectorBarItem Text="Toolbar style" />
@@ -39,7 +55,7 @@
             <SelectorBarItem Text="Result text" />
         </SelectorBar>
 
-        <ScrollViewer x:Name="TabScroller" Grid.Row="2">
+        <ScrollViewer x:Name="TabScroller" Grid.Row="3">
             <!-- A stretched Grid takes the viewport width: a MaxWidth child placed straight in the ScrollViewer is centered by its narrower desired width and overflows the right edge on wide windows. -->
             <Grid>
                 <Grid MaxWidth="1000" Margin="24,8,24,24">
@@ -117,6 +133,12 @@
                                 <SelectorBarItem Text="Normal" />
                                 <SelectorBarItem Text="Big" />
                             </SelectorBar>
+                        </controls:SettingsCard>
+
+                        <controls:SettingsCard
+                            Description="Shows the text PopGuy is working on above the result. Always shown on pinned and follow-up windows."
+                            Header="Show selected text">
+                            <ToggleSwitch x:Name="ShowSelectedTextToggle" AutomationProperties.Name="Show selected text" />
                         </controls:SettingsCard>
                     </StackPanel>
                 </Grid>
