@@ -88,7 +88,7 @@ nonisolated struct ActionEngine: Sendable {
 
     /// Tag that wraps the selection in a `{{text}}` prompt. A selection that names
     /// the tag itself gets a numbered one, so it can never close its own block.
-    private static func selectionTag(for input: String) -> String {
+    static func selectionTag(for input: String) -> String {
         var tag = "selected_text"
         var suffix = 2
         while input.range(of: tag, options: .caseInsensitive) != nil {
@@ -198,6 +198,12 @@ nonisolated struct ActionEngine: Sendable {
     ///                      expansion, before the global prompt. Non-LLM providers
     ///                      (DeepL, Google Translate) ignore the system prompt, so
     ///                      the instruction has no effect there.
+    ///   - literalPrompt: When non-nil, used as the action's system prompt exactly
+    ///                      as given (a typed Follow-up instruction): no prompt-token
+    ///                      expansion and no selection guard, and `input` is sent
+    ///                      unchanged. The global prompt and Preserve formatting
+    ///                      still apply. The action then only supplies the provider
+    ///                      options. Never combined with `followUp`.
     /// - Returns: An `AsyncThrowingStream<String, Error>` of token deltas.
     func dispatch(
         action: Action,
@@ -209,7 +215,8 @@ nonisolated struct ActionEngine: Sendable {
         preserveFormatting: Bool = false,
         globalPrompt: String = "",
         promptContext: PromptContext = .empty,
-        followUp: FollowUp? = nil
+        followUp: FollowUp? = nil,
+        literalPrompt: String? = nil
     ) async throws -> AsyncThrowingStream<String, Error> {
 
         // Guard: OpenAI-wire providers that require an explicit endpoint must have
@@ -241,13 +248,19 @@ nonisolated struct ActionEngine: Sendable {
         // string becomes the user message (input), with the selection between
         // tags, and the system prompt only says what the tags hold — the custom
         // prompt is a complete user request. Otherwise only the context tokens are
-        // expanded and the input is unchanged.
-        var (systemPrompt, effectiveInput) = Self.expandPrompt(
-            rawSystemPrompt,
-            isUserAuthored: isUserAuthored,
-            input: input,
-            context: promptContext
-        )
+        // expanded and the input is unchanged. A literal prompt is plain text:
+        // it skips expansion (a "{{text}}" in it stays literal) and the guard.
+        var (systemPrompt, effectiveInput): (String?, String)
+        if let literalPrompt {
+            (systemPrompt, effectiveInput) = (literalPrompt, input)
+        } else {
+            (systemPrompt, effectiveInput) = Self.expandPrompt(
+                rawSystemPrompt,
+                isUserAuthored: isUserAuthored,
+                input: input,
+                context: promptContext
+            )
+        }
 
         // Follow-up (refine): runs after token expansion so the instruction and
         // previous result are never expanded. The instruction goes in the system

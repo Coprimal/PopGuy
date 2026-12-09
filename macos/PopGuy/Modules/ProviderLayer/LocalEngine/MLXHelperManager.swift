@@ -41,9 +41,15 @@
 //   LocalHelperProtocol.swift, so their Codable conformances are accessible from
 //   any context. JSONEncoder/JSONDecoder are used directly.
 //
+// Busy mirror (MLXBusyMirror, end of file):
+//   Because a second generate request fails the one in flight, callers that must
+//   not pre-empt each other (Follow-up windows) check a @MainActor mirror that is
+//   reserved synchronously before the first await, instead of asking this actor.
+//
 // Swift 6 strict concurrency: all shared state is actor-isolated. No @unchecked.
 
 import Foundation
+import Combine
 
 // MARK: - DownloadProgress
 
@@ -798,5 +804,71 @@ actor MLXHelperManager {
     func shutdown() {
         finishActiveRequest()
         teardownProcess()
+    }
+}
+
+// MARK: - MLXBusyMirror
+
+/// MainActor mirror of "a local model run holds the MLX helper".
+///
+/// `MLXHelperManager` is single-flight with no request ids: a second generate
+/// request fails the one in flight (`processExited`) and restarts the helper.
+/// The manager is an actor, so asking it whether it is busy needs an `await`, and
+/// two callers could both pass that check. Callers reserve this mirror
+/// synchronously on the MainActor before their first `await` instead, and release
+/// it when their stream ends or fails.
+///
+/// Reservations are owner tokens: `release(_:)` with any token but the current
+/// one is a no-op, so a pre-empted run that ends late never clears the
+/// reservation of the run that pre-empted it.
+///
+/// Holds no reference to the helper actor, so tests drive it without a helper.
+@MainActor
+final class MLXBusyMirror: ObservableObject {
+
+    static let shared = MLXBusyMirror()
+
+    /// Proof of one reservation.
+    // nonisolated: opts out of SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor (app target).
+    nonisolated struct Token: Hashable, Sendable {
+        fileprivate let id: UInt64
+    }
+
+    /// The current reservation; nil when no local run is in flight.
+    @Published private(set) var holder: Token?
+
+    private var lastID: UInt64 = 0
+
+    init() {}
+
+    /// True while a local model run holds the helper.
+    var isReserved: Bool { holder != nil }
+
+    /// Reserve unconditionally, replacing any current holder. The toolbar uses
+    /// this: its run is never blocked, and the helper itself fails the run it
+    /// pre-empts.
+    func reserve() -> Token {
+        lastID &+= 1
+        let token = Token(id: lastID)
+        holder = token
+        return token
+    }
+
+    /// Reserve only when no run holds the helper; nil when it is reserved.
+    /// Follow-up windows use this, so two windows cannot both start a local run.
+    func reserveIfFree() -> Token? {
+        guard holder == nil else { return nil }
+        return reserve()
+    }
+
+    /// Release `token`'s reservation; a no-op unless `token` is the current holder.
+    func release(_ token: Token) {
+        guard holder == token else { return }
+        holder = nil
+    }
+
+    /// True when `token` is still the current holder (false once pre-empted).
+    func isHeld(by token: Token) -> Bool {
+        holder == token
     }
 }

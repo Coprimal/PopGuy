@@ -596,6 +596,7 @@ final class ToolbarViewModel: ObservableObject {
         isPromptInputActive = false
         promptDraft = ""
         lastPromptText = nil
+        historyRecordID = nil
         clearRefineState()
         clearDictionaryState()
         // Stop any audio from the previous selection and drop its replay cache.
@@ -1125,6 +1126,72 @@ final class ToolbarViewModel: ObservableObject {
         refineDraft = ""
     }
 
+    // MARK: - Follow-up seed
+
+    /// History record of the current result, set by the action handler right
+    /// after the result arrives so Follow-up turns can append to it. Nil when
+    /// history is off; cleared on a new selection and on reset.
+    var historyRecordID: UUID?
+
+    /// Snapshot handed to a Follow-up window, or nil unless the current state is
+    /// a successful result of a Follow-up-eligible action
+    /// (`FollowUpTranscript.isSeedEligible`).
+    var followUpSeed: FollowUpSeed? {
+        guard case .result = actionState, !isDictionaryAction,
+              let source = resultSource,
+              FollowUpTranscript.isSeedEligible(source.id, customActions: customActions)
+        else { return nil }
+
+        // The view model keeps no pid: read it from the source element through
+        // the Accessibility API. No element → no pid → no Put back.
+        var pid: pid_t = 0
+        let sourcePID: pid_t?
+        if let element = sourceElement?.element, AXUIElementGetPid(element, &pid) == .success {
+            sourcePID = pid
+        } else {
+            sourcePID = nil
+        }
+        let appName = sourceBundleID.flatMap { bundleID in
+            NSWorkspace.shared.runningApplications
+                .first { $0.bundleIdentifier == bundleID }?.localizedName
+        }
+
+        return FollowUpSeed(
+            selectionText: capturedText,
+            // Copy copies `displayedResult` for every non-dictionary result.
+            firstMessage: displayedResult,
+            actionName: source.name,
+            isDiffCapable: activeActionKind == .improve || activeActionKind == .proofread,
+            sourceBundleID: sourceBundleID,
+            sourceAppName: appName,
+            sourcePID: sourcePID,
+            canPasteBack: sourcePID != nil && sourceElement?.isEditable == true,
+            promptContext: PromptContext(
+                appName: appName ?? "",
+                domain: sourceDomain ?? "",
+                date: PromptContext.dateString(for: Date()),
+                language: targetLanguage.rawValue
+            ),
+            historyRecordID: historyRecordID
+        )
+    }
+
+    /// Identifier and history name of the action that produced the current state.
+    private var resultSource: (id: ActionIdentifier, name: String)? {
+        if let kind = activeActionKind {
+            let name: String
+            switch kind {
+            case .improve:   name = "Improve"
+            case .shorten:   name = "Shorten"
+            case .proofread: name = "Proofread"
+            case .translate: name = "Translate"
+            case .prompt:    name = "Prompt"
+            }
+            return (.builtin(kind), name)
+        }
+        return activeCustomAction.map { (.custom($0.id), $0.title) }
+    }
+
     /// Speak the captured text using the given accent, or the currently selected
     /// accent when `accent` is nil. If already speaking, stops playback instead.
     ///
@@ -1308,6 +1375,7 @@ final class ToolbarViewModel: ObservableObject {
         isPromptInputActive = false
         promptDraft = ""
         lastPromptText = nil
+        historyRecordID = nil
         clearRefineState()
         sourceDomain = nil
         ocrPreviewImage = nil

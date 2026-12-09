@@ -1111,6 +1111,25 @@ struct ActionEngineTests {
         #expect(result.systemPrompt == ActionEngine.refineDirective + "\n\nInstruction: Make it more formal")
         #expect(result.input == "Original text:\na\n\nPrevious result:\nHi there.")
     }
+
+    // MARK: - Literal prompt (typed Follow-up instruction)
+
+    @Test("literalPrompt: a typed {{text}} stays literal and no selection guard is added")
+    func literalPromptKeepsTokensAndAddsNoGuard() async throws {
+        let mock = MockProvider()
+        let engine = makeEngine(mock: mock)
+
+        _ = try await engine.dispatch(
+            action: .custom(prompt: ""),
+            input:  "secret selection",
+            config: improveConfig,
+            apiKey: "sk-test",
+            promptContext: sampleContext,
+            literalPrompt: "Quote {{text}} and {{app}}"
+        )
+        #expect(mock.capturedSystemPrompt == "Quote {{text}} and {{app}}")
+        #expect(mock.capturedInput == "secret selection")
+    }
 }
 
 // MARK: - Wrapping-quote cleanup

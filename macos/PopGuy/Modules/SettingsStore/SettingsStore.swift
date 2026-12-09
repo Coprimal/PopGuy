@@ -228,6 +228,11 @@ final class SettingsStore: ObservableObject {
         static let confirmCloseAfterResult    = "settings.confirmCloseAfterResult"
         static let showSelectedText           = "settings.showSelectedText"
         static let appTheme                   = "settings.appTheme"
+        static let followUpEnabled            = "settings.followUpEnabled"
+        static let followUpSendMode           = "settings.followUpSendMode"
+        static let followUpProviderKind       = "settings.followUpProviderKind"
+        static let followUpModel              = "settings.followUpModel"
+        static let followUpActionIDs          = "settings.followUpActionIDs"
         static let enterResultAction          = "settings.enterResultAction"
         static let enterResultFallback        = "settings.enterResultFallback"
         static let showDockIconWithSettings   = "settings.showDockIconWithSettings"
@@ -674,6 +679,48 @@ final class SettingsStore: ObservableObject {
         didSet { defaults.set(appTheme.rawValue, forKey: Keys.appTheme) }
     }
 
+    /// When true, eligible results offer Follow-up (default: true).
+    @Published var followUpEnabled: Bool {
+        didSet { defaults.set(followUpEnabled, forKey: Keys.followUpEnabled) }
+    }
+
+    /// What a Follow-up message sends: the last message or the whole
+    /// conversation (default: .lastMessage).
+    @Published var followUpSendMode: FollowUpSendMode {
+        didSet { defaults.set(followUpSendMode.rawValue, forKey: Keys.followUpSendMode) }
+    }
+
+    /// Provider chosen for typed Follow-up instructions; `nil` = use the
+    /// Prompt action's config (default: nil). See `followUpConfig`.
+    @Published var followUpProviderKind: ProviderKind? {
+        didSet {
+            if let followUpProviderKind {
+                defaults.set(followUpProviderKind.rawValue, forKey: Keys.followUpProviderKind)
+            } else {
+                defaults.removeObject(forKey: Keys.followUpProviderKind)
+            }
+        }
+    }
+
+    /// Model chosen for typed Follow-up instructions; `nil` = use the Prompt
+    /// action's config (default: nil). See `followUpConfig`.
+    @Published var followUpModel: String? {
+        didSet {
+            if let followUpModel {
+                defaults.set(followUpModel, forKey: Keys.followUpModel)
+            } else {
+                defaults.removeObject(forKey: Keys.followUpModel)
+            }
+        }
+    }
+
+    /// Action buttons chosen for the Follow-up window, as stored; `nil` = the
+    /// defaults (default: nil). Read `effectiveFollowUpActionIDs`; write with
+    /// `setFollowUpActionIDs(_:)`, which caps the list.
+    @Published private(set) var followUpActionIDs: [ActionIdentifier]? {
+        didSet { saveOptional(followUpActionIDs, key: Keys.followUpActionIDs) }
+    }
+
     /// When on, the toolbar renders Markdown formatting in the result and the
     /// AI is asked to preserve the input's formatting. Default off.
     @Published var preserveFormatting: Bool {
@@ -873,6 +920,11 @@ final class SettingsStore: ObservableObject {
         showDockIconWithSettings = defaults.object(forKey: Keys.showDockIconWithSettings) as? Bool ?? true
         resultFontSize = defaults.string(forKey: Keys.resultFontSize).flatMap(ResultFontSize.init(rawValue:)) ?? .normal
         appTheme = defaults.string(forKey: Keys.appTheme).flatMap(AppTheme.init(rawValue:)) ?? .system
+        followUpEnabled = defaults.object(forKey: Keys.followUpEnabled) as? Bool ?? true
+        followUpSendMode = defaults.string(forKey: Keys.followUpSendMode).flatMap(FollowUpSendMode.init(rawValue:)) ?? .lastMessage
+        followUpProviderKind = defaults.string(forKey: Keys.followUpProviderKind).flatMap(ProviderKind.init(rawValue:))
+        followUpModel = defaults.string(forKey: Keys.followUpModel)
+        followUpActionIDs = Self.load([ActionIdentifier].self, key: Keys.followUpActionIDs, from: defaults)
         preserveFormatting = defaults.bool(forKey: Keys.preserveFormatting)
         globalPrompt = defaults.string(forKey: Keys.globalPrompt) ?? ""
         toolbarZoom = defaults.string(forKey: Keys.toolbarZoom).flatMap(ToolbarZoom.init(rawValue:)) ?? .x1
@@ -983,6 +1035,61 @@ final class SettingsStore: ObservableObject {
     /// Persist a `TTSProviderConfig` for the given cloud TTS provider.
     func setTTSConfig(_ config: TTSProviderConfig, for kind: TTSProviderKind) {
         ttsProviderConfigs[kind.rawValue] = config
+    }
+
+    // MARK: - Follow-up
+
+    /// Most action buttons a Follow-up window shows.
+    static let followUpActionLimit = 5
+
+    /// True when `providerKind` + `model` can follow a free-form instruction:
+    /// never DeepL or Google Translate (no model, no prompt) and never a local
+    /// MLX model that only completes text (the guard the toolbar's Refine uses).
+    nonisolated static func isInstructionCapable(providerKind: ProviderKind, model: String) -> Bool {
+        guard providerKind.usesModel else { return false }
+        if providerKind == .mlxLocal, LocalModelCatalog.model(for: model)?.completionPrompt != nil {
+            return false
+        }
+        return true
+    }
+
+    /// The provider + model for typed Follow-up instructions: the chosen
+    /// Follow-up provider and model when both are set and usable, else the
+    /// Prompt action's config when usable, else `nil` (no usable model; the
+    /// window then disables its input).
+    var followUpConfig: ActionConfig? {
+        if let kind = followUpProviderKind, let model = followUpModel, !model.isEmpty,
+           Self.isInstructionCapable(providerKind: kind, model: model) {
+            return ActionConfig(id: .prompt, providerKind: kind, model: model)
+        }
+        let prompt = config(for: .prompt)
+        return Self.isInstructionCapable(providerKind: prompt.providerKind, model: prompt.model) ? prompt : nil
+    }
+
+    /// The Follow-up window's action buttons. A stored list drops duplicates,
+    /// deleted actions and ineligible ones, capped at `followUpActionLimit`.
+    /// With no stored list: the first 3 eligible actions in the order the
+    /// toolbar shows them (enabled inline actions, then enabled More actions).
+    /// The toolbar's per-selection "applies when" filter on custom actions is not
+    /// applied: it depends on the selected text, which a setting does not know.
+    var effectiveFollowUpActionIDs: [ActionIdentifier] {
+        guard let stored = followUpActionIDs else {
+            return FollowUpTranscript.defaultActionIDs(
+                order: principalOrderedIdentifiers + overflowOrderedIdentifiers,
+                customActions: customActions
+            )
+        }
+        var seen = Set<ActionIdentifier>()
+        let kept = stored.filter {
+            FollowUpTranscript.isButtonEligible($0, customActions: customActions) && seen.insert($0).inserted
+        }
+        return Array(kept.prefix(Self.followUpActionLimit))
+    }
+
+    /// Store the Follow-up window's action buttons, keeping the first
+    /// `followUpActionLimit`; `nil` restores the defaults.
+    func setFollowUpActionIDs(_ ids: [ActionIdentifier]?) {
+        followUpActionIDs = ids.map { Array($0.prefix(Self.followUpActionLimit)) }
     }
 
     // MARK: - Custom action CRUD

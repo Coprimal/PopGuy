@@ -56,6 +56,8 @@ final class HistoryStore: ObservableObject {
     /// When `storeFullText` is false, `input`/`output` are stored as previews
     /// (first/last words) and `truncated` is set true only if a transform
     /// actually shortened the text. `errorMessage` is capped to bound size.
+    /// Returns the new record's id so Follow-up turns can be appended to it.
+    @discardableResult
     func record(
         actionName: String,
         providerKind: ProviderKind?,
@@ -69,7 +71,7 @@ final class HistoryStore: ObservableObject {
         input: String,
         output: String,
         storeFullText: Bool
-    ) {
+    ) -> UUID {
         let storedInput: String
         let storedOutput: String
         let truncated: Bool
@@ -108,6 +110,35 @@ final class HistoryStore: ObservableObject {
         records.insert(record, at: 0)
         if records.count > Self.maxEntries {
             records.removeLast(records.count - Self.maxEntries)
+        }
+        save()
+        return record.id
+    }
+
+    /// Append a Follow-up turn to the record with `id`, then persist. Applies the
+    /// same preview transform and error cap as `record(...)`. No-op when the
+    /// record is gone (deleted, cleared, or dropped past the cap).
+    func appendFollowUp(_ turn: FollowUpTurnRecord, to id: UUID, storeFullText: Bool) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+
+        let storedInput = storeFullText ? turn.input : Self.preview(turn.input)
+        let storedOutput = storeFullText ? turn.output : Self.preview(turn.output)
+        let storedInstruction = storeFullText ? turn.instruction : turn.instruction.map { Self.preview($0) }
+        let stored = FollowUpTurnRecord(
+            instruction: storedInstruction,
+            actionName: turn.actionName,
+            input: storedInput,
+            output: storedOutput,
+            providerKind: turn.providerKind,
+            model: turn.model,
+            success: turn.success,
+            errorMessage: turn.errorMessage.map { String($0.prefix(500)) },
+            timestamp: turn.timestamp
+        )
+
+        records[index].followUps = (records[index].followUps ?? []) + [stored]
+        if storedInput != turn.input || storedOutput != turn.output || storedInstruction != turn.instruction {
+            records[index].truncated = true
         }
         save()
     }

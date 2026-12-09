@@ -211,4 +211,83 @@ struct HistoryStoreTests {
         let store = HistoryStore(fileURL: url)
         #expect(store.records.isEmpty)
     }
+
+    // MARK: - Follow-up turns (file format)
+
+    @Test("a file written without followUps loads every record")
+    func legacyFileWithoutFollowUpsLoads() throws {
+        let url = makeTempURL()
+        defer { removeFile(url) }
+
+        // Shape written by builds before Follow-up: no `followUps` key.
+        let legacy = """
+        [
+          {"id":"\(UUID().uuidString)","timestamp":"2026-10-01T12:00:00Z","actionName":"Improve",
+           "providerKind":"anthropic","model":"claude-sonnet-4-6","sourceBundleID":"com.example.app",
+           "sourceAppName":"Example","durationMs":120,"success":true,"input":"a","output":"b","truncated":false},
+          {"id":"\(UUID().uuidString)","timestamp":"2026-10-01T11:00:00Z","actionName":"Translate",
+           "providerKind":"deepl","model":"default","durationMs":80,"success":false,
+           "errorMessage":"Quota exceeded","input":"c","output":"","truncated":false}
+        ]
+        """
+        try Data(legacy.utf8).write(to: url)
+
+        let store = HistoryStore(fileURL: url)
+        #expect(store.records.map(\.actionName) == ["Improve", "Translate"])
+        #expect(store.records.allSatisfy { $0.followUps == nil })
+    }
+
+    @Test("an appended follow-up turn survives a reload")
+    func appendedFollowUpSurvivesReload() throws {
+        let url = makeTempURL()
+        defer { removeFile(url) }
+
+        let store = HistoryStore(fileURL: url)
+        record(store)
+        let id = try #require(store.records.first?.id)
+        // Whole seconds: the file stores ISO 8601 dates without fractions.
+        let turn = FollowUpTurnRecord(
+            instruction: "make it formal",
+            actionName: nil,
+            input: "world",
+            output: "Greetings.",
+            providerKind: .anthropic,
+            model: "claude-sonnet-4-6",
+            success: true,
+            errorMessage: nil,
+            timestamp: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        store.appendFollowUp(turn, to: id, storeFullText: true)
+
+        let reloaded = HistoryStore(fileURL: url)
+        #expect(reloaded.records.first?.followUps == [turn])
+    }
+
+    @Test("storeFullText:false previews a long follow-up instruction and flags truncated")
+    func followUpInstructionPreviewedWhenNotStoringFullText() throws {
+        let url = makeTempURL()
+        defer { removeFile(url) }
+
+        let store = HistoryStore(fileURL: url)
+        record(store)
+        let id = try #require(store.records.first?.id)
+        let long = (1...60).map { "word\($0)" }.joined(separator: " ")
+        let turn = FollowUpTurnRecord(
+            instruction: long,
+            actionName: nil,
+            input: "short input",
+            output: "short output",
+            providerKind: .anthropic,
+            model: "claude-sonnet-4-6",
+            success: true,
+            errorMessage: nil,
+            timestamp: Date()
+        )
+        store.appendFollowUp(turn, to: id, storeFullText: false)
+
+        let stored = try #require(store.records.first?.followUps?.first?.instruction)
+        #expect(stored.contains(" … "))
+        #expect(stored.count < long.count)
+        #expect(store.records.first?.truncated == true)
+    }
 }

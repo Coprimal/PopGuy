@@ -13,6 +13,30 @@
 import Foundation
 import AppKit
 
+// MARK: - FollowUpRunPlan
+
+/// Everything one Follow-up run needs, resolved on the MainActor (settings and
+/// Keychain) so the runner can hand it to the nonisolated ActionEngine.
+// nonisolated: opts out of SWIFT_DEFAULT_ACTOR_ISOLATION=MainActor (app target).
+nonisolated struct FollowUpRunPlan: Sendable {
+    /// Engine action. For a typed instruction this is a blank custom prompt;
+    /// the instruction itself is `literalInstruction`.
+    let action: Action
+    /// A typed Follow-up instruction (the prompt from `FollowUpTranscript.compose`),
+    /// nil for action-button plans. Plain text: the runner must send it through a
+    /// path that skips prompt-token expansion and never put it in `action`.
+    let literalInstruction: String?
+    let config: ActionConfig
+    let apiKey: String
+    let baseURL: String?
+    let executablePath: String?
+    let preserveFormatting: Bool
+    let globalPrompt: String
+    let promptContext: PromptContext
+    /// Action name for the history turn; nil for a typed instruction.
+    let historyActionName: String?
+}
+
 // MARK: - ActionEngineHandler
 
 /// Bridges the @MainActor toolbar to the nonisolated ActionEngine.
@@ -21,10 +45,13 @@ final class ActionEngineHandler: ToolbarActionHandling {
 
     // MARK: - Dependencies
 
-    private let engine: ActionEngine
+    /// Internal so FollowUpRunner streams through the same engine.
+    let engine: ActionEngine
     private let settings: SettingsStore
     private let keychain: KeychainManager
     private let history: HistoryStore
+    /// Local-model busy mirror, reserved by every toolbar run on `.mlxLocal`.
+    private let mlxBusy: MLXBusyMirror
 
     // Track the current streaming task so it can be cancelled on new triggers.
     private var streamTask: Task<Void, Never>?
@@ -36,11 +63,29 @@ final class ActionEngineHandler: ToolbarActionHandling {
 
     // MARK: - Init
 
-    init(settings: SettingsStore, keychain: KeychainManager, history: HistoryStore) {
+    init(settings: SettingsStore, keychain: KeychainManager, history: HistoryStore, mlxBusy: MLXBusyMirror? = nil) {
         self.engine   = ActionEngine(providerFactory: ActionEngine.makeDefaultFactory())
         self.settings = settings
         self.keychain = keychain
         self.history  = history
+        self.mlxBusy  = mlxBusy ?? .shared
+    }
+
+    // MARK: - Local-model gate
+
+    /// Reserve the local-model busy mirror for a toolbar run on `.mlxLocal`.
+    /// Never checks it first: the toolbar is never blocked. When a Follow-up
+    /// window's local run is in flight, the helper fails that run, and the
+    /// window's late release is a no-op because this token replaced its own.
+    /// Called synchronously before the run's Task, so a window cannot start a
+    /// local run in between.
+    private func reserveLocalModel(for kind: ProviderKind) -> MLXBusyMirror.Token? {
+        kind == .mlxLocal ? mlxBusy.reserve() : nil
+    }
+
+    /// Release a reservation from `reserveLocalModel(for:)`; nil is a no-op.
+    private func releaseLocalModel(_ token: MLXBusyMirror.Token?) {
+        if let token { mlxBusy.release(token) }
     }
 
     // MARK: - History recording
@@ -52,6 +97,8 @@ final class ActionEngineHandler: ToolbarActionHandling {
     /// new selection (trigger-on-select) while this run is still streaming, which
     /// would misattribute the record to the wrong app. App-name resolution still
     /// happens at record-time (falling back to the bundle ID when the app quit).
+    /// Returns the new record's id, or nil when history is off.
+    @discardableResult
     private func recordHistory(
         actionName: String,
         providerKind: ProviderKind?,
@@ -63,8 +110,8 @@ final class ActionEngineHandler: ToolbarActionHandling {
         errorMessage: String?,
         startedAt: Date,
         sourceBundleID: String?
-    ) {
-        guard settings.historyEnabled else { return }
+    ) -> UUID? {
+        guard settings.historyEnabled else { return nil }
 
         let appName: String?
         if let sourceBundleID {
@@ -75,7 +122,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
 
         let durationMs = Int(Date().timeIntervalSince(startedAt) * 1000)
 
-        history.record(
+        return history.record(
             actionName: actionName,
             providerKind: providerKind,
             providerLabel: providerLabel,
@@ -89,6 +136,23 @@ final class ActionEngineHandler: ToolbarActionHandling {
             output: output,
             storeFullText: settings.historyStoreFullText
         )
+    }
+
+    /// Store the record id of the result just shown on the view model, so a
+    /// Follow-up can append its turns to that record. Called synchronously right
+    /// after `finishWith`, under the generation guard, so the id belongs to the
+    /// result on screen; the selection check also drops it when a new selection
+    /// replaced the one this run started from. A nil id (history off) clears an
+    /// older one.
+    private func attachHistoryRecord(_ id: UUID?, selection: String, to viewModel: ToolbarViewModel) {
+        viewModel.historyRecordID = viewModel.capturedText == selection ? id : nil
+    }
+
+    /// Append a Follow-up turn to the toolbar record with `id`. No-op when
+    /// history is off or the record is gone.
+    func recordFollowUpTurn(_ turn: FollowUpTurnRecord, to id: UUID) {
+        guard settings.historyEnabled else { return }
+        history.appendFollowUp(turn, to: id, storeFullText: settings.historyStoreFullText)
     }
 
     /// Localized name of the running app with `bundleID`, or nil when unknown or quit.
@@ -228,7 +292,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
         // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
         let sourceBundleID = viewModel.sourceBundleID
         let promptContext = makePromptContext(viewModel: viewModel, language: viewModel.targetLanguage.rawValue)
+        let localModelToken = reserveLocalModel(for: config.providerKind)
         streamTask = Task { @MainActor in
+            defer { self.releaseLocalModel(localModelToken) }
             do {
                 let stream = try await engine.dispatch(
                     action: .improve(customPrompt: customPrompt, tone: config.tone ?? .neutral),
@@ -250,9 +316,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 guard myGen == self.generation else { return }
                 let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
                 viewModel.finishWith(result: output)
-                recordHistory(actionName: "Improve", providerKind: config.providerKind, model: config.model,
-                              input: text, output: output, success: true, errorMessage: nil,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
+                let recordID = recordHistory(actionName: "Improve", providerKind: config.providerKind, model: config.model,
+                                             input: text, output: output, success: true, errorMessage: nil,
+                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
+                attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
                 viewModel.failWith(message: error.localizedDescription)
@@ -279,7 +346,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
         // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
         let sourceBundleID = viewModel.sourceBundleID
         let promptContext = makePromptContext(viewModel: viewModel, language: viewModel.targetLanguage.rawValue)
+        let localModelToken = reserveLocalModel(for: config.providerKind)
         streamTask = Task { @MainActor in
+            defer { self.releaseLocalModel(localModelToken) }
             do {
                 let stream = try await engine.dispatch(
                     action: .shorten(customPrompt: customPrompt, tone: config.tone ?? .neutral),
@@ -301,9 +370,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 guard myGen == self.generation else { return }
                 let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
                 viewModel.finishWith(result: output)
-                recordHistory(actionName: "Shorten", providerKind: config.providerKind, model: config.model,
-                              input: text, output: output, success: true, errorMessage: nil,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
+                let recordID = recordHistory(actionName: "Shorten", providerKind: config.providerKind, model: config.model,
+                                             input: text, output: output, success: true, errorMessage: nil,
+                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
+                attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
                 viewModel.failWith(message: error.localizedDescription)
@@ -330,7 +400,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
         // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
         let sourceBundleID = viewModel.sourceBundleID
         let promptContext = makePromptContext(viewModel: viewModel, language: viewModel.targetLanguage.rawValue)
+        let localModelToken = reserveLocalModel(for: config.providerKind)
         streamTask = Task { @MainActor in
+            defer { self.releaseLocalModel(localModelToken) }
             do {
                 let stream = try await engine.dispatch(
                     action: .proofread(customPrompt: customPrompt),
@@ -352,9 +424,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 guard myGen == self.generation else { return }
                 let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
                 viewModel.finishWith(result: output)
-                recordHistory(actionName: "Proofread", providerKind: config.providerKind, model: config.model,
-                              input: text, output: output, success: true, errorMessage: nil,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
+                let recordID = recordHistory(actionName: "Proofread", providerKind: config.providerKind, model: config.model,
+                                             input: text, output: output, success: true, errorMessage: nil,
+                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
+                attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
                 viewModel.failWith(message: error.localizedDescription)
@@ -424,7 +497,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
         // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
         let sourceBundleID = viewModel.sourceBundleID
         let promptContext = makePromptContext(viewModel: viewModel, language: customLanguage)
+        let localModelToken = reserveLocalModel(for: config.providerKind)
         streamTask = Task { @MainActor in
+            defer { self.releaseLocalModel(localModelToken) }
             do {
                 let stream = try await engine.dispatch(
                     action: engineAction,
@@ -446,9 +521,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 guard myGen == self.generation else { return }
                 let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
                 viewModel.finishWith(result: output)
-                recordHistory(actionName: action.title, providerKind: action.providerKind, model: action.model,
-                              input: text, output: output, success: true, errorMessage: nil,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
+                let recordID = recordHistory(actionName: action.title, providerKind: action.providerKind, model: action.model,
+                                             input: text, output: output, success: true, errorMessage: nil,
+                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
+                attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
                 viewModel.failWith(message: error.localizedDescription)
@@ -474,7 +550,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
         // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
         let sourceBundleID = viewModel.sourceBundleID
         let promptContext = makePromptContext(viewModel: viewModel, language: viewModel.targetLanguage.rawValue)
+        let localModelToken = reserveLocalModel(for: config.providerKind)
         streamTask = Task { @MainActor in
+            defer { self.releaseLocalModel(localModelToken) }
             do {
                 let stream = try await engine.dispatch(
                     action: .custom(prompt: promptText),
@@ -496,9 +574,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 guard myGen == self.generation else { return }
                 let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
                 viewModel.finishWith(result: output)
-                recordHistory(actionName: "Prompt", providerKind: config.providerKind, model: config.model,
-                              input: text, output: output, success: true, errorMessage: nil,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
+                let recordID = recordHistory(actionName: "Prompt", providerKind: config.providerKind, model: config.model,
+                                             input: text, output: output, success: true, errorMessage: nil,
+                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
+                attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
                 viewModel.failWith(message: error.localizedDescription)
@@ -524,7 +603,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
         // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
         let sourceBundleID = viewModel.sourceBundleID
         let promptContext = makePromptContext(viewModel: viewModel, language: targetLanguage.rawValue)
+        let localModelToken = reserveLocalModel(for: config.providerKind)
         streamTask = Task { @MainActor in
+            defer { self.releaseLocalModel(localModelToken) }
             do {
                 let stream = try await engine.dispatch(
                     action: .translate(
@@ -550,9 +631,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 guard myGen == self.generation else { return }
                 let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
                 viewModel.finishWith(result: output)
-                recordHistory(actionName: "Translate", providerKind: config.providerKind, model: config.model,
-                              input: text, output: output, success: true, errorMessage: nil,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
+                let recordID = recordHistory(actionName: "Translate", providerKind: config.providerKind, model: config.model,
+                                             input: text, output: output, success: true, errorMessage: nil,
+                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
+                attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
                 viewModel.failWith(message: error.localizedDescription)
@@ -568,9 +650,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
     /// Engine action, config, history name and `{{language}}` value for a refine
     /// target — the same values the matching per-action method uses. Returns nil
     /// for custom types that never stream through ActionEngine.
-    private func resolve(target: RefineTarget, viewModel: ToolbarViewModel)
+    /// `pickerLanguage` is the `{{language}}` value of the non-translation targets
+    /// (the toolbar's Translate picker language).
+    private func resolve(target: RefineTarget, pickerLanguage: String)
         -> (action: Action, config: ActionConfig, actionName: String, language: String)? {
-        let pickerLanguage = viewModel.targetLanguage.rawValue
         switch target {
         case .improve:
             let config = settings.config(for: .improve)
@@ -613,7 +696,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
     func refine(target: RefineTarget, text: String, previousResult: String, instruction: String, viewModel: ToolbarViewModel) {
         // Resolve before touching state so a non-streaming custom type cannot
         // cancel an in-flight run.
-        guard let resolved = resolve(target: target, viewModel: viewModel) else { return }
+        guard let resolved = resolve(target: target, pickerLanguage: viewModel.targetLanguage.rawValue) else { return }
 
         cancelCurrentTask()
         generation += 1
@@ -631,7 +714,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
         // Snapshot the source app now; viewModel.sourceBundleID may change mid-stream.
         let sourceBundleID = viewModel.sourceBundleID
         let promptContext = makePromptContext(viewModel: viewModel, language: resolved.language)
+        let localModelToken = reserveLocalModel(for: config.providerKind)
         streamTask = Task { @MainActor in
+            defer { self.releaseLocalModel(localModelToken) }
             do {
                 let stream = try await engine.dispatch(
                     action: resolved.action,
@@ -654,9 +739,10 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 guard myGen == self.generation else { return }
                 let output = ActionEngine.stripWrappingQuotes(from: accumulated, input: text)
                 viewModel.finishWith(result: output)
-                recordHistory(actionName: actionName, providerKind: config.providerKind, model: config.model,
-                              input: text, output: output, success: true, errorMessage: nil,
-                              startedAt: startedAt, sourceBundleID: sourceBundleID)
+                let recordID = recordHistory(actionName: actionName, providerKind: config.providerKind, model: config.model,
+                                             input: text, output: output, success: true, errorMessage: nil,
+                                             startedAt: startedAt, sourceBundleID: sourceBundleID)
+                attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
                 viewModel.failWith(message: error.localizedDescription)
@@ -665,6 +751,107 @@ final class ActionEngineHandler: ToolbarActionHandling {
                               startedAt: startedAt, sourceBundleID: sourceBundleID)
             }
         }
+    }
+
+    // MARK: - Follow-up plans
+
+    /// Run plan for a Follow-up window action button: the same engine action,
+    /// config and `{{language}}` value the toolbar uses for that action. Nil for
+    /// actions that are not Follow-up buttons (Prompt, Speak, Look up, scripts,
+    /// deleted custom actions). `context` is the seed's context; its language is
+    /// the toolbar's Translate picker language, which built-in Translate targets.
+    func followUpPlan(for id: ActionIdentifier, context: PromptContext) -> FollowUpRunPlan? {
+        guard let target = followUpTarget(for: id, language: context.language),
+              let resolved = resolve(target: target, pickerLanguage: context.language) else { return nil }
+        let actionContext = PromptContext(
+            appName: context.appName,
+            domain: context.domain,
+            date: context.date,
+            language: resolved.language
+        )
+        return makeFollowUpPlan(action: resolved.action, literalInstruction: nil, config: resolved.config,
+                                context: actionContext, historyActionName: resolved.actionName)
+    }
+
+    /// Provider a Follow-up action button runs on, without the Keychain lookup
+    /// (cheap enough for view bodies); nil when `id` is not a Follow-up button.
+    func followUpProviderKind(for id: ActionIdentifier) -> ProviderKind? {
+        guard let target = followUpTarget(for: id, language: "") else { return nil }
+        return resolve(target: target, pickerLanguage: "")?.config.providerKind
+    }
+
+    /// Provider of typed Follow-up instructions; nil when no usable Follow-up
+    /// model is set.
+    var followUpInstructionProviderKind: ProviderKind? {
+        settings.followUpConfig?.providerKind
+    }
+
+    /// What a typed Follow-up instruction sends as its input.
+    var followUpSendMode: FollowUpSendMode {
+        settings.followUpSendMode
+    }
+
+    /// Refine target of a Follow-up action button; nil for actions that are not
+    /// Follow-up buttons. `language` is the toolbar's Translate picker language,
+    /// which built-in Translate targets (the default target language when it is
+    /// not a picker language).
+    private func followUpTarget(for id: ActionIdentifier, language: String) -> RefineTarget? {
+        let customActions = settings.customActions
+        guard FollowUpTranscript.isButtonEligible(id, customActions: customActions) else { return nil }
+        switch id {
+        case .builtin(.improve):   return .improve
+        case .builtin(.shorten):   return .shorten
+        case .builtin(.proofread): return .proofread
+        case .builtin(.translate):
+            return .translate(TargetLanguage(rawValue: language)
+                              ?? TargetLanguage(bcp47: settings.defaultTargetLanguage))
+        case .custom(let uuid):
+            guard let action = customActions.first(where: { $0.id == uuid }) else { return nil }
+            return .custom(action)
+        case .builtin(.prompt), .speak, .dictionary:
+            return nil
+        }
+    }
+
+    /// Run plan for a typed Follow-up instruction on the Follow-up model
+    /// (`SettingsStore.followUpConfig`); nil when no usable model is set.
+    ///
+    /// `prompt` is the prompt from `FollowUpTranscript.compose`. It travels in
+    /// `literalInstruction`, never in the engine `Action`: ActionEngine expands
+    /// prompt tokens (`{{text}}`, `{{app}}`, ...) in an action prompt and opens it
+    /// with its selection guard, but a typed instruction is plain text, and a
+    /// `{{text}}` in it must not pull the input (already tagged in
+    /// full-conversation mode) into the prompt. The engine action is a blank
+    /// custom prompt, which has nothing to expand and gets no guard; the runner
+    /// sends the instruction as ActionEngine's literal prompt, which skips
+    /// expansion and the guard.
+    func followUpInstructionPlan(prompt: String, context: PromptContext) -> FollowUpRunPlan? {
+        guard let config = settings.followUpConfig else { return nil }
+        return makeFollowUpPlan(action: .custom(prompt: ""), literalInstruction: prompt, config: config,
+                                context: context, historyActionName: nil)
+    }
+
+    /// Snapshot the provider lookups (Keychain key, base URL, CLI path) and the
+    /// global settings a run needs, as the toolbar's own dispatch does.
+    private func makeFollowUpPlan(
+        action: Action,
+        literalInstruction: String?,
+        config: ActionConfig,
+        context: PromptContext,
+        historyActionName: String?
+    ) -> FollowUpRunPlan {
+        FollowUpRunPlan(
+            action: action,
+            literalInstruction: literalInstruction,
+            config: config,
+            apiKey: keychain.key(for: config.providerKind) ?? "",
+            baseURL: resolveBaseURL(for: config.providerKind),
+            executablePath: resolveExecutablePath(for: config.providerKind),
+            preserveFormatting: settings.preserveFormatting,
+            globalPrompt: settings.globalPrompt,
+            promptContext: context,
+            historyActionName: historyActionName
+        )
     }
 
     // MARK: - Dictionary

@@ -1282,4 +1282,46 @@ struct SettingsStoreTests {
         #expect(store.composeShortcut == nil)
         #expect(store.emojiPickerShortcut == nil)
     }
+
+    // MARK: - Follow-up action buttons
+
+    @Test("unset follow-up actions default to the first 3 button-eligible actions in toolbar order")
+    func followUpActionsDefaultToFirstThreeEligible() {
+        let (suite, name) = makeSuite()
+        defer { removeSuite(name) }
+
+        let store = SettingsStore(defaults: suite)
+        store.promptEnabled = true
+        store.setPrincipal(.builtin(.prompt), true)
+        store.dictionaryConfig.isEnabled = true
+        store.setPrincipal(.dictionary, true)
+        // Prompt, Look up and Speak lead the toolbar: none of them may be a button.
+        store.moveAction(fromOffsets: IndexSet([3, 4, 5, 6]), toOffset: 0)
+        #expect(Array(store.principalOrderedIdentifiers.prefix(4)) == [
+            .builtin(.prompt), .builtin(.translate), .dictionary, .speak,
+        ])
+
+        #expect(store.effectiveFollowUpActionIDs == [.builtin(.translate), .builtin(.improve), .builtin(.shorten)])
+    }
+
+    @Test("a 6th follow-up action id is dropped")
+    func followUpActionsCappedAtFive() {
+        let (suite, name) = makeSuite()
+        defer { removeSuite(name) }
+
+        let store = SettingsStore(defaults: suite)
+        let first = CustomAction(title: "Formal", systemPrompt: "Make it formal.")
+        let second = CustomAction(title: "Casual", systemPrompt: "Make it casual.")
+        store.addCustomAction(first)
+        store.addCustomAction(second)
+        let ids: [ActionIdentifier] = [
+            .builtin(.improve), .builtin(.shorten), .builtin(.proofread), .builtin(.translate),
+            .custom(first.id), .custom(second.id),
+        ]
+
+        store.setFollowUpActionIDs(ids)
+
+        #expect(store.effectiveFollowUpActionIDs == Array(ids.prefix(5)))
+        #expect(SettingsStore(defaults: suite).effectiveFollowUpActionIDs == Array(ids.prefix(5)))
+    }
 }

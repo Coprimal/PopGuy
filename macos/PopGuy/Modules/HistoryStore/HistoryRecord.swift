@@ -45,8 +45,13 @@ nonisolated struct HistoryRecord: Identifiable, Codable, Sendable, Equatable {
     let input: String
     /// Output text, or a truncated preview; on failure may be "".
     let output: String
-    /// True when input/output were stored as previews rather than full text.
-    let truncated: Bool
+    /// True when input/output (or any follow-up turn's) were stored as previews
+    /// rather than full text. `var` so an appended, shortened turn can set it.
+    var truncated: Bool
+    /// Follow-up turns run on this record's result, in order. Nil for runs
+    /// without follow-ups and for records written by older builds (the JSON key
+    /// `followUps` is absent there; synthesized Codable decodes it as nil).
+    var followUps: [FollowUpTurnRecord]?
 
     init(
         id: UUID,
@@ -62,7 +67,8 @@ nonisolated struct HistoryRecord: Identifiable, Codable, Sendable, Equatable {
         errorMessage: String?,
         input: String,
         output: String,
-        truncated: Bool
+        truncated: Bool,
+        followUps: [FollowUpTurnRecord]? = nil
     ) {
         self.id = id
         self.timestamp = timestamp
@@ -78,5 +84,32 @@ nonisolated struct HistoryRecord: Identifiable, Codable, Sendable, Equatable {
         self.input = input
         self.output = output
         self.truncated = truncated
+        self.followUps = followUps
     }
+}
+
+// MARK: - FollowUpTurnRecord
+
+/// One Follow-up turn appended to a `HistoryRecord`: either a typed instruction
+/// or an action button run on the previous result. input/output follow the same
+/// preview rule as the parent record.
+nonisolated struct FollowUpTurnRecord: Codable, Sendable, Equatable {
+    /// Typed instruction; nil when the turn was an action button.
+    let instruction: String?
+    /// Action name for an action-button turn; nil for a typed instruction.
+    let actionName: String?
+    /// Text the turn ran on, or a truncated preview.
+    let input: String
+    /// Turn result, or a truncated preview; on failure may be "".
+    let output: String
+    /// Provider that handled the turn, if backed by a `ProviderKind`.
+    let providerKind: ProviderKind?
+    /// Raw model id.
+    let model: String
+    /// Whether the turn completed successfully.
+    let success: Bool
+    /// Error message on failure; nil on success.
+    let errorMessage: String?
+    /// When the turn finished.
+    let timestamp: Date
 }
