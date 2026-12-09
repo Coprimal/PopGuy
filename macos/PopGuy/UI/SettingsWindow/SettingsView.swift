@@ -50,6 +50,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
     case general
     case providers
     case actions
+    case followUp
     case history
     case triggers
     case terminalComposer
@@ -65,6 +66,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general:     return "General"
         case .providers:   return "Providers"
         case .actions:     return "Actions"
+        case .followUp:    return "Follow-up"
         case .history:     return "History"
         case .triggers:    return "Triggers"
         case .terminalComposer: return "Composer"
@@ -80,6 +82,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Hashable {
         case .general:     return "gearshape"
         case .providers:   return "key"
         case .actions:     return "wand.and.stars"
+        case .followUp:    return "bubble.left.and.bubble.right"
         case .history:     return "clock.arrow.circlepath"
         case .triggers:    return "cursorarrow.rays"
         case .terminalComposer: return "terminal"
@@ -438,7 +441,7 @@ struct SettingsView: View {
         case .appearance:
             AppearanceView(settings: settings)
                 .id(section)
-        case .terminalComposer, .emojiPicker, .about:
+        case .followUp, .terminalComposer, .emojiPicker, .about:
             // The page's header row sits in the titlebar band; its own
             // ScrollView scrolls in the area below it. No header controls here.
             SettingsPageLayout {
@@ -446,6 +449,8 @@ struct SettingsView: View {
                 // placeholder paints, so the panel responds to the click instantly.
                 DeferredSectionContent {
                     switch section {
+                    case .followUp:
+                        FollowUpSettingsView(settings: settings, keychain: keychain)
                     case .terminalComposer:
                         TerminalComposerView(settings: settings, shellSetupConfirmation: $shellSetupConfirmation)
                     case .emojiPicker:

@@ -323,6 +323,9 @@ private struct HistoryRow: View {
                 HStack(spacing: 6) {
                     Text(record.actionName)
                         .font(.headline)
+                    if !(record.followUps ?? []).isEmpty {
+                        followUpBadge
+                    }
                     Text(providerModelText)
                         .font(.settingsCaption)
                         .foregroundStyle(.secondary)
@@ -367,16 +370,32 @@ private struct HistoryRow: View {
 
     /// Provider, plus the model when this provider exposes one.
     private var providerModelText: String {
-        if let kind = record.providerKind {
-            if kind.usesModel, !record.model.isEmpty {
-                return "\(kind.displayName) · \(record.model)"
+        Self.providerModelText(kind: record.providerKind, label: record.providerLabel, model: record.model)
+    }
+
+    private static func providerModelText(kind: ProviderKind?, label: String?, model: String) -> String {
+        if let kind {
+            if kind.usesModel, !model.isEmpty {
+                return "\(kind.displayName) · \(model)"
             }
             return kind.displayName
         }
         // Runs without a ProviderKind (Speak): show the TTS engine label, plus the
         // accent stored in `model` when present.
-        let label = record.providerLabel ?? "—"
-        return record.model.isEmpty ? label : "\(label) · \(record.model)"
+        let label = label ?? "—"
+        return model.isEmpty ? label : "\(label) · \(model)"
+    }
+
+    /// Marks a record that has Follow-up turns (same style as the Actions
+    /// page's Built-in badge).
+    private var followUpBadge: some View {
+        Text("Follow-up")
+            .font(.settingsCaption.weight(.medium))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Capsule().fill(Palette.inputSurface))
+            .fixedSize()
     }
 
     @ViewBuilder
@@ -406,6 +425,32 @@ private struct HistoryRow: View {
                 textSection(title: "Output", text: record.output, boxed: true)
             } else {
                 textSection(title: "Error", text: record.errorMessage ?? "Unknown error", boxed: true, tint: .red)
+            }
+
+            ForEach(Array((record.followUps ?? []).enumerated()), id: \.offset) { _, turn in
+                followUpTurn(turn)
+            }
+        }
+    }
+
+    /// One Follow-up turn: a heading with the typed instruction (or the action
+    /// name), its provider/model, then its output (or error) like the record's.
+    private func followUpTurn(_ turn: FollowUpTurnRecord) -> some View {
+        VStack(alignment: .leading, spacing: SettingsMetrics.contentSpacing) {
+            Divider()
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Follow-up · \(turn.instruction ?? turn.actionName ?? "—")")
+                    .font(.callout.weight(.semibold))
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(Self.providerModelText(kind: turn.providerKind, label: nil, model: turn.model))
+                    .font(.settingsCaption)
+                    .foregroundStyle(.secondary)
+            }
+            if turn.success {
+                textSection(title: "Output", text: turn.output, boxed: true)
+            } else {
+                textSection(title: "Error", text: turn.errorMessage ?? "Unknown error", boxed: true, tint: .red)
             }
         }
     }
@@ -480,6 +525,20 @@ private struct HistoryRow: View {
                  sourceBundleID: "com.apple.Notes", sourceAppName: "Notes", durationMs: 842,
                  success: true, errorMessage: nil,
                  input: "teh quick brown fox", output: "The quick brown fox.", storeFullText: true)
+    if let id = store.records.first?.id {
+        store.appendFollowUp(
+            FollowUpTurnRecord(instruction: "Make it more formal", actionName: nil,
+                               input: "The quick brown fox.", output: "The swift brown fox.",
+                               providerKind: .anthropic, model: "claude-sonnet-4-6",
+                               success: true, errorMessage: nil, timestamp: .now),
+            to: id, storeFullText: true)
+        store.appendFollowUp(
+            FollowUpTurnRecord(instruction: nil, actionName: "Shorten",
+                               input: "The swift brown fox.", output: "",
+                               providerKind: .anthropic, model: "claude-sonnet-4-6",
+                               success: false, errorMessage: "Request timed out.", timestamp: .now),
+            to: id, storeFullText: true)
+    }
     store.record(actionName: "Translate", providerKind: .deepL, model: "",
                  sourceBundleID: "com.apple.Safari", sourceAppName: "Safari", durationMs: 1203,
                  success: false, errorMessage: "Invalid API key.",

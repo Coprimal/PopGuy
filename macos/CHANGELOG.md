@@ -15,6 +15,16 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+### Added
+- Results now start with the text you selected, on up to two lines; hover it to see more (very long selections are shortened). Turn it off with "Show selected text" in Settings → Appearance.
+- Theme: Settings → Appearance → Theme makes PopGuy follow the system, or always use Light or Dark, in every window.
+- Follow-up: the Follow-up button on an AI or translation result opens the result in its own window, where you keep working on it. Type an instruction (Return sends, Shift+Return adds a line) or run up to 5 action buttons on the latest answer; each answer has Copy and Put back (pastes into the app you selected the text in), and a Diff/Text switch when it rewrote the text. Closing it with Esc, a click outside or a new selection asks first: Discard, Keep or Pin (a pinned window stays until you close it). Several windows can be open at once.
+- Settings → Follow-up: turn Follow-up on or off, choose what an instruction sends ("Last message only" or "Full conversation"), the model for typed instructions ("Same as Prompt" or your own; never DeepL or Google Translate) and the window's action buttons.
+- History: follow-up turns are saved with the original record, which gets a "Follow-up" badge and lists each turn under the original output.
+
+### Changed
+- The Follow-up window replaces Refine: the toolbar's inline Refine instruction field is gone. Regenerate is unchanged.
+
 
 ## [1.4.17] - 2026-12-02
 

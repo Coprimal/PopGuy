@@ -341,7 +341,7 @@ internal sealed class FollowUpViewModel
             .Select(id => ItemFor(settings, id))
             .OfType<FollowUpActionItem>()];
 
-    private static FollowUpActionItem? ItemFor(AppSettings settings, ActionIdentifier id)
+    internal static FollowUpActionItem? ItemFor(AppSettings settings, ActionIdentifier id)
     {
         switch (id.Type)
         {

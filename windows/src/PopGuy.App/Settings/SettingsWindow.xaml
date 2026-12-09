@@ -115,6 +115,11 @@
                                 <FontIcon Glyph="&#xE945;" />
                             </NavigationViewItem.Icon>
                         </NavigationViewItem>
+                        <NavigationViewItem Content="Follow-up" Tag="FollowUp">
+                            <NavigationViewItem.Icon>
+                                <FontIcon Glyph="&#xE8F2;" />
+                            </NavigationViewItem.Icon>
+                        </NavigationViewItem>
                         <NavigationViewItem Content="History" Tag="History">
                             <NavigationViewItem.Icon>
                                 <FontIcon Glyph="&#xE81C;" />

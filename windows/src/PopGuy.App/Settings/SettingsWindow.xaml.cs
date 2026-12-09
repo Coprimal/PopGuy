@@ -39,6 +39,7 @@ public sealed partial class SettingsWindow : Window
         ["General"] = (typeof(GeneralPage), "\uE713"),
         ["Providers"] = (typeof(ProvidersPage), "\uE8D7"),
         ["Actions"] = (typeof(ActionsPage), "\uE945"),
+        ["FollowUp"] = (typeof(FollowUpPage), "\uE8F2"),
         ["History"] = (typeof(HistoryPage), "\uE81C"),
         ["Triggers"] = (typeof(TriggersPage), "\uE7C9"),
         ["TerminalComposer"] = (typeof(TerminalComposerPage), "\uE756"),

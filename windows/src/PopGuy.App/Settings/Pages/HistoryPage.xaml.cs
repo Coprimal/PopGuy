@@ -211,8 +211,11 @@ public sealed partial class HistoryPage : Page
         }
 
         var existing = _rows.ToDictionary(row => row.Id);
+        // A record given a Follow-up turn is a new record with the same id: its row is built again.
         var wanted = records
-            .Select(r => existing.TryGetValue(r.Id, out var row) ? row : new HistoryRowItem(r, now, _expanded.Contains(r.Id), searching))
+            .Select(r => existing.TryGetValue(r.Id, out var row) && ReferenceEquals(row.Record, r)
+                ? row
+                : new HistoryRowItem(r, now, _expanded.Contains(r.Id), searching))
             .ToList();
         var keep = wanted.ToHashSet();
         for (var i = _rows.Count - 1; i >= 0; i--)
@@ -291,7 +294,13 @@ public sealed partial class HistoryPage : Page
 
     private void OnCopyErrorClick(object sender, RoutedEventArgs e) => Copy(RowOf(sender)?.ErrorText, "error");
 
+    private void OnCopyTurnOutputClick(object sender, RoutedEventArgs e) => Copy(TurnOf(sender)?.Turn.Output, "follow-up output");
+
+    private void OnCopyTurnErrorClick(object sender, RoutedEventArgs e) => Copy(TurnOf(sender)?.ErrorText, "follow-up error");
+
     private static HistoryRowItem? RowOf(object sender) => (sender as FrameworkElement)?.DataContext as HistoryRowItem;
+
+    private static HistoryTurnItem? TurnOf(object sender) => (sender as FrameworkElement)?.DataContext as HistoryTurnItem;
 
     /// <summary>
     /// A deliberate copy (the toolbar's Copy): the clipboard is not restored and the text may go to clipboard history.
@@ -405,8 +414,8 @@ public sealed partial class HistoryPage : Page
 }
 
 /// <summary>
-/// One history row (macOS HistoryRow): the record and its display text, and whether it is expanded (by a click, or by
-/// an active search).
+/// One history row (macOS HistoryRow): the record and its display text, its Follow-up turns, and whether it is expanded
+/// (by a click, or by an active search).
 /// </summary>
 public sealed partial class HistoryRowItem : INotifyPropertyChanged
 {
@@ -422,6 +431,7 @@ public sealed partial class HistoryRowItem : INotifyPropertyChanged
         _isExpanded = isExpanded;
         _searching = searching;
         DetailLine = Detail(record, now);
+        Turns = [.. (record.FollowUps ?? []).Select(turn => new HistoryTurnItem(turn))];
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -429,7 +439,13 @@ public sealed partial class HistoryRowItem : INotifyPropertyChanged
     public HistoryRecord Record { get; }
     public Guid Id => Record.Id;
     public string ActionName => Record.ActionName;
-    public string ProviderText => ProviderModel(Record);
+    public string ProviderText => ProviderModel(Record.ProviderKind, Record.ProviderLabel, Record.Model);
+
+    /// <summary>The record's Follow-up turns, in order; empty when it has none.</summary>
+    public List<HistoryTurnItem> Turns { get; }
+
+    /// <summary>The Follow-up badge and the turn list: only for a record with turns.</summary>
+    public Visibility FollowUpVisibility => Turns.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
     /// <summary>"App · 5 minutes ago · 842 ms".</summary>
     public string DetailLine { get; private set; }
@@ -469,15 +485,15 @@ public sealed partial class HistoryRowItem : INotifyPropertyChanged
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 
-    private static string OrDash(string text) => text.Length == 0 ? "—" : text;
+    internal static string OrDash(string text) => text.Length == 0 ? "—" : text;
 
     /// <summary>The provider, plus the model when the provider has one; runs without a provider show their label.</summary>
-    private static string ProviderModel(HistoryRecord record)
+    internal static string ProviderModel(ProviderKind? providerKind, string? providerLabel, string model)
     {
-        if (record.ProviderKind is { } kind)
-            return kind.UsesModel() && record.Model.Length > 0 ? $"{kind.DisplayName()} · {record.Model}" : kind.DisplayName();
-        var label = record.ProviderLabel ?? "—";
-        return record.Model.Length == 0 ? label : $"{label} · {record.Model}";
+        if (providerKind is { } kind)
+            return kind.UsesModel() && model.Length > 0 ? $"{kind.DisplayName()} · {model}" : kind.DisplayName();
+        var label = providerLabel ?? "—";
+        return model.Length == 0 ? label : $"{label} · {model}";
     }
 
     private static string Detail(HistoryRecord record, DateTime now) =>
@@ -500,4 +516,25 @@ public sealed partial class HistoryRowItem : INotifyPropertyChanged
     }
 
     private static string Ago(int count, string unit) => count == 1 ? $"1 {unit} ago" : $"{count} {unit}s ago";
+}
+
+/// <summary>
+/// One Follow-up turn in an expanded history row (macOS HistoryRow.followUpTurn): its heading (the typed instruction,
+/// else the action's name), provider and model, and its output or error.
+/// </summary>
+public sealed partial class HistoryTurnItem
+{
+    internal HistoryTurnItem(FollowUpTurn turn) => Turn = turn;
+
+    public FollowUpTurn Turn { get; }
+
+    /// <summary>"Follow-up · Make it more formal".</summary>
+    public string Heading => $"Follow-up · {Turn.Instruction ?? Turn.ActionName ?? "—"}";
+
+    public string ProviderText => HistoryRowItem.ProviderModel(Turn.ProviderKind, null, Turn.Model);
+    public string OutputText => HistoryRowItem.OrDash(Turn.Output);
+    public string ErrorText => Turn.ErrorMessage ?? "Unknown error";
+    public string ErrorDisplayText => HistoryRowItem.OrDash(ErrorText);
+    public Visibility SuccessVisibility => Turn.Success ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility FailureVisibility => Turn.Success ? Visibility.Collapsed : Visibility.Visible;
 }
