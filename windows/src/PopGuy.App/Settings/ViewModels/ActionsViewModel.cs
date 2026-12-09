@@ -28,9 +28,25 @@ internal enum ActionTypeFilter
 /// <summary>A built-in action's card: its title, toolbar icon (SF Symbol name) and description.</summary>
 internal sealed record BuiltinInfo(string Title, string Symbol, string Subtitle);
 
+/// <summary>The end of a "Load models" run (macOS ModelField.loadModels).</summary>
+internal abstract record ModelLoadOutcome
+{
+    /// <summary>The list was stored in <see cref="ModelListCache.Shared"/>; <paramref name="Count"/> may be 0.</summary>
+    public sealed record Loaded(int Count) : ModelLoadOutcome;
+
+    /// <summary>A cloud provider without a saved key: no request was made.</summary>
+    public sealed record NoKey() : ModelLoadOutcome;
+
+    /// <summary>Custom without an http(s) base URL: no request was made.</summary>
+    public sealed record NoEndpoint() : ModelLoadOutcome;
+
+    /// <summary>The request failed; <paramref name="Message"/> is short and never carries the key.</summary>
+    public sealed record Failed(string Message) : ModelLoadOutcome;
+}
+
 /// <summary>
 /// The state and checks behind Settings → Actions (macOS ActionsView.swift): which cards show for the search and type
-/// filter, the settings changes the cards make, the model Check, the Speak card's voice lists, saved cloud speech
+/// filter, the settings changes the cards make, the model Check and Load models, the Speak card's voice lists, saved cloud speech
 /// keys and preview, and the Look up card's Babylon files and their indexes (built off the UI thread). Keys are read
 /// from the secret store (Credential Manager) for a check only, off the UI thread, and never kept or logged. UI thread
 /// only, except where noted.
@@ -506,6 +522,55 @@ internal sealed class ActionsViewModel
         VerifyOutcome.Unreachable => "Couldn't reach provider",
         VerifyOutcome.NoEndpoint => "Set the base URL first",
         _ => "No key saved",
+    };
+
+    // Load models (macOS ModelField.loadModels).
+
+    /// <summary>
+    /// Lists <paramref name="kind"/>'s models with the saved key and stores them in <see cref="ModelListCache.Shared"/>:
+    /// a cloud provider without a key is NoKey (no request), Custom without a base URL is NoEndpoint; Ollama and Custom
+    /// may be keyless. Cancelling <paramref name="ct"/> throws.
+    /// </summary>
+    public async Task<ModelLoadOutcome> LoadModelsAsync(ProviderKind kind, CancellationToken ct)
+    {
+        // The base URL is read once, on the UI thread: the cache key and the load use the same string.
+        var baseUrl = ModelListBaseUrl(kind);
+        var key = await Task.Run(() => ReadKey(kind), ct) ?? "";
+        if (key.Length == 0 && kind is not (ProviderKind.Ollama or ProviderKind.Custom)) return new ModelLoadOutcome.NoKey();
+        if (kind == ProviderKind.Custom && CustomEndpoint() is null) return new ModelLoadOutcome.NoEndpoint();
+        var listKey = ModelListCache.Key(kind, baseUrl);
+        try
+        {
+            var models = await Task.Run(() => ModelListLoader.LoadAsync(kind, key, baseUrl, ct: ct), ct);
+            ModelListCache.Shared.Set(listKey, models);
+            return new ModelLoadOutcome.Loaded(models.Count);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (ModelListError e) when (e.Kind == ModelListErrorKind.NoEndpoint)
+        {
+            return new ModelLoadOutcome.NoEndpoint();
+        }
+        catch (Exception e)
+        {
+            return new ModelLoadOutcome.Failed(ModelListLoader.Message(e, key));
+        }
+    }
+
+    /// <summary>The <see cref="ModelListCache"/> key of <paramref name="kind"/>'s list (Ollama and Custom per base URL).</summary>
+    public string ModelListKey(ProviderKind kind) => ModelListCache.Key(kind, ModelListBaseUrl(kind));
+
+    /// <summary>The loaded list of <paramref name="kind"/> (possibly empty), or null when none was loaded.</summary>
+    public IReadOnlyList<string>? LoadedModels(ProviderKind kind) => ModelListCache.Shared.Get(ModelListKey(kind));
+
+    /// <summary>The user-set base URL the list is loaded from and keyed by (Ollama, Custom; trimmed), else null.</summary>
+    private string? ModelListBaseUrl(ProviderKind kind) => kind switch
+    {
+        ProviderKind.Ollama => _settings.Current.OllamaBaseUrl.Trim(),
+        ProviderKind.Custom => _settings.Current.CustomBaseUrl.Trim(),
+        _ => null,
     };
 
     /// <summary>Custom's base URL when it is an absolute http(s) URL, else null (not configured).</summary>

@@ -178,13 +178,13 @@ public sealed partial class FollowUpPage : Page
 
     /// <summary>
     /// The model picked when the provider changes: the Prompt action's model on its provider, else the default local
-    /// model (the local provider) or the provider's first suggested model; "" when it has none.
+    /// model (the local provider) or the provider's default model; "" when it has none.
     /// </summary>
     private static string InitialModel(AppSettings settings, ProviderKind kind)
     {
         if (kind == settings.PromptConfig.ProviderKind) return settings.PromptConfig.Model;
         if (kind == ProviderKind.MlxLocal) return (GgufCatalog.Find(settings.DefaultLocalModelId) ?? GgufCatalog.Default).Id;
-        return kind.CuratedModels().FirstOrDefault() ?? "";
+        return kind.DefaultModel() ?? "";
     }
 
     private static string ProviderModel(ProviderKind kind, string model) =>

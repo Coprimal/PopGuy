@@ -36,10 +36,10 @@ public static class OnboardingActions
             TranslateConfig = s.TranslateConfig with
             {
                 ProviderKind = kind,
-                Model = kind.CuratedModels().FirstOrDefault() ?? s.TranslateConfig.Model,
+                Model = kind.DefaultModel() ?? s.TranslateConfig.Model,
             },
         },
-        _ => WithAiActionsOn(s, kind, kind.CuratedModels().FirstOrDefault() ?? ""),
+        _ => WithAiActionsOn(s, kind, kind.DefaultModel() ?? ""),
     };
 
     /// <summary>Saves <paramref name="change"/> when it changes anything; a failed write is logged.</summary>

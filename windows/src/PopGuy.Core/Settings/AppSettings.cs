@@ -257,7 +257,7 @@ public sealed record ActionConfig(
     [property: JsonPropertyName("providerKind")] ProviderKind ProviderKind,
     [property: JsonPropertyName("model")] string Model)
 {
-    /// <summary>The first curated OpenAI model (the spec's "gpt-5.5" is stale).</summary>
+    /// <summary>OpenAI's default model (ProviderKind.OpenAi.DefaultModel()).</summary>
     public const string DefaultModel = "gpt-6.1-terra";
 
     /// <summary>Improve, Shorten, Proofread: replaces the predefined prompt. Translate: added to it. Null: none.</summary>

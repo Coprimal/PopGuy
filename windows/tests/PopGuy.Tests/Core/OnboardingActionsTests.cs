@@ -16,7 +16,7 @@ public sealed class OnboardingActionsTests
 
         var after = OnboardingActions.WithCloudProvider(before, ProviderKind.Anthropic);
 
-        var model = ProviderKind.Anthropic.CuratedModels()[0];
+        var model = ProviderKind.Anthropic.DefaultModel()!;
         Assert.Equal("claude-sonnet-5-5", model);
         Assert.All(
             new[] { after.ImproveConfig, after.ShortenConfig, after.ProofreadConfig, after.PromptConfig, after.TranslateConfig },

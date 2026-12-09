@@ -86,12 +86,14 @@ public static class ProviderKeyValidator
         }
     }
 
-    // GET {base}/models, base trailing slashes stripped (OpenAIProvider.makeValidationRequest).
-    private static HttpRequestMessage ModelsRequest(string baseUrl, string apiKey)
+    // GET {base}/models, base trailing slashes stripped (OpenAIProvider.makeValidationRequest). Bearer only with a key:
+    // Ollama and a keyless Custom endpoint list their models without one (ModelListLoader).
+    internal static HttpRequestMessage ModelsRequest(string baseUrl, string apiKey)
     {
         var root = baseUrl.TrimEnd('/');
         var request = new HttpRequestMessage(HttpMethod.Get, ProviderValidation.HttpUrl($"{root}/models", root));
-        request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {apiKey}");
+        if (apiKey.Length > 0)
+            request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {apiKey}");
         return request;
     }
 }
