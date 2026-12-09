@@ -112,28 +112,57 @@ extension ProviderKind {
         }
     }
 
+    /// Kinds whose Model field has "Load models" (lists the ids the provider's
+    /// /models endpoint returns).
+    public nonisolated var listsModels: Bool {
+        switch self {
+        case .openAI, .anthropic, .gemini, .glm, .openRouter,
+             .ollama, .custom:                    return true
+        case .deepL, .googleTranslate,
+             .claudeCLI, .codexCLI, .geminiCLI,
+             .mlxLocal:                           return false
+        }
+    }
+
+    /// The default model id used for fresh installs, onboarding, Follow-up and
+    /// the Model field's placeholder. `nil` for kinds with no fixed default
+    /// (local runtimes, custom endpoints, translation-only providers, MLX).
+    public nonisolated var defaultModel: String? {
+        switch self {
+        case .openAI:          return "gpt-6.1-terra"
+        case .anthropic:       return "claude-sonnet-5-5"
+        case .gemini:          return "gemini-4-argon"
+        case .glm:             return "glm-5.3"
+        case .openRouter:      return "openai/gpt-6.1-sol"
+        case .claudeCLI, .codexCLI, .geminiCLI:
+            return curatedModels.first
+        case .ollama, .custom, .deepL, .googleTranslate, .mlxLocal:
+            return nil
+        }
+    }
+
     /// Guidance shown in the Model field's (i) tooltip, telling the user which
     /// model identifier this provider expects and where to find valid values.
     public nonisolated var modelHint: String {
         switch self {
         case .openAI:
-            return "Enter an OpenAI model id, e.g. \"gpt-6.1-sol\" or \"gpt-6-luna\". Find available models in your OpenAI account."
+            return "Type a model id, or click Load models to list the models your OpenAI account can use."
         case .anthropic:
-            return "Enter an Anthropic model id, e.g. \"claude-sonnet-5-5\" or \"claude-opus-5-5\". See Anthropic's model list for valid identifiers."
+            return "Type a model id, or click Load models to list the models your Anthropic account can use."
         case .ollama:
-            return "Enter the name of a model installed in Ollama / LM Studio, e.g. \"llama3.1\" or \"qwen2.5\". Run `ollama list` to see installed models."
+            return "Type a model name, or click Load models to list the models installed in Ollama / LM Studio."
         case .deepL:
             return "DeepL handles translation automatically and does not use a model identifier — this field can be left empty."
         case .googleTranslate:
             return "Google Translate handles translation automatically and does not use a model identifier — this field can be left empty."
         case .gemini:
-            return "Enter a Gemini model id, e.g. \"gemini-4-argon\" or \"gemini-3.8-flash\". See Google AI for Developers for the current model list."
+            return "Type a model id, or click Load models to list the Gemini models your API key can use."
         case .glm:
-            return "Enter a GLM model id, e.g. \"glm-5.3\" or \"glm-5.3-flash\". See the z.ai / BigModel documentation for available models."
+            return "Type a model id, or click Load models to list the models your z.ai account can use."
         case .openRouter:
-            return "Enter an OpenRouter model id in provider/model format, e.g. \"openai/gpt-6.1-sol\" or \"google/gemini-4-argon\". Browse models at openrouter.ai."
+            return "Type a model id in provider/model format, or click Load models to list the models OpenRouter offers."
         case .custom:
-            return "Enter the model identifier expected by your custom OpenAI-compatible endpoint (e.g. the model name your local server advertises)."
+            return "Type the model id your endpoint expects, or click Load models to list the models your server serves."
         case .claudeCLI:
             return "Optional. A model alias (opus/sonnet/haiku/fable) or full id; empty uses the CLI default."
         case .codexCLI:
@@ -181,24 +210,14 @@ extension ProviderKind {
 // MARK: - ProviderKind curated models
 
 extension ProviderKind {
-    /// A small, curated list of well-known model identifiers shown in the Settings
-    /// model-picker dropdown.  Users may still type any valid id into the field;
-    /// this list is a convenience starting point, not an exhaustive catalogue.
-    /// Returns an empty array for providers where no curated list is applicable
-    /// (local/custom runtimes and translation-only providers).
+    /// The fixed model list shown in the Settings model picker: only the CLI
+    /// model aliases and the on-device (MLX) catalog. Cloud and local-server
+    /// providers return an empty array; their lists come from "Load models"
+    /// (see `listsModels`), and users may always type any valid id.
     public nonisolated var curatedModels: [String] {
         switch self {
-        case .openAI:
-            return ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-luna"]
-        case .anthropic:
-            return ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]
-        case .gemini:
-            return ["gemini-4-argon", "gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"]
-        case .glm:
-            return ["glm-5.3", "glm-5.3-flashx", "glm-5.3-flash", "glm-5.2", "glm-5.1", "glm-4.7"]
-        case .openRouter:
-            return ["openai/gpt-6.1-sol", "anthropic/claude-opus-5.5", "google/gemini-4-argon", "z-ai/glm-5.3"]
-        case .ollama, .custom,
+        case .openAI, .anthropic, .gemini, .glm, .openRouter,
+             .ollama, .custom,
              .deepL, .googleTranslate:
             return []
         case .mlxLocal:

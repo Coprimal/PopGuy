@@ -36,7 +36,7 @@ extension View {
     /// dimmed when disabled; `menu` keeps it from looking stuck pressed while
     /// the menu is open), with no system indicator, at its ideal size.
     /// `outlined` adds the 1 pt surface edge.
-    fileprivate func settingsMenuCapsule(height: CGFloat, horizontalPadding: CGFloat, outlined: Bool) -> some View {
+    func settingsMenuCapsule(height: CGFloat, horizontalPadding: CGFloat, outlined: Bool) -> some View {
         // A button-style menu draws the SwiftUI label through the button style;
         // a borderless one flattens it to AppKit's image + title and drops the
         // capsule.

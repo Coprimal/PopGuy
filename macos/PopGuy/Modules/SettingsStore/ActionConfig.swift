@@ -164,41 +164,40 @@ extension ActionConfig {
     /// The provider every predefined action defaults to.
     static let defaultProviderKind: ProviderKind = .openAI
 
-    /// The model every predefined action defaults to: the first entry of the
-    /// default provider's curated model list. Derived (not hard-coded) so editing
-    /// `ProviderKind.curatedModels` updates every default at once. The `??`
-    /// fallback only fires if the curated list is ever emptied.
-    static let defaultModel: String = defaultProviderKind.curatedModels.first ?? "gpt-6.1-sol"
+    /// The model every predefined action defaults to: the default provider's
+    /// `ProviderKind.defaultModel`. Derived (not hard-coded) so editing it
+    /// updates every default at once. The `??` fallback never fires for OpenAI.
+    static let defaultModel: String = defaultProviderKind.defaultModel ?? "gpt-6.1-terra"
 
-    /// Default configuration for Improve: OpenAI / first curated model.
+    /// Default configuration for Improve: OpenAI / default model.
     static let defaultImprove = ActionConfig(
         id: .improve,
         providerKind: defaultProviderKind,
         model: defaultModel
     )
 
-    /// Default configuration for Shorten: OpenAI / first curated model.
+    /// Default configuration for Shorten: OpenAI / default model.
     static let defaultShorten = ActionConfig(
         id: .shorten,
         providerKind: defaultProviderKind,
         model: defaultModel
     )
 
-    /// Default configuration for Proofread: OpenAI / first curated model.
+    /// Default configuration for Proofread: OpenAI / default model.
     static let defaultProofread = ActionConfig(
         id: .proofread,
         providerKind: defaultProviderKind,
         model: defaultModel
     )
 
-    /// Default configuration for Translate: OpenAI / first curated model.
+    /// Default configuration for Translate: OpenAI / default model.
     static let defaultTranslate = ActionConfig(
         id: .translate,
         providerKind: defaultProviderKind,
         model: defaultModel
     )
 
-    /// Default configuration for Prompt: OpenAI / first curated model.
+    /// Default configuration for Prompt: OpenAI / default model.
     static let defaultPrompt = ActionConfig(
         id: .prompt,
         providerKind: defaultProviderKind,

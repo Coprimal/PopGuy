@@ -523,7 +523,7 @@ struct OnboardingProviderPage: View {
     private static func pointActionsAtCloudProvider(_ provider: ProviderKind, settings: SettingsStore) {
         switch provider {
         case .openAI, .anthropic, .gemini:
-            let model = provider.curatedModels.first ?? ""
+            let model = provider.defaultModel ?? ""
             for kind in [ActionKind.improve, .shorten, .proofread, .prompt] {
                 let current = settings.config(for: kind)
                 if current.providerKind == provider, current.model == model {
@@ -542,7 +542,7 @@ struct OnboardingProviderPage: View {
             }
         case .deepL, .googleTranslate:
             let current = settings.config(for: .translate)
-            let model = provider.curatedModels.first ?? current.model
+            let model = provider.defaultModel ?? current.model
             if current.providerKind == provider, current.model == model {
                 return
             }

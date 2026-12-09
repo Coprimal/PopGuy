@@ -123,7 +123,7 @@ struct FollowUpSettingsView: View {
                 .selectableModels(installed: settings.installedLocalModels, presetID: nil)
                 .first { $0.completionPrompt == nil }?.id ?? ""
         }
-        return kind.curatedModels.first ?? ""
+        return kind.defaultModel ?? ""
     }
 
     private var modelGroup: some View {

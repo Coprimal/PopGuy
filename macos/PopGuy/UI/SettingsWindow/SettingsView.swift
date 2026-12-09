@@ -1971,6 +1971,28 @@ struct ModelField: View {
     /// Pending task that auto-clears `checkOutcome` after a short delay.
     @State private var checkDismissTask: Task<Void, Never>? = nil
 
+    /// Loaded model lists, shared by every Model field of the same provider/base URL.
+    @ObservedObject private var listStore = ModelListStore.shared
+
+    /// True from the "Load models" click until the load ends (set in the click's frame).
+    @State private var isLoadingModels: Bool = false
+
+    /// True once the load has run for `loadSpinnerDelay` (no spinner flash on fast loads).
+    @State private var showsLoadSpinner: Bool = false
+
+    /// The "Load models" task, cancelled on reload, provider change and disappear.
+    @State private var loadTask: Task<Void, Never>? = nil
+
+    /// Caption under the row after a load; stays until the next load or a provider change.
+    @State private var loadCaption: LoadCaption? = nil
+
+    private enum LoadCaption: Equatable {
+        case error(String)
+        case note(String)
+    }
+
+    private static let loadSpinnerDelay: Duration = .milliseconds(150)
+
     // MARK: - Derived helpers
 
     private var curated: [String] { providerKind.curatedModels }
@@ -2012,8 +2034,10 @@ struct ModelField: View {
                 mlxLocalModelPicker
             } else if hasCurated {
                 pickerWithCustomMode
+            } else if providerKind.listsModels {
+                loadableModelRow
             } else {
-                // No curated list (Ollama, Custom…) — always show plain TextField.
+                // No curated list and no model list to load — always show plain TextField.
                 HStack(spacing: 6) {
                     TextField(placeholder, text: $model)
                         .textFieldStyle(.settings)
@@ -2038,7 +2062,10 @@ struct ModelField: View {
             // still be the previous provider.
             syncCustomMode(for: newKind)
             checkOutcome = nil
+            cancelModelLoad()
+            loadCaption = nil
         }
+        .onDisappear { cancelModelLoad() }
         .onChange(of: model) { _ in
             checkOutcome = nil
         }
@@ -2186,6 +2213,168 @@ struct ModelField: View {
                 checkButton
             }
         }
+    }
+
+    // MARK: - Loadable model row
+
+    /// Free-text field + "N models" menu (once loaded) + "Load models" + Check,
+    /// for providers whose model list can be loaded. Any typed id is accepted.
+    @ViewBuilder
+    private var loadableModelRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                TextField(providerKind.defaultModel ?? placeholder, text: $model)
+                    .textFieldStyle(.settings)
+                    .frame(maxWidth: 200)
+                if let settings, keychain != nil {
+                    let key = modelListKey(settings)
+                    if let models = listStore.lists[key], !models.isEmpty {
+                        loadedModelsMenu(models)
+                    }
+                    loadModelsButton(disabled: isLoadingModels || listStore.loading.contains(key))
+                }
+                checkButton
+            }
+            if let loadCaption {
+                switch loadCaption {
+                case .error(let text):
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                case .note(let text):
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+            }
+        }
+    }
+
+    /// Capsule menu of the loaded ids; a plain Menu (not a Picker) so a typed
+    /// id outside the list needs no tag.
+    private func loadedModelsMenu(_ models: [String]) -> some View {
+        let title = models.count == 1 ? "1 model" : "\(models.count) models"
+        return Menu {
+            ForEach(models, id: \.self) { id in
+                Button {
+                    model = id
+                } label: {
+                    if id == model {
+                        Label(id, systemImage: "checkmark")
+                    } else {
+                        Text(id)
+                    }
+                }
+            }
+        } label: {
+            SettingsInlineMenuLabel(title: title)
+        }
+        .settingsMenuCapsule(height: 24, horizontalPadding: 12, outlined: false)
+        .accessibilityLabel("Loaded models")
+        .accessibilityValue(title)
+    }
+
+    private func loadModelsButton(disabled: Bool) -> some View {
+        Button { loadModels() } label: {
+            // The title keeps the button's width while the spinner shows.
+            Text("Load models")
+                .opacity(showsLoadSpinner ? 0 : 1)
+                .overlay {
+                    if showsLoadSpinner {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
+        }
+        .buttonStyle(RowTextButtonStyle())
+        .disabled(disabled)
+        .hoverTooltip("Lists the models of \(providerKind.displayName)")
+    }
+
+    /// The store key for this field: Ollama and Custom are per base URL.
+    private func modelListKey(_ settings: SettingsStore) -> ModelListStore.Key {
+        ModelListStore.Key(kind: providerKind, baseURL: modelListBaseURL(providerKind, settings: settings))
+    }
+
+    /// The user-set base URL for Ollama / Custom (trimmed; nil when empty or
+    /// not a URL with a host), else nil. Feeds both the store key and the load.
+    private func modelListBaseURL(_ kind: ProviderKind, settings: SettingsStore) -> URL? {
+        let raw: String
+        switch kind {
+        case .ollama: raw = settings.ollamaBaseURL
+        case .custom: raw = settings.customBaseURL
+        default: return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed), url.host != nil else { return nil }
+        return url
+    }
+
+    // MARK: - Load action
+
+    private func loadModels() {
+        guard let settings, let keychain else { return }
+        loadTask?.cancel()
+        loadCaption = nil
+
+        let kind = providerKind
+        let apiKey = keychain.key(for: kind) ?? ""
+        // Ollama and Custom may be keyless; the cloud providers need a saved key.
+        if apiKey.isEmpty && kind != .ollama && kind != .custom {
+            resetLoadState()
+            loadCaption = .error("Save an API key first.")
+            return
+        }
+        let baseURL = modelListBaseURL(kind, settings: settings)
+        if kind == .custom && baseURL == nil {
+            resetLoadState()
+            loadCaption = .error(ModelListError.noEndpoint.errorDescription ?? "Set the base URL first.")
+            return
+        }
+        let key = ModelListStore.Key(kind: kind, baseURL: baseURL)
+
+        // Disable in the click's frame; the spinner fades in only on slow loads.
+        isLoadingModels = true
+        showsLoadSpinner = false
+        loadTask = Task {
+            let spinnerTask = Task {
+                try? await Task.sleep(for: Self.loadSpinnerDelay)
+                // isLoadingModels: a provider change may have cancelled the load meanwhile.
+                guard !Task.isCancelled, isLoadingModels else { return }
+                showsLoadSpinner = true
+            }
+            defer { spinnerTask.cancel() }
+            let caption: LoadCaption?
+            do {
+                let models = try await ModelListStore.shared.load(key, apiKey: apiKey, baseURL: baseURL)
+                caption = models.isEmpty ? .note("No models listed; type the model id.") : nil
+            } catch is CancellationError {
+                // Not cancelled by this view: don't leave the button disabled.
+                if !Task.isCancelled { resetLoadState() }
+                return
+            } catch {
+                caption = .error(ModelListLoader.message(for: error, apiKey: apiKey))
+            }
+            // Cancelled (reload, provider change, disappear): the canceller owns the state.
+            guard !Task.isCancelled else { return }
+            resetLoadState()
+            loadCaption = caption
+        }
+    }
+
+    /// Cancel an in-flight load and clear its spinner/disabled state.
+    private func cancelModelLoad() {
+        loadTask?.cancel()
+        resetLoadState()
+    }
+
+    private func resetLoadState() {
+        loadTask = nil
+        isLoadingModels = false
+        showsLoadSpinner = false
     }
 
     // MARK: - Check button

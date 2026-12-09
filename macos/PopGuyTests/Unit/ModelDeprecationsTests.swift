@@ -104,11 +104,11 @@ struct ModelDeprecationsTests {
         }
     }
 
-    @Test("No deprecated key is offered in curatedModels", arguments: ProviderKind.allCases)
-    func noKeyInCuratedModels(kind: ProviderKind) {
+    @Test("No deprecated key is the defaultModel or offered in curatedModels", arguments: ProviderKind.allCases)
+    func noKeyInDefaultOrCuratedModels(kind: ProviderKind) {
         let map = kind.deprecatedModelReplacements
-        for model in kind.curatedModels {
-            #expect(map[model] == nil, "\(kind): curated \(model) is deprecated")
+        for model in [kind.defaultModel].compactMap({ $0 }) + kind.curatedModels {
+            #expect(map[model] == nil, "\(kind): default/curated \(model) is deprecated")
         }
     }
 
