@@ -158,6 +158,43 @@ func shouldAttemptClipboardFallback(
         || (!fromMouseUp && isKeyboardSelectAll && isBrowser)
 }
 
+#if DEBUG
+// MARK: - DEBUG capture timing
+
+/// DEBUG-only timing of one capture, from its trigger (mouse-up, AX signal,
+/// chord, hotkey) to its emit or exit, written as one `capture-timing` line on
+/// the unified log. Never logs the selected text. Times are monotonic uptime.
+struct CaptureTiming {
+    static func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    let start: TimeInterval
+    private var stepStart: TimeInterval = 0
+    private var probeMs: Int?
+    private var captureMs: Int?
+
+    init(start: TimeInterval = CaptureTiming.now()) {
+        self.start = start
+    }
+
+    mutating func beginStep() { stepStart = Self.now() }
+    mutating func endProbe() { probeMs = Self.ms(since: stepStart) }
+    mutating func endCapture() { captureMs = Self.ms(since: stepStart) }
+
+    func log(to logger: Logger, trigger: String, outcome: String) {
+        let probe = probeMs.map(String.init) ?? "-"
+        let capture = captureMs.map(String.init) ?? "-"
+        let total = Self.ms(since: start)
+        logger.debug(
+            "capture-timing trigger=\(trigger, privacy: .public) probe_ms=\(probe, privacy: .public) capture_ms=\(capture, privacy: .public) total_ms=\(total, privacy: .public) outcome=\(outcome, privacy: .public)"
+        )
+    }
+
+    private static func ms(since time: TimeInterval) -> Int {
+        Int(((now() - time) * 1000).rounded())
+    }
+}
+#endif
+
 // MARK: - Keyboard selection gestures
 
 /// Key codes of the navigation keys that select text with Shift held: the
@@ -319,6 +356,14 @@ final class SelectionPipeline {
 
     /// Keyboard select-all branch log (never the selected text).
     private static let selectionLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PopGuy", category: "selection")
+
+    #if DEBUG
+    /// Trigger time handed from the debounce Task to `captureAndEmit`, which
+    /// reads it before its first suspension.
+    private var debugCaptureStart: TimeInterval = 0
+    /// Generation whose ⌘C fallback last emitted an event (capture-timing only).
+    private var debugClipboardEmittedGeneration: Int?
+    #endif
 
     // Debounce: coalesce rapid AX notifications (e.g. dragging to extend a
     // selection fires many events) into one read.
@@ -583,6 +628,9 @@ final class SelectionPipeline {
     /// that distinguishes the mouse-up-driven path from the passive AX-notification
     /// path. It is also used by Finding 2's `.inconclusive` guard.
     private func scheduleCapture(pid: pid_t, fromMouseUp: Bool = false, isKeyboardSelectAll: Bool = false) {
+        #if DEBUG
+        let triggerUptime = CaptureTiming.now()
+        #endif
         // Take a synchronous snapshot of gesture state NOW (before creating the Task)
         // so the values are frozen at schedule time, not read after the debounce sleep.
         let fresh = gestureAnchor(
@@ -640,6 +688,9 @@ final class SelectionPipeline {
             self.pendingMouseReleasePoint = nil
             self.pendingGrewDownward = nil
             self.pendingIsKeyboardSelectAll = false
+            #if DEBUG
+            self.debugCaptureStart = triggerUptime
+            #endif
             await self.captureAndEmit(
                 pid: pid,
                 mouseReleasePoint: mergedMouseReleasePoint,
@@ -684,6 +735,13 @@ final class SelectionPipeline {
         fromMouseUp: Bool = false,
         isKeyboardSelectAll: Bool = false
     ) async {
+        #if DEBUG
+        var timing = CaptureTiming(start: debugCaptureStart)
+        var timingOutcome = "absent"
+        defer {
+            timing.log(to: Self.selectionLog, trigger: fromMouseUp ? "mouseUp" : "signal", outcome: timingOutcome)
+        }
+        #endif
         // A keyboard select-all in a browser: AX read first; the ⌘C fallback runs
         // only when the read yields nothing (see `shouldAttemptClipboardFallback`).
         let isBrowser = isKeyboardSelectAll && Self.isBrowser(pid: pid)
@@ -711,7 +769,13 @@ final class SelectionPipeline {
         //              point (drag) OR it is a double-click. Passive AX-notification
         //              path (fromMouseUp=false) always falls through, but without
         //              the AX tree descent (see `shouldAllowDescendingCapture`).
+        #if DEBUG
+        timing.beginStep()
+        #endif
         let probeResult = engine.probeSelection(from: pid)
+        #if DEBUG
+        timing.endProbe()
+        #endif
         let probe: String
         switch probeResult {
         case .absent: probe = "absent"
@@ -735,6 +799,9 @@ final class SelectionPipeline {
                     isDoubleClick: isDoubleClick,
                     generation: generation
                 )
+                #if DEBUG
+                if debugClipboardEmittedGeneration == generation { timingOutcome = "clipboard" }
+                #endif
                 return
             }
             // A browser select-all: Chromium's probe of a fresh whole-page
@@ -782,7 +849,13 @@ final class SelectionPipeline {
             mouseReleasePoint: mouseReleasePoint,
             isDoubleClick: isDoubleClick
         )
+        #if DEBUG
+        timing.beginStep()
+        #endif
         let captureResult = engine.captureSelection(from: pid, allowsDescent: allowsDescent)
+        #if DEBUG
+        timing.endCapture()
+        #endif
         switch captureResult {
         case .captured(let selection):
             let event = SelectionEvent(
@@ -798,6 +871,9 @@ final class SelectionPipeline {
             }
             lastEmittedGeneration = max(lastEmittedGeneration, generation)
             continuation.yield(event)
+            #if DEBUG
+            timingOutcome = "emitted"
+            #endif
 
         case .emptySelection, .unavailable:
             // AX returned no usable selection text:
@@ -826,6 +902,9 @@ final class SelectionPipeline {
             // (see below).
             var axResult = "empty"
             if case .unavailable = captureResult { axResult = "unavailable" }
+            #if DEBUG
+            timingOutcome = axResult
+            #endif
             guard shouldAttemptClipboardFallback(
                 fromMouseUp: fromMouseUp,
                 mouseReleasePoint: mouseReleasePoint,
@@ -846,6 +925,9 @@ final class SelectionPipeline {
                     isDoubleClick: isDoubleClick,
                     generation: generation
                 )
+                #if DEBUG
+                if debugClipboardEmittedGeneration == generation { timingOutcome = "clipboard" }
+                #endif
                 return
             }
             // Browser select-all: only when its toolbar would show, and never in
@@ -895,6 +977,9 @@ final class SelectionPipeline {
                     selectAllCopyKeyMark: copyKeyMark
                 )
             }.value
+            #if DEBUG
+            if debugClipboardEmittedGeneration == generation { timingOutcome = "clipboard" }
+            #endif
             logSelectAll(browser: isBrowser, probe: probe, ax: axResult, copy: outcome.copy, chars: outcome.chars)
         }
     }
@@ -991,6 +1076,9 @@ final class SelectionPipeline {
         )
         lastEmittedGeneration = max(lastEmittedGeneration, generation)
         continuation.yield(event)
+        #if DEBUG
+        debugClipboardEmittedGeneration = generation
+        #endif
         return (text.count, copy)
     }
 }

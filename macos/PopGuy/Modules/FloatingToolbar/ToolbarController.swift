@@ -60,6 +60,10 @@ nonisolated func shouldCheckSelectionClearedOnKey(
 final class ToolbarController {
 
     private static let positionLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PopGuy", category: "positioning")
+    #if DEBUG
+    /// Chord/hotkey capture-timing lines (never the selected text).
+    private static let selectionLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PopGuy", category: "selection")
+    #endif
 
     // MARK: - Dependencies
 
@@ -398,12 +402,28 @@ final class ToolbarController {
             restorePreChordClipboard(preChordClipboard)
             return
         }
+        #if DEBUG
+        var timing = CaptureTiming()
+        #endif
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            #if DEBUG
+            timing.log(to: Self.selectionLog, trigger: "chord", outcome: "unavailable")
+            #endif
             restorePreChordClipboard(preChordClipboard)
             return
         }
-        switch captureEngine.captureSelection(from: pid) {
+        #if DEBUG
+        timing.beginStep()
+        #endif
+        let captureResult = captureEngine.captureSelection(from: pid)
+        #if DEBUG
+        timing.endCapture()
+        #endif
+        switch captureResult {
         case .captured(let sel):
+            #if DEBUG
+            timing.log(to: Self.selectionLog, trigger: "chord", outcome: "emitted")
+            #endif
             handleEvent(SelectionEvent(
                 text: sel.text,
                 sourceElement: sel.sourceElement,
@@ -411,13 +431,36 @@ final class ToolbarController {
             ))
             restorePreChordClipboard(preChordClipboard)
         case .emptySelection:
+            #if DEBUG
+            timing.log(to: Self.selectionLog, trigger: "chord", outcome: "empty")
+            #endif
             restorePreChordClipboard(preChordClipboard)
         case .unavailable:
+            #if DEBUG
+            let fallbackTiming = timing
+            #endif
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self else {
+                    #if DEBUG
+                    fallbackTiming.log(to: Self.selectionLog, trigger: "chord", outcome: "unavailable")
+                    #endif
+                    return
+                }
+                #if DEBUG
+                var logged = false
+                #endif
                 if !self.isShowing, let event = await self.fallbackCaptureEvent(pid: pid) {
+                    #if DEBUG
+                    fallbackTiming.log(to: Self.selectionLog, trigger: "chord", outcome: "clipboard")
+                    logged = true
+                    #endif
                     self.handleEvent(event)
                 }
+                #if DEBUG
+                if !logged {
+                    fallbackTiming.log(to: Self.selectionLog, trigger: "chord", outcome: "unavailable")
+                }
+                #endif
                 // Restore AFTER the clipboard fallback finishes (it snapshots and
                 // restores the post-⌘C board internally) so the pre-chord contents
                 // win the final write.
@@ -463,21 +506,53 @@ final class ToolbarController {
         }
 
         // On-demand capture for the frontmost app's focused element.
-        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
-        switch captureEngine.captureSelection(from: pid) {
+        #if DEBUG
+        var timing = CaptureTiming()
+        #endif
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
+            #if DEBUG
+            timing.log(to: Self.selectionLog, trigger: "hotkey", outcome: "unavailable")
+            #endif
+            return
+        }
+        #if DEBUG
+        timing.beginStep()
+        #endif
+        let captureResult = captureEngine.captureSelection(from: pid)
+        #if DEBUG
+        timing.endCapture()
+        #endif
+        switch captureResult {
         case .captured(let sel):
+            #if DEBUG
+            timing.log(to: Self.selectionLog, trigger: "hotkey", outcome: "emitted")
+            #endif
             showThenDispatch(
                 SelectionEvent(text: sel.text, sourceElement: sel.sourceElement, screenRect: sel.screenRect),
                 id: id,
                 customActions: customActions
             )
         case .emptySelection:
+            #if DEBUG
+            timing.log(to: Self.selectionLog, trigger: "hotkey", outcome: "empty")
+            #endif
             return
         case .unavailable:
+            #if DEBUG
+            let fallbackTiming = timing
+            #endif
             // AX-blind app — defer onto a Task for the pasteboard-polling fallback.
             Task { @MainActor [weak self] in
                 guard let self, !self.isShowing,
-                      let event = await self.fallbackCaptureEvent(pid: pid) else { return }
+                      let event = await self.fallbackCaptureEvent(pid: pid) else {
+                    #if DEBUG
+                    fallbackTiming.log(to: Self.selectionLog, trigger: "hotkey", outcome: "unavailable")
+                    #endif
+                    return
+                }
+                #if DEBUG
+                fallbackTiming.log(to: Self.selectionLog, trigger: "hotkey", outcome: "clipboard")
+                #endif
                 self.showThenDispatch(event, id: id, customActions: customActions)
             }
         }
