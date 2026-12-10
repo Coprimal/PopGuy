@@ -32,7 +32,10 @@ public enum UiaCaptureStatus
     PasswordField,
 }
 
-/// <summary>What the cheap probe (<see cref="UiaSelectionReader.Probe"/>) found, without reading any text.</summary>
+/// <summary>
+/// What the cheap probe (<see cref="UiaSelectionReader.Probe"/>) found, without reading any text: about the focused
+/// element, or, when the probe searches it and the focused element has no text pattern, its enclosing page.
+/// </summary>
 public enum UiaProbeResult
 {
     /// <summary>The focused element has a non-empty text selection.</summary>
@@ -89,7 +92,8 @@ public sealed record UiaPasteTarget(bool? IsEditable, string? FocusedElementHint
 }
 
 /// <summary>
-/// Reads the focused element's text selection through UI Automation (CUIAutomation8 → focused element → text pattern).
+/// Reads the focused element's text selection through UI Automation (CUIAutomation8 → focused element → text pattern;
+/// for a focused element without one, its enclosing web page's, as macOS reads the enclosing AXWebArea).
 /// The primary capture path; the Ctrl+C fallback (<see cref="ClipboardTransaction"/>) covers apps without a text
 /// pattern, when <see cref="CaptureFallbackPolicy"/> allows it. Password fields are never read.
 /// </summary>
@@ -162,8 +166,12 @@ public static class UiaSelectionReader
     /// selection's endpoints only (its text is never read). No retry; <see cref="UiaProbeResult.Inconclusive"/> after
     /// 500 ms. Blocks the caller for 500 ms at most: call it off the UI thread.
     /// </summary>
-    public static UiaProbeResult Probe() =>
-        RunOnMtaThread("PopGuy UIA probe", ProbeTimeout, UiaProbeResult.Inconclusive, ProbeCore);
+    /// <param name="searchDocument">
+    /// When the focused element has no text pattern, probe its enclosing web page instead (<see cref="DocumentTextPattern"/>).
+    /// The pipeline turns it off for a bare click, which stays <see cref="UiaProbeResult.Inconclusive"/> there as before.
+    /// </param>
+    public static UiaProbeResult Probe(bool searchDocument) =>
+        RunOnMtaThread("PopGuy UIA probe", ProbeTimeout, UiaProbeResult.Inconclusive, () => ProbeCore(searchDocument));
 
     /// <summary>
     /// The focused element as a paste target: its value pattern's read-only state, its hint and whether it is a password
@@ -246,10 +254,11 @@ public static class UiaSelectionReader
         public string RangesText => Ranges < 0 ? "?" : Ranges.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static UiaProbeResult ProbeCore()
+    private static UiaProbeResult ProbeCore(bool searchDocument)
     {
         IUIAutomation? automation = null;
         IUIAutomationElement? element = null;
+        IUIAutomationElement? document = null;
         IUIAutomationTextPattern? textPattern = null;
         IUIAutomationTextRangeArray? ranges = null;
         IUIAutomationTextRange? range = null;
@@ -260,6 +269,7 @@ public static class UiaSelectionReader
             if (element is null) return UiaProbeResult.Inconclusive;
             if (element.CurrentIsPassword) return UiaProbeResult.Absent;
             textPattern = element.GetCurrentPattern(UIA_PATTERN_ID.UIA_TextPatternId) as IUIAutomationTextPattern;
+            if (textPattern is null && searchDocument) textPattern = DocumentTextPattern(automation, element, out document);
             if (textPattern is null) return UiaProbeResult.Inconclusive;
             ranges = textPattern.GetSelection();
             if (ranges is null || ranges.Length == 0) return UiaProbeResult.Absent;
@@ -277,8 +287,56 @@ public static class UiaSelectionReader
             Release(range);
             Release(ranges);
             Release(textPattern);
+            Release(document);
             Release(element);
             Release(automation);
+        }
+    }
+
+    /// <summary>Ancestors climbed looking for the enclosing web page (GitHub's issue body sits 7 levels below it).</summary>
+    private const int MaxDocumentSearchDepth = 32;
+
+    /// <summary>
+    /// The text pattern of <paramref name="element"/>'s nearest Document ancestor (a browser's web page, macOS's
+    /// enclosing AXWebArea), with that ancestor in <paramref name="document"/>; null when the nearest Document has no
+    /// text pattern or none is found within <see cref="MaxDocumentSearchDepth"/> levels. A page's focusable container
+    /// (tabindex, such as GitHub's issue body) takes the focus on a click but has no text pattern: the page's
+    /// selection lives on its document. A UI Automation error here gives null too: the focused element's own outcome
+    /// (no text pattern) stands.
+    /// </summary>
+    private static IUIAutomationTextPattern? DocumentTextPattern(
+        IUIAutomation automation, IUIAutomationElement element, out IUIAutomationElement? document)
+    {
+        document = null;
+        IUIAutomationTreeWalker? walker = null;
+        IUIAutomationElement? current = null;
+        try
+        {
+            walker = automation.ControlViewWalker;
+            current = walker.GetParentElement(element);
+            for (var depth = 1; current is not null && depth <= MaxDocumentSearchDepth; depth++)
+            {
+                if (current.CurrentControlType == UIA_CONTROLTYPE_ID.UIA_DocumentControlTypeId)
+                {
+                    if (current.GetCurrentPattern(UIA_PATTERN_ID.UIA_TextPatternId) is not IUIAutomationTextPattern pattern) return null;
+                    document = current;
+                    current = null;
+                    return pattern;
+                }
+                var parent = walker.GetParentElement(current);
+                Release(current);
+                current = parent;
+            }
+            return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+        finally
+        {
+            Release(current);
+            Release(walker);
         }
     }
 
@@ -380,6 +438,7 @@ public static class UiaSelectionReader
         stats.Chars = 0;
         IUIAutomation? automation = null;
         IUIAutomationElement? element = null;
+        IUIAutomationElement? document = null;
         IUIAutomationTextPattern? textPattern = null;
         IUIAutomationTextRangeArray? ranges = null;
         // Read before the selection, and kept on every result after it (the failed ones too): the hint is what tells an
@@ -394,6 +453,9 @@ public static class UiaSelectionReader
             if (element.CurrentIsPassword) return UiaSelection.PasswordField;
             hint = FocusedElementHintOf(element);
             textPattern = element.GetCurrentPattern(UIA_PATTERN_ID.UIA_TextPatternId) as IUIAutomationTextPattern;
+            // A focusable container in a web page (GitHub's issue body): the page's selection, taken only when it has
+            // text, so every other outcome stays the missing pattern the fallback policy decides on.
+            if (textPattern is null) textPattern = DocumentTextPattern(automation, element, out document);
             if (textPattern is null) return UiaSelection.Unavailable with { FocusedElementHint = hint };
 
             ranges = textPattern.GetSelection();
@@ -435,7 +497,9 @@ public static class UiaSelectionReader
 
             // Some editors (Notepad) return line breaks as a bare "\r".
             var text = LineEndings.ToLf(string.Join("\n", texts));
-            var isEditable = IsEditable(element, rangeReadOnly ?? false);
+            if (document is not null && string.IsNullOrWhiteSpace(text)) return UiaSelection.Unavailable with { FocusedElementHint = hint };
+            // The element that owns the selection: the page, as when the page itself has the focus.
+            var isEditable = IsEditable(document ?? element, rangeReadOnly ?? false);
             return string.IsNullOrWhiteSpace(text)
                 ? new UiaSelection(UiaCaptureStatus.Empty, "", isEditable, rects, hint)
                 : new UiaSelection(UiaCaptureStatus.Captured, text, isEditable, rects, hint, truncated);
@@ -443,13 +507,17 @@ public static class UiaSelectionReader
         catch (Exception)
         {
             // COM errors map to many exception types (COMException, UnauthorizedAccessException, ...), and an
-            // exception escaping this background thread would end the process. A failed read, not a missing pattern.
-            return UiaSelection.Failed with { FocusedElementHint = hint };
+            // exception escaping this background thread would end the process. A failed read, not a missing pattern;
+            // except on the page's document, read only because the focused element has no text pattern: that stands.
+            return document is not null
+                ? UiaSelection.Unavailable with { FocusedElementHint = hint }
+                : UiaSelection.Failed with { FocusedElementHint = hint };
         }
         finally
         {
             Release(ranges);
             Release(textPattern);
+            Release(document);
             Release(element);
             Release(automation);
         }

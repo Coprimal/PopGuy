@@ -220,9 +220,11 @@ public sealed class SelectionPipeline : IDisposable
                 _pending = default;
             }
 
-            var probe = UiaSelectionReader.Probe();
-            if (probe == UiaProbeResult.Inconclusive
-                && SelectionGesture.ShouldSkipInconclusiveFallback(fromMouseUp, anchor.MouseReleasePoint, anchor.IsDoubleClick))
+            // A bare click never looks past a focused element without a text pattern (a page's button or link), so a
+            // selection left on the page does not bring the toolbar back.
+            var bareClick = SelectionGesture.ShouldSkipInconclusiveFallback(fromMouseUp, anchor.MouseReleasePoint, anchor.IsDoubleClick);
+            var probe = UiaSelectionReader.Probe(searchDocument: !bareClick);
+            if (probe == UiaProbeResult.Inconclusive && bareClick)
             {
                 // Not logged: this is always a bare click (mouse-up, no drag, no double-click), so a line per click.
                 return;

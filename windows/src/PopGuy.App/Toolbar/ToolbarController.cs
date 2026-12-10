@@ -377,7 +377,8 @@ internal sealed class ToolbarController : IDisposable
             {
                 await Task.Delay(80).ConfigureAwait(false);
                 if (check != Interlocked.Read(ref _selectionClearedCheck)) return;
-                if (UiaSelectionReader.Probe() != UiaProbeResult.Absent) return;
+                // The focused element only: a page's collapsed selection must not hide a toolbar the copy showed.
+                if (UiaSelectionReader.Probe(searchDocument: false) != UiaProbeResult.Absent) return;
                 _dispatcher.TryEnqueue(() =>
                 {
                     if (_shown && ReferenceEquals(_current, shownFor) && _viewModel.IsAwaitingAction) Hide();
