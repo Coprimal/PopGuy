@@ -16,6 +16,11 @@ struct DictionaryEntryView: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
+    /// Measured height of the pronunciation chips (GeometryReader, not a
+    /// PreferenceKey: preferences don't fire under the toolbar's hosting view).
+    @State private var pronunciationsHeight: CGFloat = 0
+    private static let pronunciationsMaxHeight: CGFloat = 64
+
     /// Muted red for source-language examples. A softer shade than system `.red`,
     /// tuned to stay legible on both the light and dark toolbar materials.
     private var exampleColor: Color {
@@ -68,11 +73,23 @@ struct DictionaryEntryView: View {
 
             let pronunciations = entry.lexicalEntries.flatMap(\.pronunciations)
             if !pronunciations.isEmpty {
-                FlowLayout(spacing: 6) {
-                    ForEach(Array(pronunciations.enumerated()), id: \.offset) { _, pronunciation in
-                        pronunciationChip(pronunciation)
+                // Capped at ~1.5 chip rows so a long list (Free Dictionary API returns
+                // dozens of regional variants) scrolls instead of pushing the definitions out.
+                ScrollView(.vertical, showsIndicators: true) {
+                    FlowLayout(spacing: 6) {
+                        ForEach(Array(pronunciations.enumerated()), id: \.offset) { _, pronunciation in
+                            pronunciationChip(pronunciation)
+                        }
                     }
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear
+                                .onAppear { pronunciationsHeight = proxy.size.height }
+                                .onChange(of: proxy.size.height) { pronunciationsHeight = $0 }
+                        }
+                    )
                 }
+                .frame(height: min(pronunciationsHeight, Self.pronunciationsMaxHeight))
             }
 
             Text(entry.sourceName)

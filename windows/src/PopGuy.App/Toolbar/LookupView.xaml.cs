@@ -170,7 +170,8 @@ public sealed partial class LookupView : UserControl
     private void RenderPronunciations(DictionaryEntry entry)
     {
         var pronunciations = entry.LexicalEntries.SelectMany(l => l.Pronunciations).ToList();
-        PronunciationBlock.Visibility = pronunciations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PronunciationScroller.Visibility = pronunciations.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PronunciationScroller.ChangeView(null, 0, null, disableAnimation: true);
         if (pronunciations.Count == 0) return;
         var paragraph = new Paragraph();
         foreach (var pronunciation in pronunciations)
