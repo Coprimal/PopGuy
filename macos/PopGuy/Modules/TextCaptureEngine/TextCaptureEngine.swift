@@ -11,7 +11,9 @@
 //   main actor rebuilds a SourceElementRef from the pid. Every Accessibility
 //   call is bounded by a per-element messaging timeout, and each probe or
 //   capture by one wall-clock operation budget (AXBudget) checked before each
-//   call: when it runs out the result is `.timedOut`.
+//   call: when it runs out before the answer is known the result is
+//   `.timedOut`; once the text or the selection is known, the remaining
+//   best-effort reads are skipped instead.
 
 import AppKit
 import ApplicationServices
@@ -97,7 +99,7 @@ nonisolated enum CaptureResult: Sendable {
     /// AX attribute was unavailable (err != .success) — try clipboard fallback.
     case unavailable
     /// The capture's operation budget (or the tree descent's deadline) ran out,
-    /// or the app did not answer the first read.
+    /// or the app did not answer a focused-element read (hung app).
     /// Never triggers the clipboard fallback: a ⌘C queued to a stalled app
     /// could land after the clipboard restore.
     case timedOut
@@ -182,8 +184,10 @@ nonisolated struct TextCaptureEngine: Sendable {
     /// main thread for seconds in large trees (Mail). Even when allowed, the
     /// descent gives up (`.timedOut`) after `descendDeadline`.
     ///
-    /// Returns `.timedOut` when `captureBudgetSeconds` runs out first, or when
-    /// the app does not answer the first read (see `focusedElement`).
+    /// Returns `.timedOut` when `captureBudgetSeconds` runs out before the text
+    /// is read, or when the app does not answer a focused-element read (see
+    /// `focusedElement`). Once the text is read, an expired budget only drops
+    /// the best-effort extras (see `makeCapturedSelection`).
     func captureSelection(from pid: pid_t, allowsDescent: Bool = true) -> CaptureResult {
         let budget = AXBudget(seconds: Self.captureBudgetSeconds)
         do {
@@ -221,7 +225,7 @@ nonisolated struct TextCaptureEngine: Sendable {
             if nativeReadOK {
                 let text = rawValue as? String ?? ""
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return .captured(try makeCapturedSelection(text: text, focused: focused, pid: pid, budget: budget))
+                    return .captured(makeCapturedSelection(text: text, focused: focused, pid: pid, budget: budget))
                 }
             }
 
@@ -398,8 +402,10 @@ nonisolated struct TextCaptureEngine: Sendable {
     /// NEVER reads `kAXSelectedTextAttribute` or `AXStringForTextMarkerRange` —
     /// those are O(size) and defeat the purpose of this probe.
     ///
-    /// Returns `.timedOut` when `probeBudgetSeconds` runs out first, or when
-    /// the app does not answer the first read (see `focusedElement`).
+    /// Returns `.timedOut` when `probeBudgetSeconds` runs out before the
+    /// answer is known, or when the app does not answer the focused-element
+    /// read (see `focusedElement`). Once the selected range confirms a
+    /// selection, an expired budget only drops the optional rect.
     func probeSelection(from pid: pid_t) -> ProbeResult {
         let budget = AXBudget(seconds: Self.probeBudgetSeconds)
         do {
@@ -439,8 +445,11 @@ nonisolated struct TextCaptureEngine: Sendable {
                 if AXValueGetValue(axVal, .cfRange, &cfRange) {
                     if Self.isNonEmptyRange(cfRange) {
                         // Reuse the already-obtained range AXValue for the
-                        // bounds call (avoids a second round-trip).
-                        let rect = try boundsForRange(rangeRaw: rangeRaw, on: focused, budget: budget)
+                        // bounds call (avoids a second round-trip). The answer
+                        // is known here, so the rect is best-effort: nil when
+                        // the budget ran out, instead of the whole probe
+                        // becoming `.timedOut`.
+                        let rect = try? boundsForRange(rangeRaw: rangeRaw, on: focused, budget: budget)
                         return .present(SelectionProbe(
                             pid: focusedPID,
                             screenRect: rect
@@ -597,7 +606,10 @@ nonisolated struct TextCaptureEngine: Sendable {
             budget: budget
         )
 
-        guard let focused = try focusedElement(in: appElement, budget: budget) else { return nil }
+        // Same hung-app rule as the first read: a refetch the app does not
+        // answer is `.timedOut`, not "no focus" (which would end as
+        // `.unavailable` and start the ⌘C fallback against a hung app).
+        guard let focused = try focusedElement(in: appElement, budget: budget, hungAppTimesOut: true) else { return nil }
         AXUIElementSetMessagingTimeout(focused, Self.axMessagingTimeout)
 
         // Native field inside the woken app (e.g. the Chrome omnibox). An empty
@@ -608,7 +620,7 @@ nonisolated struct TextCaptureEngine: Sendable {
         if AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &rawValue) == .success {
             let text = rawValue as? String ?? ""
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .captured(try makeCapturedSelection(text: text, focused: focused, pid: pid, budget: budget))
+                return .captured(makeCapturedSelection(text: text, focused: focused, pid: pid, budget: budget))
             }
         }
 
@@ -646,7 +658,7 @@ nonisolated struct TextCaptureEngine: Sendable {
         for source in markerSources {
             if let markerText = try selectedTextViaMarker(of: source, budget: budget),
                !markerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .captured(try makeCapturedSelection(text: markerText, focused: focused, pid: pid, budget: budget))
+                return .captured(makeCapturedSelection(text: markerText, focused: focused, pid: pid, budget: budget))
             }
         }
         return nil
@@ -684,12 +696,18 @@ nonisolated struct TextCaptureEngine: Sendable {
     /// text. The screen rect is best-effort — commonly nil for web content, and
     /// the toolbar positions at the mouse when the rect is nil. The pid is the
     /// focused element's own (the paste-back target), or `pid` when unreadable.
-    private func makeCapturedSelection(text: String, focused: AXUIElement, pid: pid_t, budget: AXBudget) throws -> CapturedSelection {
+    ///
+    /// The text is already read, so the budget no longer decides the outcome:
+    /// once it has run out, the editable check and the rect read are skipped
+    /// (their budget checks throw before any AX call) and fall back to
+    /// `isEditable: false` and `screenRect: nil` instead of throwing the
+    /// captured text away as `.timedOut`.
+    private func makeCapturedSelection(text: String, focused: AXUIElement, pid: pid_t, budget: AXBudget) -> CapturedSelection {
         CapturedSelection(
             text: text,
             pid: Self.pid(of: focused, fallback: pid),
-            isEditable: try isElementEditable(focused, budget: budget),
-            screenRect: try selectionScreenRect(of: focused, budget: budget)
+            isEditable: (try? isElementEditable(focused, budget: budget)) ?? false,
+            screenRect: try? selectionScreenRect(of: focused, budget: budget)
         )
     }
 
@@ -732,7 +750,8 @@ nonisolated struct TextCaptureEngine: Sendable {
 
     /// The app's focused element, or nil when it cannot be read.
     ///
-    /// `hungAppTimesOut`: set on the first AX read of a probe or capture. An
+    /// `hungAppTimesOut`: set on every focused-element read of a probe or
+    /// capture (the first read, and the Electron refetch). An
     /// Accessibility messaging timeout surfaces as `cannotComplete`. Only when
     /// the read itself took at least `hungReadMinimumSeconds` (close to the
     /// messaging timeout) does it mean the app is not answering: it then throws

@@ -613,7 +613,11 @@ final class ToolbarController {
     /// Runs the on-demand AX job on `AXReadWorker`: the capture, then — when
     /// its result can reach `handleEvent` (captured, or unavailable before the
     /// ⌘C fallback) — the probe that tells whether a later "no selection" read
-    /// can be trusted (`selectionProbeConfirmed`).
+    /// can be trusted (`selectionProbeConfirmed`). When the capture is
+    /// `.unavailable` and that probe times out (its budget ran out or the app
+    /// did not answer), the
+    /// whole job returns `.timedOut` (no toolbar, no synthetic ⌘C, since a ⌘C
+    /// queued to a stalled app could land after the clipboard restore).
     private func readOnDemand(pid: pid_t) async -> AXRead<(capture: CaptureResult, probeConfirmed: Bool)> {
         let engine = captureEngine
         return await AXReadWorker.shared.read(
@@ -623,11 +627,20 @@ final class ToolbarController {
         ) {
             let capture = engine.captureSelection(from: pid)
             switch capture {
-            case .captured, .unavailable:
+            case .captured:
                 if case .present = engine.probeSelection(from: pid) {
                     return (capture, true)
                 }
                 return (capture, false)
+            case .unavailable:
+                switch engine.probeSelection(from: pid) {
+                case .present:
+                    return (capture, true)
+                case .timedOut:
+                    return (.timedOut, false)
+                case .absent, .inconclusive:
+                    return (capture, false)
+                }
             case .emptySelection, .timedOut:
                 return (capture, false)
             }
