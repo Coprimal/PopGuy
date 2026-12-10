@@ -812,12 +812,12 @@ final class ActionEngineHandler: ToolbarActionHandling {
             missProviderLabel: config.provider.displayName,
             viewModel: viewModel
         ) {
-            let entry = try await DictionaryEngine().lookup(
+            let result = try await DictionaryEngine().lookup(
                 term: text,
                 config: config,
                 babylonDictionaries: babylonDictionaries
             )
-            return [DictionaryProviderResult(providerKind: config.provider, entry: entry)]
+            return [result]
         }
     }
 

@@ -862,6 +862,92 @@ struct DictionaryEngineLookupAllTests {
             _ = try await engine.lookupAll(term: "hello", config: .default)
         }
     }
+
+    @Test("lookupAll: a miss beats a network failure, a rate limit beats both")
+    func lookupAllPrecedence() async {
+        let missAndOffline = makeEngine([
+            .macOSBuiltin: .failure(.notFound),
+            .minhqnd: .failure(.network(underlying: "HTTP 402")),
+            .freeDictionaryAPI: .failure(.notFound),
+        ])
+        await #expect(throws: DictionaryLookupError.notFound) {
+            _ = try await missAndOffline.lookupAll(term: "hello", config: .default)
+        }
+
+        let limitedAndOffline = makeEngine([
+            .macOSBuiltin: .failure(.network(underlying: "offline")),
+            .minhqnd: .failure(.network(underlying: "HTTP 402")),
+            .freeDictionaryAPI: .failure(.rateLimited),
+        ])
+        await #expect(throws: DictionaryLookupError.rateLimited) {
+            _ = try await limitedAndOffline.lookupAll(term: "hello", config: .default)
+        }
+    }
+
+    @Test("lookupAll names every failing source when all providers fail", arguments: [
+        ("", "macOS Dictionary, minhqnd and Free Dictionary API are unavailable right now."),
+        ("vi", "minhqnd and Free Dictionary API are unavailable right now."),
+    ])
+    func lookupAllNamesFailingSources(definitionLanguage: String, expected: String) async {
+        var config = DictionaryConfig.default
+        config.definitionLanguage = definitionLanguage
+        let engine = makeEngine([
+            .macOSBuiltin: .failure(.network(underlying: "offline")),
+            .minhqnd: .failure(.network(underlying: "HTTP 402")),
+            .freeDictionaryAPI: .failure(.decoding("bad JSON")),
+        ])
+
+        await #expect(throws: DictionaryLookupError.network(underlying: expected)) {
+            _ = try await engine.lookupAll(term: "hello", config: config)
+        }
+    }
+
+    @Test("lookup falls back from an unavailable minhqnd to Free Dictionary API")
+    func lookupFallsBackFromMinhqnd() async throws {
+        var config = DictionaryConfig.default
+        config.provider = .minhqnd
+        let engine = makeEngine([
+            .minhqnd: .failure(.network(underlying: "HTTP 402")),
+            .freeDictionaryAPI: .success(entry("hello", source: "Free Dictionary API")),
+        ])
+
+        let result = try await engine.lookup(term: "hello", config: config)
+
+        #expect(result.providerKind == .freeDictionaryAPI)
+        #expect(result.entry.sourceName == "Free Dictionary API")
+    }
+
+    @Test("lookup combines minhqnd's and the fallback's failures like Look up", arguments: [
+        (DictionaryLookupError.network(underlying: "offline"),
+         DictionaryLookupError.network(underlying: "minhqnd and Free Dictionary API are unavailable right now.")),
+        (DictionaryLookupError.notFound, DictionaryLookupError.notFound),
+    ])
+    func lookupCombinesFallbackFailure(fallback: DictionaryLookupError, expected: DictionaryLookupError) async {
+        var config = DictionaryConfig.default
+        config.provider = .minhqnd
+        let engine = makeEngine([
+            .minhqnd: .failure(.network(underlying: "HTTP 402")),
+            .freeDictionaryAPI: .failure(fallback),
+        ])
+
+        await #expect(throws: expected) {
+            _ = try await engine.lookup(term: "hello", config: config)
+        }
+    }
+
+    @Test("lookup does not fall back when minhqnd has no definition")
+    func lookupKeepsMinhqndMiss() async {
+        var config = DictionaryConfig.default
+        config.provider = .minhqnd
+        let engine = makeEngine([
+            .minhqnd: .failure(.notFound),
+            .freeDictionaryAPI: .success(entry("hello", source: "Free Dictionary API")),
+        ])
+
+        await #expect(throws: DictionaryLookupError.notFound) {
+            _ = try await engine.lookup(term: "hello", config: config)
+        }
+    }
 }
 
 // MARK: - URL capture helper (thread-safe)
@@ -876,6 +962,19 @@ final class URLCapture: @unchecked Sendable {
     }
     func get() -> URL? {
         lock.withLock { _url }
+    }
+}
+
+/// Thread-safe, ordered list of every request URL a MockURLProtocol handler saw.
+final class URLListCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _urls: [URL] = []
+    func append(_ url: URL?) {
+        guard let url else { return }
+        lock.withLock { _urls.append(url) }
+    }
+    func get() -> [URL] {
+        lock.withLock { _urls }
     }
 }
 
@@ -901,19 +1000,63 @@ struct FreeDictionaryAPIProviderTests {
         }
     }
 
-    @Test("lookup builds the URL with definitionLanguage when sourceLanguage is nil")
-    func urlUsesDefinitionLanguage() async throws {
-        let captured = URLCapture()
+    @Test("lookup tries the definition language first, then English with that language's translations")
+    func definitionLanguageThenEnglishTranslations() async throws {
+        let captured = URLListCapture()
+        let englishPayload = Data("""
+        {
+            "word": "nhà",
+            "entries": [
+                {
+                    "partOfSpeech": "noun",
+                    "senses": [
+                        {
+                            "definition": "Strong affection.",
+                            "translations": [
+                                {"language": {"code": "vi", "name": "Vietnamese"}, "word": "tình yêu"},
+                                {"language": {"code": "fr", "name": "French"}, "word": "amour"},
+                                {"language": {"code": "vi", "name": "Vietnamese"}, "word": "ái tình"},
+                                {"language": {"code": "vi", "name": "Vietnamese"}, "word": "tình yêu"}
+                            ],
+                            "subsenses": [
+                                {
+                                    "definition": "A sub sense.",
+                                    "translations": [
+                                        {"language": {"code": "vi", "name": "Vietnamese"}, "word": "yêu"}
+                                    ]
+                                }
+                            ]
+                        },
+                        {
+                            "definition": "A score of zero.",
+                            "translations": [
+                                {"language": {"code": "fr", "name": "French"}, "word": "zéro"}
+                            ]
+                        }
+                    ]
+                }
+            ]
+        }
+        """.utf8)
         let session = makeSession(host: Self.mockHost) { req in
-            captured.set(req.url)
-            return (MockHTTPResponse(statusCode: 404), Data())
+            captured.append(req.url)
+            if req.url?.path.contains("/entries/vi/") == true {
+                return (MockHTTPResponse(statusCode: 200), Data(#"{"word":"nhà","entries":[]}"#.utf8))
+            }
+            return (MockHTTPResponse(statusCode: 200), englishPayload)
         }
         let provider = FreeDictionaryAPIProvider(session: session)
-        await #expect(throws: DictionaryLookupError.self) {
-            _ = try await provider.lookup(term: "bonjour", sourceLanguage: nil, definitionLanguage: "fr")
-        }
-        let url = try #require(captured.get())
-        #expect(url.path.contains("/fr/"))
+
+        let entry = try await provider.lookup(term: "nhà", sourceLanguage: nil, definitionLanguage: "vi")
+
+        let urls = captured.get()
+        #expect(urls.map(\.path) == ["/api/v1/entries/vi/nhà", "/api/v1/entries/en/nhà"])
+        #expect(urls.map(\.query) == [nil, "translations=true"])
+        let senses = try #require(entry.lexicalEntries.first?.senses)
+        #expect(senses.map(\.definition) == [
+            "tình yêu, ái tình, yêu \u{2014} Strong affection.",
+            "A score of zero.",
+        ])
     }
 
     @Test("lookup defaults to 'en' when both languages are nil")

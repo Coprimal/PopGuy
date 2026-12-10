@@ -143,7 +143,7 @@
                 <TextBlock
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                     Style="{StaticResource SettingsCaptionTextBlockStyle}"
-                    Text="Free Dictionary API: online, Wiktionary-based (EN / FR / ES)."
+                    Text="Free Dictionary API: online, Wiktionary, many languages; translations from English."
                     TextWrapping="Wrap" />
                 <TextBlock
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"
