@@ -12,6 +12,7 @@
 
 import AppKit
 import ApplicationServices
+import os
 
 // MARK: - Result types
 
@@ -118,7 +119,15 @@ struct TextCaptureEngine {
     ///   - `.captured` when AX succeeds and returns non-empty text.
     ///   - `.emptySelection` when AX succeeds but selection is empty/whitespace.
     ///   - `.unavailable` when AX fails (no focus, attribute absent, not trusted).
-    func captureSelection(from pid: pid_t) -> CaptureResult {
+    ///
+    /// `allowsDescent` gates the AX tree descent (see `descendingSelectionCapture`)
+    /// used when the focused element exposes no selection. Explicit triggers
+    /// (chord, hotkey) keep the default `true`; the selection pipeline passes
+    /// `true` only for a deliberate mouse gesture (drag or double-click), because
+    /// a descent on every passive selection-changed notification blocked the
+    /// main thread for seconds in large trees (Mail). Even when allowed, the
+    /// descent gives up (no capture) after `descendDeadline`.
+    func captureSelection(from pid: pid_t, allowsDescent: Bool = true) -> CaptureResult {
         let appElement = AXUIElementCreateApplication(pid)
 
         // Electron/Chromium apps (VSCode, Chrome, Slack…) keep their
@@ -165,7 +174,9 @@ struct TextCaptureEngine {
             // exposed via kAXSelectedTextAttribute (NOT the text-marker API and NOT
             // on an ancestor of the focused element). Descend the tree to collect
             // it — pure AX, no clipboard, mirroring how PopClip reads such apps.
-            if !usesEnhanced, let result = descendingSelectionCapture(appElement: appElement) {
+            // Only when the caller allows it (explicit trigger or deliberate mouse
+            // gesture), and bounded by a wall-clock deadline.
+            if !usesEnhanced, allowsDescent, let result = descendingSelectionCapture(appElement: appElement) {
                 return result
             }
 
@@ -195,6 +206,24 @@ struct TextCaptureEngine {
     /// Maximum descent depth (Books exposes the selection around depth 9).
     private static let descendMaxDepth = 30
 
+    /// Wall-clock limit (seconds) for one descent. The node budget alone does not
+    /// bound time: each node costs two synchronous AX reads, and in Mail a full
+    /// walk took 10-20 s on the main thread. Past this deadline the descent gives
+    /// up with no capture.
+    private static let descendDeadline: TimeInterval = 0.5
+
+    /// Mutable state shared across one descent: remaining node budget, the
+    /// monotonic deadline, and whether the deadline was hit.
+    private struct DescentWalk {
+        var budget: Int
+        let deadline: TimeInterval
+        var timedOut = false
+    }
+
+    #if DEBUG
+    private static let selectionLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "PopGuy", category: "selection")
+    #endif
+
     /// Collect a selection by descending the app's AX tree when the focused element
     /// exposes none. Some native apps (Apple Books and other readers) keep focus on
     /// a container (AXGroup) while the actual selection lives on AXStaticText leaves
@@ -202,14 +231,26 @@ struct TextCaptureEngine {
     /// text-marker API, and not on an ancestor of the focused element. Returns
     /// `.captured` with the joined selection, or `nil` when no element reports one.
     ///
-    /// Pure AX, no clipboard. Bounded by `descendNodeBudget` + `descendMaxDepth`
-    /// and a per-element messaging timeout so a large/hung tree cannot stall the
-    /// main thread. Anchors to the mouse pointer (`screenRect: nil`) — these apps
-    /// expose no usable selection rect.
+    /// Pure AX, no clipboard, on the main thread. Bounded by `descendNodeBudget`,
+    /// `descendMaxDepth`, a per-element messaging timeout and the `descendDeadline`
+    /// wall-clock limit, checked before each node (so one walk overruns it by at
+    /// most one node's reads). When the deadline is hit the descent returns `nil`,
+    /// never the partial selection collected so far. Callers run it only for
+    /// explicit triggers or deliberate mouse gestures (see `captureSelection`).
+    /// Anchors to the mouse pointer (`screenRect: nil`) — these apps expose no
+    /// usable selection rect.
     private func descendingSelectionCapture(appElement: AXUIElement) -> CaptureResult? {
         var pieces: [String] = []
-        var budget = Self.descendNodeBudget
-        collectSelectedText(from: appElement, depth: 0, budget: &budget, into: &pieces)
+        let start = ProcessInfo.processInfo.systemUptime
+        var walk = DescentWalk(budget: Self.descendNodeBudget, deadline: start + Self.descendDeadline)
+        collectSelectedText(from: appElement, depth: 0, walk: &walk, into: &pieces)
+        #if DEBUG
+        let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        let visited = Self.descendNodeBudget - walk.budget
+        let timedOut = walk.timedOut
+        Self.selectionLog.debug("AX descent: \(elapsedMs, privacy: .public) ms, \(visited, privacy: .public) nodes, deadline hit: \(timedOut, privacy: .public)")
+        #endif
+        guard !walk.timedOut else { return nil }
         let text = Self.assembleSelectedText(pieces)
         guard !text.isEmpty else { return nil }
         return .captured(CapturedSelection(
@@ -224,9 +265,14 @@ struct TextCaptureEngine {
     /// When an element reports a non-empty selection its subtree is PRUNED — so a
     /// container that exposes the whole selection wins in one read, and a parent +
     /// its descendants are never double-counted. Otherwise descend into children.
-    private func collectSelectedText(from element: AXUIElement, depth: Int, budget: inout Int, into pieces: inout [String]) {
-        guard depth < Self.descendMaxDepth, budget > 0 else { return }
-        budget -= 1
+    /// Stops (setting `walk.timedOut`) once the walk's deadline has passed.
+    private func collectSelectedText(from element: AXUIElement, depth: Int, walk: inout DescentWalk, into pieces: inout [String]) {
+        guard depth < Self.descendMaxDepth, walk.budget > 0, !walk.timedOut else { return }
+        guard ProcessInfo.processInfo.systemUptime < walk.deadline else {
+            walk.timedOut = true
+            return
+        }
+        walk.budget -= 1
         AXUIElementSetMessagingTimeout(element, Self.axMessagingTimeout)
 
         var selRaw: AnyObject?
@@ -241,8 +287,8 @@ struct TextCaptureEngine {
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRaw) == .success,
               let children = childrenRaw as? [AXUIElement] else { return }
         for child in children {
-            guard budget > 0 else { return }
-            collectSelectedText(from: child, depth: depth + 1, budget: &budget, into: &pieces)
+            guard walk.budget > 0, !walk.timedOut else { return }
+            collectSelectedText(from: child, depth: depth + 1, walk: &walk, into: &pieces)
         }
     }
 

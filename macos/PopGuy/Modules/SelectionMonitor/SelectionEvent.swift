@@ -99,6 +99,29 @@ func shouldSkipInconclusiveFallback(
     fromMouseUp && mouseReleasePoint == nil && !isDoubleClick
 }
 
+// MARK: - AX tree descent gate
+
+/// Returns true when `captureSelection` may descend the app's AX tree to find
+/// a selection the focused element does not expose (Apple Books and similar
+/// readers). Only a deliberate mouse gesture qualifies: a mouse-up after a drag
+/// or a double-click — the same criterion the `.absent` branch uses. The passive
+/// AX-notification / keyboard path is excluded: it fires on every
+/// selection-changed notification, and a descent there blocked the main thread
+/// for 10-20 s at a time in Mail (each notification started another full walk).
+/// Pure/testable — called by `captureAndEmit`.
+///
+/// - Parameters:
+///   - fromMouseUp: whether this capture was triggered by a left mouse-up.
+///   - mouseReleasePoint: non-nil when a drag of ≥ `dragThreshold` occurred.
+///   - isDoubleClick: whether the triggering gesture was a double-click.
+func shouldAllowDescendingCapture(
+    fromMouseUp: Bool,
+    mouseReleasePoint: CGPoint?,
+    isDoubleClick: Bool
+) -> Bool {
+    fromMouseUp && (mouseReleasePoint != nil || isDoubleClick)
+}
+
 // MARK: - Phase 3: ⌘C clipboard fallback gate
 
 /// Returns true when the ⌘C clipboard fallback should be attempted for an
@@ -638,6 +661,7 @@ final class SelectionPipeline {
     /// `fromMouseUp` is used by:
     ///   - Finding 2's `.inconclusive` guard (skip expensive fallback on bare clicks).
     ///   - Phase 3's ⌘C fallback gate (only attempt on the mouse-up path).
+    ///   - The AX tree descent gate (`shouldAllowDescendingCapture`).
     ///
     /// Phase 3 — ⌘C fallback for AX-absent drag-selections:
     ///   When the probe returns `.absent` (or the subsequent captureSelection
@@ -685,7 +709,8 @@ final class SelectionPipeline {
         //              pay the touchDescendants (≤1 s) cost on every bare click
         //              (Finding 2). Criteria: not a mouse-up OR there is a release
         //              point (drag) OR it is a double-click. Passive AX-notification
-        //              path (fromMouseUp=false) is always unchanged.
+        //              path (fromMouseUp=false) always falls through, but without
+        //              the AX tree descent (see `shouldAllowDescendingCapture`).
         let probeResult = engine.probeSelection(from: pid)
         let probe: String
         switch probeResult {
@@ -719,8 +744,9 @@ final class SelectionPipeline {
             // even though the selection lives on descendant AXStaticText elements.
             // On a deliberate selection gesture (drag or double-click) in a
             // non-enhanced app, descend the tree via captureSelection before
-            // giving up. Bare clicks still return here, preserving the cheap-probe
-            // optimization (no descend on every click).
+            // giving up (the descent has a wall-clock deadline). Bare clicks and
+            // the passive AX-notification path still return here, preserving the
+            // cheap-probe optimization (no descend on every click).
             guard fromMouseUp,
                   mouseReleasePoint != nil || isDoubleClick,
                   !TextCaptureEngine.usesEnhancedCapture(pid: pid) else {
@@ -738,7 +764,8 @@ final class SelectionPipeline {
             // fromMouseUp=true + mouseReleasePoint=nil + isDoubleClick=false.
             // A drag produces mouseReleasePoint != nil (distance ≥ dragThreshold).
             // A double-click produces isDoubleClick=true.
-            // Keyboard/AX path has fromMouseUp=false — always falls through.
+            // Keyboard/AX path has fromMouseUp=false — always falls through, but
+            // captureSelection then skips the AX tree descent (see below).
             if shouldSkipInconclusiveFallback(
                 fromMouseUp: fromMouseUp,
                 mouseReleasePoint: mouseReleasePoint,
@@ -748,7 +775,14 @@ final class SelectionPipeline {
             }
         }
 
-        let captureResult = engine.captureSelection(from: pid)
+        // The AX tree descent runs only for a deliberate mouse gesture, never on
+        // the passive AX-notification / keyboard path.
+        let allowsDescent = shouldAllowDescendingCapture(
+            fromMouseUp: fromMouseUp,
+            mouseReleasePoint: mouseReleasePoint,
+            isDoubleClick: isDoubleClick
+        )
+        let captureResult = engine.captureSelection(from: pid, allowsDescent: allowsDescent)
         switch captureResult {
         case .captured(let selection):
             let event = SelectionEvent(

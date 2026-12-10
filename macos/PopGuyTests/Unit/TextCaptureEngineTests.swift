@@ -369,6 +369,65 @@ struct SkipInconclusiveFallbackTests {
     }
 }
 
+// MARK: - AX tree descent gate
+
+/// Unit tests for `shouldAllowDescendingCapture` — the pure gate that lets
+/// `captureSelection` descend the AX tree only for a deliberate mouse gesture,
+/// never on the passive AX-notification / keyboard path (a descent there
+/// blocked the main thread for seconds in Mail).
+@Suite("shouldAllowDescendingCapture() — AX descent gesture gate")
+@MainActor
+struct AllowDescendingCaptureTests {
+
+    let somePoint = CGPoint(x: 100, y: 200)
+
+    // --- Cases that allow the descent (deliberate mouse gesture) ---
+
+    @Test("fromMouseUp + drag release point → allow")
+    func dragAllows() {
+        #expect(shouldAllowDescendingCapture(
+            fromMouseUp: true, mouseReleasePoint: somePoint, isDoubleClick: false
+        ) == true)
+    }
+
+    @Test("fromMouseUp + double-click → allow")
+    func doubleClickAllows() {
+        #expect(shouldAllowDescendingCapture(
+            fromMouseUp: true, mouseReleasePoint: nil, isDoubleClick: true
+        ) == true)
+    }
+
+    // --- Cases that must NOT allow the descent ---
+
+    @Test("fromMouseUp + no release point + not double-click (bare click) → deny")
+    func bareClickDenies() {
+        #expect(shouldAllowDescendingCapture(
+            fromMouseUp: true, mouseReleasePoint: nil, isDoubleClick: false
+        ) == false)
+    }
+
+    @Test("passive AX notification path (fromMouseUp=false, no gesture) → deny")
+    func passiveNotificationDenies() {
+        #expect(shouldAllowDescendingCapture(
+            fromMouseUp: false, mouseReleasePoint: nil, isDoubleClick: false
+        ) == false)
+    }
+
+    @Test("passive path + release point → deny")
+    func passiveWithReleasePointDenies() {
+        #expect(shouldAllowDescendingCapture(
+            fromMouseUp: false, mouseReleasePoint: somePoint, isDoubleClick: false
+        ) == false)
+    }
+
+    @Test("passive path + double-click → deny")
+    func passiveWithDoubleClickDenies() {
+        #expect(shouldAllowDescendingCapture(
+            fromMouseUp: false, mouseReleasePoint: nil, isDoubleClick: true
+        ) == false)
+    }
+}
+
 // MARK: - Finding 1: sequence test (state assertion)
 
 /// Exercises the exact sequence described in Finding 1: double-click mouse-up
