@@ -5,13 +5,22 @@
 // focused UI element. When the focused app changes, the AXObserver is
 // re-attached to the new app's element automatically.
 //
-// Strict-concurrency design:
-//   AXObserver uses a C callback with a void* refcon. The refcon carries an
-//   Unmanaged<SelectionMonitor> pointer (passUnretained). Inside the callback
-//   we recover the instance via takeUnretainedValue(), then hop to @MainActor
-//   via Task { @MainActor in … } to publish the event.
-//   The observer source is added to the main run loop so that the C callback
-//   fires on the main thread, making the Task hop lightweight and data-race-free.
+// Threading:
+//   Attaching and detaching the AXObserver is cross-process Accessibility IPC
+//   that a slow or hung source app can stall, so none of it runs on the main
+//   thread. A private actor creates and owns the AXObserver, the element the
+//   notification is registered on and the observed pid, and sets a short
+//   Accessibility messaging timeout on every element before it messages it.
+//   App activations (read on the main thread from NSWorkspace) go into an
+//   AsyncStream that keeps only the newest command, consumed by one long-lived
+//   task, so attaches run in order and the latest one wins. stop() enqueues a
+//   detach on the same stream and never waits.
+//
+//   The observer's run-loop source is added to the main run loop (Core
+//   Foundation run-loop calls are thread-safe), so the C callback still fires
+//   on the main thread. Its refcon is a retained Sendable sink holding a
+//   Sendable closure; the callback reads the pid locally and the closure hops
+//   to the main actor to publish the signal.
 //
 // Manual-QA note:
 //   PopGuy is an LSUIElement accessory app and may not receive
@@ -19,13 +28,6 @@
 //   Settings. The trust-state line in the menu is therefore best verified by
 //   reopening the menu (which calls menuNeedsUpdate) rather than relying on
 //   app-activation. The human tester should note this.
-//
-// deinit / nonisolated(unsafe) rationale:
-//   currentObserver and currentObservedElement are declared nonisolated(unsafe)
-//   so that the nonisolated deinit can read them to release the AX observer.
-//   Safety: both are only mutated on the MainActor (all write sites are
-//   @MainActor methods). deinit runs after the last retain is released, at which
-//   point no concurrent MainActor mutation can be in flight.
 
 import AppKit
 import ApplicationServices
@@ -54,41 +56,51 @@ final class SelectionMonitor {
 
     // MARK: - Private state
 
-    // nonisolated(unsafe): only mutated on MainActor; deinit needs to read
-    // them to release the AX observer from a nonisolated context. Safe because
-    // deinit runs after the last retain, so no MainActor write can race it.
-    nonisolated(unsafe) private var currentObserver: AXObserver?
-    // The element the notification was registered on — needed for
-    // AXObserverRemoveNotification (must match the element used at AddNotification).
-    nonisolated(unsafe) private var currentObservedElement: AXUIElement?
-    private var currentPid: pid_t?
+    /// Feeds attach/detach commands to the observer actor (newest wins).
+    private let commands: AsyncStream<ObserverCommand>.Continuation
+    /// Owns the observer actor (and through it the callback sink) until the
+    /// command stream finishes in deinit, then runs a final detach.
+    private var consumer: Task<Void, Never>?
     private var activationObserver: NSObjectProtocol?
+    /// True between start() and stop(). An attach requested outside that
+    /// window (an activation hop still queued at stop()) is dropped, so it can
+    /// never replace the detach in the newest-only command stream.
+    private var isRunning = false
 
     // MARK: - Lifecycle
 
-    init() {}
+    init() {
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: ObserverCommand.self,
+            bufferingPolicy: .bufferingNewest(1)
+        )
+        commands = continuation
+
+        let sink = AXObserverSink { [weak self] pid in
+            Task { @MainActor [weak self] in
+                self?.selectionChanged.send(SelectionChangedSignal(pid: pid))
+            }
+        }
+        let host = AXObserverHost(sink: sink)
+        // Captures only the stream and the actor, never self, so the monitor
+        // can deinit and finish the stream.
+        consumer = Task.detached(priority: .userInitiated) {
+            for await command in stream {
+                await host.handle(command)
+            }
+            await host.detach()
+        }
+    }
 
     deinit {
-        // deinit is nonisolated under Swift 6; we can only call thread-safe C APIs here.
-        // CFRunLoopRemoveSource and AXObserverRemoveNotification are both C APIs safe
-        // to call from any thread.
-        if let observer = currentObserver, let element = currentObservedElement {
-            AXObserverRemoveNotification(
-                observer,
-                element,
-                kAXSelectedTextChangedNotification as CFString
-            )
-            CFRunLoopRemoveSource(
-                CFRunLoopGetMain(),
-                AXObserverGetRunLoopSource(observer),
-                .defaultMode
-            )
-        }
+        // Ends the consumer loop, which then detaches the observer on the actor.
+        commands.finish()
     }
 
     /// Start monitoring. Safe to call multiple times.
     func start() {
-        attachToFrontmostApp()
+        isRunning = true
+        requestAttachToFrontmostApp()
 
         // NSWorkspace notifications are on `NSWorkspace.shared.notificationCenter`,
         // NOT `NotificationCenter.default`. Using the default center compiles but
@@ -99,14 +111,16 @@ final class SelectionMonitor {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.attachToFrontmostApp()
+                self?.requestAttachToFrontmostApp()
             }
         }
     }
 
-    /// Stop monitoring and release the current observer.
+    /// Stop monitoring and release the current observer. Never blocks: the
+    /// detach is enqueued on the observer actor.
     func stop() {
-        detachCurrentObserver()
+        isRunning = false
+        commands.yield(.detach)
         if let obs = activationObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             activationObserver = nil
@@ -115,32 +129,80 @@ final class SelectionMonitor {
 
     // MARK: - Observer management
 
-    private func attachToFrontmostApp() {
-        guard let app = NSWorkspace.shared.frontmostApplication else { return }
-        let pid = app.processIdentifier
+    private func requestAttachToFrontmostApp() {
+        guard isRunning, let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else { return }
+        commands.yield(.attach(pid))
+    }
+}
+
+// MARK: - Observer actor
+
+/// A command for the observer actor.
+private nonisolated enum ObserverCommand: Sendable {
+    case attach(pid_t)
+    case detach
+}
+
+/// The AXObserver callback's refcon: an immutable holder of a Sendable closure.
+private nonisolated final class AXObserverSink: Sendable {
+    let onSelectionChanged: @Sendable (pid_t) -> Void
+
+    init(onSelectionChanged: @escaping @Sendable (pid_t) -> Void) {
+        self.onSelectionChanged = onSelectionChanged
+    }
+}
+
+/// The AXObserver C callback. Fires on the main thread (the observer's source
+/// is on the main run loop); reads the pid locally and hands it to the sink.
+private nonisolated func selectionChangedCallback(
+    _ observer: AXObserver,
+    _ element: AXUIElement,
+    _ notification: CFString,
+    _ refcon: UnsafeMutableRawPointer?
+) {
+    guard let refcon else { return }
+    var pid: pid_t = 0
+    AXUIElementGetPid(element, &pid)
+    Unmanaged<AXObserverSink>.fromOpaque(refcon).takeUnretainedValue().onSelectionChanged(pid)
+}
+
+/// Creates and owns the AXObserver, its registered element and the observed
+/// pid. Every Accessibility message it sends is bounded by a messaging timeout.
+private actor AXObserverHost {
+    /// Seconds an Accessibility message to the source app may block.
+    private let messagingTimeout: Float = 0.5
+    /// Strong reference so a per-registration release is never the last one.
+    private let sink: AXObserverSink
+
+    private var observer: AXObserver?
+    /// The element the notification was registered on; must be the one passed
+    /// to AXObserverRemoveNotification.
+    private var registeredElement: AXUIElement?
+    /// Retain held for the sink while the observer is registered.
+    private var registeredRefcon: Unmanaged<AXObserverSink>?
+    private var currentPid: pid_t?
+
+    init(sink: AXObserverSink) {
+        self.sink = sink
+    }
+
+    func handle(_ command: ObserverCommand) {
+        switch command {
+        case .attach(let pid):
+            attach(pid: pid)
+        case .detach:
+            detach()
+        }
+    }
+
+    private func attach(pid: pid_t) {
         guard pid != currentPid else { return }
 
-        detachCurrentObserver()
+        detach()
 
-        // `refcon` carries `self` as an unretained opaque pointer.
-        // The literal closure below is @convention(c)-compatible and captures
-        // nothing — context is recovered from refcon on each invocation.
-        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
-
-        var observer: AXObserver?
-        let err = AXObserverCreate(pid, { _, element, _, refcon in
-            guard let refcon else { return }
-            let monitor = Unmanaged<SelectionMonitor>.fromOpaque(refcon).takeUnretainedValue()
-            // The source runs on the main run loop, but Task is required to
-            // call @MainActor methods from within a @convention(c) callback.
-            Task { @MainActor in
-                var pid: pid_t = 0
-                AXUIElementGetPid(element, &pid)
-                monitor.selectionChanged.send(SelectionChangedSignal(pid: pid))
-            }
-        }, &observer)
-
-        guard err == .success, let observer else { return }
+        var created: AXObserver?
+        guard AXObserverCreate(pid, selectionChangedCallback, &created) == .success,
+              let observer = created else { return }
 
         // CRITICAL 2: Register on the focused element if obtainable, else fall
         // back to the app-level element. Some apps fire AXSelectedTextChanged
@@ -149,6 +211,7 @@ final class SelectionMonitor {
         // text field within the same app) are not re-registered — the worst
         // case is a missed event from the new field until a re-attach fires.
         let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, messagingTimeout)
         let targetElement: AXUIElement
         var focusedRef: AnyObject?
         let focusErr = AXUIElementCopyAttributeValue(
@@ -160,9 +223,12 @@ final class SelectionMonitor {
            let focusedRef,
            CFGetTypeID(focusedRef as CFTypeRef) == AXUIElementGetTypeID() {
             targetElement = (focusedRef as CFTypeRef) as! AXUIElement
+            AXUIElementSetMessagingTimeout(targetElement, messagingTimeout)
         } else {
             targetElement = appElement
         }
+
+        let refcon = Unmanaged.passRetained(sink)
 
         // FIX 3: If registration on the focused element fails, retry on the
         // app-level element.  Some apps (e.g. Electron-based) report
@@ -170,57 +236,66 @@ final class SelectionMonitor {
         // notification on the app root.
         //
         // registeredElement is the element AddNotification actually succeeded
-        // on; this is what we must pass to RemoveNotification and what we store
-        // in currentObservedElement so deinit/detach remove from the correct element.
-        let registeredElement: AXUIElement
+        // on; this is what we must pass to RemoveNotification on detach.
+        let registered: AXUIElement
         let obsErr = AXObserverAddNotification(
             observer,
             targetElement,
             kAXSelectedTextChangedNotification as CFString,
-            selfPtr
+            refcon.toOpaque()
         )
         if obsErr == .success {
             // Registration on the focused element succeeded — preferred path.
-            registeredElement = targetElement
+            registered = targetElement
         } else if targetElement !== appElement {
             // Registration on the focused element failed, and it's a different
             // element from the app root — retry on the app-level element.
+            AXUIElementSetMessagingTimeout(appElement, messagingTimeout)
             let retryErr = AXObserverAddNotification(
                 observer,
                 appElement,
                 kAXSelectedTextChangedNotification as CFString,
-                selfPtr
+                refcon.toOpaque()
             )
-            guard retryErr == .success else { return }
-            registeredElement = appElement
+            guard retryErr == .success else {
+                refcon.release()
+                return
+            }
+            registered = appElement
         } else {
             // targetElement was already the appElement and it failed — give up.
+            refcon.release()
             return
         }
 
-        // Run on the main run loop so callbacks fire on the main thread.
+        // Main run loop, so callbacks fire on the main thread.
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
 
-        currentObserver = observer
-        currentObservedElement = registeredElement
+        self.observer = observer
+        registeredElement = registered
+        registeredRefcon = refcon
         currentPid = pid
     }
 
-    private func detachCurrentObserver() {
-        if let observer = currentObserver, let element = currentObservedElement {
-            AXObserverRemoveNotification(
-                observer,
-                element,
-                kAXSelectedTextChangedNotification as CFString
-            )
+    func detach() {
+        if let observer, let element = registeredElement {
+            // Remove the source first so no callback fires during teardown.
             CFRunLoopRemoveSource(
                 CFRunLoopGetMain(),
                 AXObserverGetRunLoopSource(observer),
                 .defaultMode
             )
+            AXUIElementSetMessagingTimeout(element, messagingTimeout)
+            AXObserverRemoveNotification(
+                observer,
+                element,
+                kAXSelectedTextChangedNotification as CFString
+            )
         }
-        currentObserver = nil
-        currentObservedElement = nil
+        registeredRefcon?.release()
+        registeredRefcon = nil
+        observer = nil
+        registeredElement = nil
         currentPid = nil
     }
 }

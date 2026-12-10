@@ -16,6 +16,11 @@
 //   All pasteboard and CGEvent work is @MainActor-isolated.
 //   The async delay uses polling on changeCount — no blocking sleep on the
 //   main actor.
+//   One capture at a time, process-wide (`isCapturing`): the poll suspends,
+//   so a second capture (selection pipeline or toolbar controller) starting
+//   meanwhile would snapshot the first one's synthetic copy as the "original"
+//   and restore it over the user's clipboard. A capture that finds another
+//   one running returns nil without touching the pasteboard.
 //
 // Clipboard-restore decision (Fix 1):
 //   The fallback ALWAYS restores the user's original pasteboard after reading.
@@ -98,6 +103,11 @@ struct ClipboardFallback {
     /// can tell it from the user's own Command+C ("PGCC").
     static let syntheticEventTag: Int64 = 0x5047_4343
 
+    /// True while a capture is running (shared by every instance; see the
+    /// "Strict-concurrency design" header). Cleared on every exit. Readable so
+    /// a caller can tell "refused, another capture runs" from "nothing copied".
+    private(set) static var isCapturing = false
+
     // MARK: - Public interface
 
     /// Capture selected text via the clipboard fallback.
@@ -107,11 +117,16 @@ struct ClipboardFallback {
     ///   - keepsUserCopy: called once, right before the restore, with the
     ///     changeCount seen when the copy result was read and the current one;
     ///     `true` skips the restore (see `shouldKeepUserCopy`). Defaults to never.
-    /// - Returns: The selected text, or `nil` if capture failed.
+    /// - Returns: The selected text, or `nil` if capture failed or another
+    ///   capture is already running (the pasteboard is then left untouched).
     func capture(
         from pid: pid_t,
         keepsUserCopy: (_ changeCountAtRead: Int, _ changeCountNow: Int) -> Bool = { _, _ in false }
     ) async -> String? {
+        guard !Self.isCapturing else { return nil }
+        Self.isCapturing = true
+        defer { Self.isCapturing = false }
+
         let pasteboard = NSPasteboard.general
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
         let c0 = snapshot.changeCount

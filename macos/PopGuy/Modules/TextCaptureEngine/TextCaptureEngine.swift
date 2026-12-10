@@ -4,11 +4,14 @@
 // Primary text-capture path: reads selected text from the focused AXUIElement.
 //
 // Strict-concurrency design:
-//   All public methods are @MainActor-isolated. AXUIElement is not Sendable;
-//   the CapturedSelection value type stores it as an opaque wrapper so the
-//   struct can be declared Sendable via @MainActor confinement. The payload
-//   is consumed entirely on the MainActor (FloatingToolbar — Phase 2 —
-//   is also MainActor), so @MainActor confinement is the right isolation.
+//   TextCaptureEngine is nonisolated and stateless: its probe and capture are
+//   meant to run off the main thread, on AXReadWorker's Dispatch queue, so a
+//   slow or hung source app never blocks the UI. Its results are Sendable
+//   value types (text, pid, editability, rect) holding no AXUIElement; the
+//   main actor rebuilds a SourceElementRef from the pid. Every Accessibility
+//   call is bounded by a per-element messaging timeout, and each probe or
+//   capture by one wall-clock operation budget (AXBudget) checked before each
+//   call: when it runs out the result is `.timedOut`.
 
 import AppKit
 import ApplicationServices
@@ -35,23 +38,19 @@ struct SourceElementRef {
 /// confirmed present. Carries just enough to anchor the toolbar without
 /// reading the selected text.
 ///
-/// Isolation: @MainActor — AXUIElement (inside SourceElementRef) is non-Sendable.
-@MainActor
-struct SelectionProbe {
-    /// The focused element where the selection was detected.
-    let sourceElement: SourceElementRef
+/// Isolation: a Sendable value (no AXUIElement), produced off the main thread.
+nonisolated struct SelectionProbe: Sendable {
+    /// Pid of the focused element where the selection was detected.
+    let pid: pid_t
     /// Bounding rect of the selection in screen coordinates, if available.
     /// May be nil (e.g. virtual-scrolled Monaco). Toolbar falls back to
     /// mouse-pointer anchoring when nil.
     let screenRect: CGRect?
 }
 
-/// Three-way result from the cheap O(1) probe — decided without reading
-/// the selected text (`kAXSelectedTextAttribute`/`AXStringForTextMarkerRange`).
-///
-/// Isolation: @MainActor — SelectionProbe holds a non-Sendable AXUIElement.
-@MainActor
-enum ProbeResult {
+/// Result from the cheap O(1) probe — decided without reading the selected
+/// text (`kAXSelectedTextAttribute`/`AXStringForTextMarkerRange`).
+nonisolated enum ProbeResult: Sendable {
     /// Selection confirmed present (length > 0 or non-empty bounds).
     case present(SelectionProbe)
     /// Selection confirmed absent (length == 0, read succeeded).
@@ -59,26 +58,26 @@ enum ProbeResult {
     /// Attribute unavailable or read failed — fall back to existing eager
     /// captureSelection so apps that can't be probed still work.
     case inconclusive
+    /// The probe's operation budget ran out before an answer, or the app did
+    /// not answer the first read. Callers treat it as "no capture": no ⌘C
+    /// fallback, toolbar unchanged.
+    case timedOut
 }
 
 /// The payload returned by TextCaptureEngine for a successful selection read.
 ///
-/// Isolation: @MainActor — this type is produced and consumed entirely on the
-/// main actor. Its non-Sendable AXUIElement wrapper is never sent across actors.
-@MainActor
-struct CapturedSelection {
+/// Isolation: a Sendable value (no AXUIElement), produced off the main thread.
+/// The main actor rebuilds a `SourceElementRef` from `pid` for paste-back.
+nonisolated struct CapturedSelection: Sendable {
     /// Plain text of the selection. Never empty when capture succeeds.
     let text: String
 
-    /// Best-effort rich-text payload from the whole element value attribute.
-    /// This is a placeholder for Phase 4 (DiffRenderer); plain text is the
-    /// contract. The selected-range's attributed representation is not directly
-    /// exposed by most AX elements today — this reads the full element value
-    /// and may not correspond to the selection only. May be nil.
-    let richPayload: NSAttributedString?
+    /// Pid of the element that holds the selection (the paste-back target).
+    let pid: pid_t
 
-    /// Reference to the AXUIElement for paste-back in Phase 2.
-    let sourceElement: SourceElementRef
+    /// True when the source element is an editable text input (drives
+    /// "Paste back"). False when unknown.
+    let isEditable: Bool
 
     /// Bounding rect of the selection in screen coordinates, if available.
     /// Used by FloatingToolbar (Phase 2) to position the panel near the text.
@@ -87,17 +86,58 @@ struct CapturedSelection {
 
 // MARK: - Capture result
 
-/// Three-way result distinguishing "captured text" from "AX succeeded but
-/// empty" from "AX attribute unavailable". The distinction is important
+/// Result distinguishing "captured text" from "AX succeeded but empty" from
+/// "AX attribute unavailable" from "out of time". The distinction is important
 /// because only the "unavailable" case should trigger clipboard fallback.
-@MainActor
-enum CaptureResult {
+nonisolated enum CaptureResult: Sendable {
     /// AX read succeeded and returned non-empty text.
     case captured(CapturedSelection)
     /// AX read succeeded but the selection is absent or empty — no fallback.
     case emptySelection
     /// AX attribute was unavailable (err != .success) — try clipboard fallback.
     case unavailable
+    /// The capture's operation budget (or the tree descent's deadline) ran out,
+    /// or the app did not answer the first read.
+    /// Never triggers the clipboard fallback: a ⌘C queued to a stalled app
+    /// could land after the clipboard restore.
+    case timedOut
+}
+
+// MARK: - Operation budget
+
+/// One wall-clock budget for a whole probe or capture, checked before each
+/// Accessibility call. Per-element messaging timeouts bound one call, but a
+/// capture makes many (an ancestor walk alone can make two dozen), so the
+/// budget bounds their sum. Monotonic (system uptime).
+nonisolated struct AXBudget: Sendable {
+    /// Thrown by `check()` once the deadline has passed.
+    nonisolated struct Expired: Error {}
+
+    /// Monotonic deadline (`ProcessInfo.systemUptime` seconds).
+    let deadline: TimeInterval
+
+    init(seconds: TimeInterval) {
+        deadline = ProcessInfo.processInfo.systemUptime + seconds
+    }
+
+    private init(deadline: TimeInterval) {
+        self.deadline = deadline
+    }
+
+    var expired: Bool {
+        ProcessInfo.processInfo.systemUptime >= deadline
+    }
+
+    /// Throws `Expired` when the deadline has passed. Call before each AX call.
+    func check() throws {
+        if expired { throw Expired() }
+    }
+
+    /// A sub-budget ending `seconds` from now, or at this budget's deadline
+    /// when that comes first.
+    func capped(at seconds: TimeInterval) -> AXBudget {
+        AXBudget(deadline: min(deadline, ProcessInfo.processInfo.systemUptime + seconds))
+    }
 }
 
 // MARK: - Engine
@@ -107,9 +147,23 @@ enum CaptureResult {
 /// This is the primary capture path. When it returns `.unavailable`, the
 /// caller should fall back to `ClipboardFallback`. When it returns
 /// `.emptySelection`, no fallback should be attempted — the user has no
-/// active selection and clipboard fallback would be misleading.
-@MainActor
-struct TextCaptureEngine {
+/// active selection and clipboard fallback would be misleading. `.timedOut`
+/// means "no capture": no fallback either.
+///
+/// Nonisolated and stateless: callable from any thread (meant for
+/// AXReadWorker's queue). Every AX call is bounded by a messaging timeout and
+/// by the operation budget (`probeBudgetSeconds` / `captureBudgetSeconds`).
+nonisolated struct TextCaptureEngine: Sendable {
+
+    /// Operation budget (seconds) for one `probeSelection`. The probe runs on
+    /// every selection gesture, so it stays short; past it the probe returns
+    /// `.timedOut`.
+    static let probeBudgetSeconds: TimeInterval = 0.5
+
+    /// Operation budget (seconds) for one `captureSelection`, including the
+    /// Electron wake walk and the tree descent. Past it the capture returns
+    /// `.timedOut`.
+    static let captureBudgetSeconds: TimeInterval = 2.0
 
     // MARK: - Public interface
 
@@ -126,9 +180,25 @@ struct TextCaptureEngine {
     /// `true` only for a deliberate mouse gesture (drag or double-click), because
     /// a descent on every passive selection-changed notification blocked the
     /// main thread for seconds in large trees (Mail). Even when allowed, the
-    /// descent gives up (no capture) after `descendDeadline`.
+    /// descent gives up (`.timedOut`) after `descendDeadline`.
+    ///
+    /// Returns `.timedOut` when `captureBudgetSeconds` runs out first, or when
+    /// the app does not answer the first read (see `focusedElement`).
     func captureSelection(from pid: pid_t, allowsDescent: Bool = true) -> CaptureResult {
+        let budget = AXBudget(seconds: Self.captureBudgetSeconds)
+        do {
+            return try captureSelection(from: pid, allowsDescent: allowsDescent, budget: budget)
+        } catch {
+            return .timedOut
+        }
+    }
+
+    private func captureSelection(from pid: pid_t, allowsDescent: Bool, budget: AXBudget) throws -> CaptureResult {
         let appElement = AXUIElementCreateApplication(pid)
+        // Bound the app element's own reads (the focused-element read below, the
+        // wake-flag writes and the Electron walk). A messaging timeout is
+        // per-element and does not propagate.
+        AXUIElementSetMessagingTimeout(appElement, Self.axMessagingTimeout)
 
         // Electron/Chromium apps (VSCode, Chrome, Slack…) keep their
         // accessibility tree dormant and expose web-content selection via the
@@ -140,17 +210,18 @@ struct TextCaptureEngine {
 
         // Primary path: native AXSelectedText on the focused element. Covers
         // NSTextView-backed apps (TextEdit, Notes, native fields).
-        if let focused = focusedElement(in: appElement) {
+        if let focused = try focusedElement(in: appElement, budget: budget, hungAppTimesOut: true) {
             // A messaging timeout set on one AXUIElement does NOT propagate to
             // other (even equal) elements, so bound the focused element's own
-            // reads here — otherwise a hung app beachballs the main thread.
+            // reads here — otherwise a hung app blocks the calling thread.
             AXUIElementSetMessagingTimeout(focused, Self.axMessagingTimeout)
             var rawValue: AnyObject?
+            try budget.check()
             let nativeReadOK = AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &rawValue) == .success
             if nativeReadOK {
                 let text = rawValue as? String ?? ""
                 if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    return .captured(makeCapturedSelection(text: text, focused: focused))
+                    return .captured(try makeCapturedSelection(text: text, focused: focused, pid: pid, budget: budget))
                 }
             }
 
@@ -164,7 +235,7 @@ struct TextCaptureEngine {
             // on the Electron allowlist. It is the fix for "toolbar never appears
             // on normal Safari/Mail page text" and mirrors how PopClip and similar
             // tools read web selections (A11y first, no clipboard).
-            if !usesEnhanced, let result = markerCapture(focused: focused) {
+            if !usesEnhanced, let result = try markerCapture(focused: focused, pid: pid, budget: budget) {
                 return result
             }
 
@@ -176,7 +247,7 @@ struct TextCaptureEngine {
             // it — pure AX, no clipboard, mirroring how PopClip reads such apps.
             // Only when the caller allows it (explicit trigger or deliberate mouse
             // gesture), and bounded by a wall-clock deadline.
-            if !usesEnhanced, allowsDescent, let result = descendingSelectionCapture(appElement: appElement) {
+            if !usesEnhanced, allowsDescent, let result = try descendingSelectionCapture(appElement: appElement, pid: pid, budget: budget) {
                 return result
             }
 
@@ -192,7 +263,7 @@ struct TextCaptureEngine {
         }
 
         // Enhanced path: woken AX + text-marker read for allowlisted apps.
-        if usesEnhanced, let result = enhancedCapture(in: appElement) {
+        if usesEnhanced, let result = try enhancedCapture(in: appElement, pid: pid, budget: budget) {
             return result
         }
 
@@ -200,24 +271,24 @@ struct TextCaptureEngine {
     }
 
     /// Maximum AX nodes visited while descending to collect a selection — caps the
-    /// main-thread cost of walking a large tree (Books needs ~400).
+    /// cost of walking a large tree (Books needs ~400).
     private static let descendNodeBudget = 2000
 
     /// Maximum descent depth (Books exposes the selection around depth 9).
     private static let descendMaxDepth = 30
 
-    /// Wall-clock limit (seconds) for one descent. The node budget alone does not
-    /// bound time: each node costs two synchronous AX reads, and in Mail a full
-    /// walk took 10-20 s on the main thread. Past this deadline the descent gives
-    /// up with no capture.
+    /// Wall-clock limit (seconds) for one descent, a sub-deadline inside the
+    /// capture budget. The node budget alone does not bound time: each node
+    /// costs two synchronous AX reads, and in Mail a full walk took 10-20 s.
+    /// Past this deadline the capture returns `.timedOut`.
     private static let descendDeadline: TimeInterval = 0.5
 
-    /// Mutable state shared across one descent: remaining node budget, the
-    /// monotonic deadline, and whether the deadline was hit.
-    private struct DescentWalk {
-        var budget: Int
-        let deadline: TimeInterval
-        var timedOut = false
+    /// Mutable state shared across one descent: remaining node budget and the
+    /// descent's time budget (the earlier of `descendDeadline` and the capture
+    /// budget).
+    private nonisolated struct DescentWalk {
+        var nodes: Int
+        let time: AXBudget
     }
 
     #if DEBUG
@@ -231,32 +302,39 @@ struct TextCaptureEngine {
     /// text-marker API, and not on an ancestor of the focused element. Returns
     /// `.captured` with the joined selection, or `nil` when no element reports one.
     ///
-    /// Pure AX, no clipboard, on the main thread. Bounded by `descendNodeBudget`,
-    /// `descendMaxDepth`, a per-element messaging timeout and the `descendDeadline`
-    /// wall-clock limit, checked before each node (so one walk overruns it by at
-    /// most one node's reads). When the deadline is hit the descent returns `nil`,
-    /// never the partial selection collected so far. Callers run it only for
-    /// explicit triggers or deliberate mouse gestures (see `captureSelection`).
-    /// Anchors to the mouse pointer (`screenRect: nil`) — these apps expose no
-    /// usable selection rect.
-    private func descendingSelectionCapture(appElement: AXUIElement) -> CaptureResult? {
+    /// Pure AX, no clipboard. Bounded by `descendNodeBudget`, `descendMaxDepth`, a
+    /// per-element messaging timeout and the `descendDeadline` sub-deadline of the
+    /// capture budget, checked before each AX read (so one walk overruns it by at
+    /// most one read). When the deadline is hit the descent throws (the capture
+    /// returns `.timedOut`), never the partial selection collected so far. Callers
+    /// run it only for explicit triggers or deliberate mouse gestures (see
+    /// `captureSelection`). Anchors to the mouse pointer (`screenRect: nil`) —
+    /// these apps expose no usable selection rect.
+    private func descendingSelectionCapture(appElement: AXUIElement, pid: pid_t, budget: AXBudget) throws -> CaptureResult? {
         var pieces: [String] = []
+        #if DEBUG
         let start = ProcessInfo.processInfo.systemUptime
-        var walk = DescentWalk(budget: Self.descendNodeBudget, deadline: start + Self.descendDeadline)
-        collectSelectedText(from: appElement, depth: 0, walk: &walk, into: &pieces)
+        #endif
+        var walk = DescentWalk(nodes: Self.descendNodeBudget, time: budget.capped(at: Self.descendDeadline))
+        var timedOut = false
+        do {
+            try collectSelectedText(from: appElement, depth: 0, walk: &walk, into: &pieces)
+        } catch {
+            timedOut = true
+        }
         #if DEBUG
         let elapsedMs = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
-        let visited = Self.descendNodeBudget - walk.budget
-        let timedOut = walk.timedOut
-        Self.selectionLog.debug("AX descent: \(elapsedMs, privacy: .public) ms, \(visited, privacy: .public) nodes, deadline hit: \(timedOut, privacy: .public)")
+        let visited = Self.descendNodeBudget - walk.nodes
+        let deadlineHit = timedOut
+        Self.selectionLog.debug("AX descent: \(elapsedMs, privacy: .public) ms, \(visited, privacy: .public) nodes, deadline hit: \(deadlineHit, privacy: .public)")
         #endif
-        guard !walk.timedOut else { return nil }
+        if timedOut { throw AXBudget.Expired() }
         let text = Self.assembleSelectedText(pieces)
         guard !text.isEmpty else { return nil }
         return .captured(CapturedSelection(
             text: text,
-            richPayload: nil,
-            sourceElement: SourceElementRef(element: appElement),
+            pid: pid,
+            isEditable: false,
             screenRect: nil
         ))
     }
@@ -265,14 +343,11 @@ struct TextCaptureEngine {
     /// When an element reports a non-empty selection its subtree is PRUNED — so a
     /// container that exposes the whole selection wins in one read, and a parent +
     /// its descendants are never double-counted. Otherwise descend into children.
-    /// Stops (setting `walk.timedOut`) once the walk's deadline has passed.
-    private func collectSelectedText(from element: AXUIElement, depth: Int, walk: inout DescentWalk, into pieces: inout [String]) {
-        guard depth < Self.descendMaxDepth, walk.budget > 0, !walk.timedOut else { return }
-        guard ProcessInfo.processInfo.systemUptime < walk.deadline else {
-            walk.timedOut = true
-            return
-        }
-        walk.budget -= 1
+    /// Throws `AXBudget.Expired` once the walk's time budget has passed.
+    private func collectSelectedText(from element: AXUIElement, depth: Int, walk: inout DescentWalk, into pieces: inout [String]) throws {
+        guard depth < Self.descendMaxDepth, walk.nodes > 0 else { return }
+        try walk.time.check()
+        walk.nodes -= 1
         AXUIElementSetMessagingTimeout(element, Self.axMessagingTimeout)
 
         var selRaw: AnyObject?
@@ -284,11 +359,12 @@ struct TextCaptureEngine {
         }
 
         var childrenRaw: AnyObject?
+        try walk.time.check()
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &childrenRaw) == .success,
               let children = childrenRaw as? [AXUIElement] else { return }
         for child in children {
-            guard walk.budget > 0, !walk.timedOut else { return }
-            collectSelectedText(from: child, depth: depth + 1, walk: &walk, into: &pieces)
+            guard walk.nodes > 0 else { return }
+            try collectSelectedText(from: child, depth: depth + 1, walk: &walk, into: &pieces)
         }
     }
 
@@ -321,20 +397,34 @@ struct TextCaptureEngine {
     ///
     /// NEVER reads `kAXSelectedTextAttribute` or `AXStringForTextMarkerRange` —
     /// those are O(size) and defeat the purpose of this probe.
+    ///
+    /// Returns `.timedOut` when `probeBudgetSeconds` runs out first, or when
+    /// the app does not answer the first read (see `focusedElement`).
     func probeSelection(from pid: pid_t) -> ProbeResult {
+        let budget = AXBudget(seconds: Self.probeBudgetSeconds)
+        do {
+            return try probeSelection(from: pid, budget: budget)
+        } catch {
+            return .timedOut
+        }
+    }
+
+    private func probeSelection(from pid: pid_t, budget: AXBudget) throws -> ProbeResult {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, Self.axMessagingTimeout)
 
         // Resolve the focused element — no selection without one.
-        guard let focused = focusedElement(in: appElement) else {
+        guard let focused = try focusedElement(in: appElement, budget: budget, hungAppTimesOut: true) else {
             return .inconclusive
         }
         AXUIElementSetMessagingTimeout(focused, Self.axMessagingTimeout)
+        let focusedPID = Self.pid(of: focused, fallback: pid)
 
         // --- Primary probe: kAXSelectedTextRangeAttribute (CFRange) ---
         // Works for native NSTextView apps AND Cursor/VSCode (returns a non-zero
         // length for real selections without needing to wake the AX tree).
         var rangeRaw: AnyObject?
+        try budget.check()
         let rangeErr = AXUIElementCopyAttributeValue(
             focused,
             kAXSelectedTextRangeAttribute as CFString,
@@ -350,9 +440,9 @@ struct TextCaptureEngine {
                     if Self.isNonEmptyRange(cfRange) {
                         // Reuse the already-obtained range AXValue for the
                         // bounds call (avoids a second round-trip).
-                        let rect = boundsForRange(rangeRaw: rangeRaw, on: focused)
+                        let rect = try boundsForRange(rangeRaw: rangeRaw, on: focused, budget: budget)
                         return .present(SelectionProbe(
-                            sourceElement: SourceElementRef(element: focused),
+                            pid: focusedPID,
                             screenRect: rect
                         ))
                     } else {
@@ -376,21 +466,20 @@ struct TextCaptureEngine {
         // Set wake flags (fire-and-forget). Explicitly do NOT run touchDescendants
         // here — that O(≤1 s) walk is what makes the probe expensive. The probe
         // must stay cheap; any probe cost is paid on every click.
-        AXUIElementSetAttributeValue(appElement, AXAttr.manualAccessibility as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(appElement, AXAttr.enhancedUserInterface as CFString, kCFBooleanTrue)
+        try setWakeFlags(on: appElement, budget: budget)
 
         // Try focused element first, then the enclosing AXWebArea.
         var markerSources = [focused]
-        if let webArea = enclosingWebArea(of: focused), webArea != focused {
+        if let webArea = try enclosingWebArea(of: focused, budget: budget), webArea != focused {
             AXUIElementSetMessagingTimeout(webArea, Self.axMessagingTimeout)
             markerSources.append(webArea)
         }
         for source in markerSources {
-            if let rect = markerSelectionBounds(of: source) {
+            if let rect = try markerSelectionBounds(of: source, budget: budget) {
                 // Non-nil, non-zero rect ≡ non-empty selection.
                 if Self.isNonEmptyRect(rect) {
                     return .present(SelectionProbe(
-                        sourceElement: SourceElementRef(element: focused),
+                        pid: focusedPID,
                         screenRect: rect
                     ))
                 } else {
@@ -422,8 +511,9 @@ struct TextCaptureEngine {
 
     /// Reads `AXBoundsForTextMarkerRange` for the given element's marker range.
     /// Returns nil on any error or type-check failure. Never reads the text string.
-    private func markerSelectionBounds(of element: AXUIElement) -> CGRect? {
+    private func markerSelectionBounds(of element: AXUIElement, budget: AXBudget) throws -> CGRect? {
         var markerRangeRaw: AnyObject?
+        try budget.check()
         guard AXUIElementCopyAttributeValue(
             element,
             AXAttr.selectedTextMarkerRange as CFString,
@@ -431,6 +521,7 @@ struct TextCaptureEngine {
         ) == .success, let markerRangeRaw else { return nil }
 
         var boundsRaw: AnyObject?
+        try budget.check()
         guard AXUIElementCopyParameterizedAttributeValue(
             element,
             AXAttr.boundsForTextMarkerRange as CFString,
@@ -448,8 +539,9 @@ struct TextCaptureEngine {
     /// Reads `kAXBoundsForRangeParameterizedAttribute` for the given range AXValue.
     /// Mirrors `selectionScreenRect` but accepts an already-obtained rangeRaw so
     /// the probe doesn't need a second round-trip to re-read the range.
-    private func boundsForRange(rangeRaw: AnyObject, on element: AXUIElement) -> CGRect? {
+    private func boundsForRange(rangeRaw: AnyObject, on element: AXUIElement, budget: AXBudget) throws -> CGRect? {
         var boundsRaw: AnyObject?
+        try budget.check()
         let boundsErr = AXUIElementCopyParameterizedAttributeValue(
             element,
             kAXBoundsForRangeParameterizedAttribute as CFString,
@@ -481,7 +573,7 @@ struct TextCaptureEngine {
     /// excluded from that gate (see `clipboardFallbackBundleIDs`). When there is
     /// genuinely no selection the fallback copies nothing and shows no toolbar, so
     /// over-reaching to `.unavailable` is harmless.
-    private func enhancedCapture(in appElement: AXUIElement) -> CaptureResult? {
+    private func enhancedCapture(in appElement: AXUIElement, pid: pid_t, budget: AXBudget) throws -> CaptureResult? {
         // Bound the app element's AX IPC round-trips (touchDescendants reads
         // children off it). A timeout on one element does NOT propagate to
         // others, so the focused element below is bounded separately.
@@ -490,37 +582,47 @@ struct TextCaptureEngine {
         // Wake Chromium's accessibility tree. AXManualAccessibility is the
         // Electron flag; AXEnhancedUserInterface is required for Chrome. Both
         // are private and may be unsupported on some versions — fire-and-forget.
-        AXUIElementSetAttributeValue(appElement, AXAttr.manualAccessibility as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(appElement, AXAttr.enhancedUserInterface as CFString, kCFBooleanTrue)
+        try setWakeFlags(on: appElement, budget: budget)
 
         // Tree construction is asynchronous; touching descendants forces it to
         // materialize before we re-fetch the focused element and read. Bounded
-        // by depth, a total-node budget, AND a wall-clock deadline so a huge or
-        // slow tree can't stall the main thread.
-        var budget = Self.touchNodeBudget
-        touchDescendants(
+        // by depth, a total-node budget, AND a wall-clock sub-deadline so a huge
+        // or slow tree can't eat the whole capture budget.
+        var nodes = Self.touchNodeBudget
+        try touchDescendants(
             of: appElement,
             depth: 4,
-            budget: &budget,
-            deadline: CFAbsoluteTimeGetCurrent() + Self.touchDeadlineSeconds
+            nodes: &nodes,
+            walkTime: budget.capped(at: Self.touchDeadlineSeconds),
+            budget: budget
         )
 
-        guard let focused = focusedElement(in: appElement) else { return nil }
+        guard let focused = try focusedElement(in: appElement, budget: budget) else { return nil }
         AXUIElementSetMessagingTimeout(focused, Self.axMessagingTimeout)
 
         // Native field inside the woken app (e.g. the Chrome omnibox). An empty
         // read here does NOT conclude — a web-area selection lives in the
         // text-marker range, tried next.
         var rawValue: AnyObject?
+        try budget.check()
         if AXUIElementCopyAttributeValue(focused, kAXSelectedTextAttribute as CFString, &rawValue) == .success {
             let text = rawValue as? String ?? ""
             if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .captured(makeCapturedSelection(text: text, focused: focused))
+                return .captured(try makeCapturedSelection(text: text, focused: focused, pid: pid, budget: budget))
             }
         }
 
         // Web content: text-marker API on the focused element / enclosing AXWebArea.
-        return markerCapture(focused: focused)
+        return try markerCapture(focused: focused, pid: pid, budget: budget)
+    }
+
+    /// Set the two Chromium/Electron wake flags on the app element
+    /// (fire-and-forget; bounded by the app element's messaging timeout).
+    private func setWakeFlags(on appElement: AXUIElement, budget: AXBudget) throws {
+        try budget.check()
+        AXUIElementSetAttributeValue(appElement, AXAttr.manualAccessibility as CFString, kCFBooleanTrue)
+        try budget.check()
+        AXUIElementSetAttributeValue(appElement, AXAttr.enhancedUserInterface as CFString, kCFBooleanTrue)
     }
 
     /// Read a web-content selection via the WebKit text-marker API on the focused
@@ -533,18 +635,18 @@ struct TextCaptureEngine {
     /// path. The selection lives on the AXWebArea — which is `focused` for a
     /// plain web page, or an ancestor of a focused hidden textarea in editor apps
     /// — so try the focused element first, then the enclosing area.
-    private func markerCapture(focused: AXUIElement) -> CaptureResult? {
+    private func markerCapture(focused: AXUIElement, pid: pid_t, budget: AXBudget) throws -> CaptureResult? {
         // `enclosingWebArea` bounds the IPC of every ancestor it walks (including
         // the returned web area), so the marker reads below are already timeout-safe
         // even on the ungated native path.
         var markerSources = [focused]
-        if let webArea = enclosingWebArea(of: focused), webArea != focused {
+        if let webArea = try enclosingWebArea(of: focused, budget: budget), webArea != focused {
             markerSources.append(webArea)
         }
         for source in markerSources {
-            if let markerText = selectedTextViaMarker(of: source),
+            if let markerText = try selectedTextViaMarker(of: source, budget: budget),
                !markerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return .captured(makeCapturedSelection(text: markerText, focused: focused))
+                return .captured(try makeCapturedSelection(text: markerText, focused: focused, pid: pid, budget: budget))
             }
         }
         return nil
@@ -553,21 +655,23 @@ struct TextCaptureEngine {
     /// Walk up the AX parent chain to the enclosing AXWebArea (or return the
     /// element itself when it is already one). The web-content selection lives
     /// on the AXWebArea, even when a descendant textarea holds focus.
-    private func enclosingWebArea(of element: AXUIElement) -> AXUIElement? {
+    private func enclosingWebArea(of element: AXUIElement, budget: AXBudget) throws -> AXUIElement? {
         var current = element
         for _ in 0 ..< 12 {
             // Bound EACH node's AX IPC before reading it. A messaging timeout is
             // per-element and does NOT propagate, so the up-to-12 ancestors walked
             // here are otherwise read at the multi-second system default. This walk
             // now runs ungated for native apps (Safari/Mail/…), so an unbounded
-            // ancestor read could beachball the main thread on a hung WebKit host.
+            // ancestor read could block for seconds on a hung WebKit host.
             AXUIElementSetMessagingTimeout(current, Self.axMessagingTimeout)
             var roleValue: AnyObject?
+            try budget.check()
             if AXUIElementCopyAttributeValue(current, kAXRoleAttribute as CFString, &roleValue) == .success,
                (roleValue as? String) == "AXWebArea" {
                 return current
             }
             var parentValue: AnyObject?
+            try budget.check()
             guard AXUIElementCopyAttributeValue(current, kAXParentAttribute as CFString, &parentValue) == .success,
                   let parentValue,
                   CFGetTypeID(parentValue as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
@@ -577,16 +681,23 @@ struct TextCaptureEngine {
     }
 
     /// Assemble a CapturedSelection from a focused element and its selected
-    /// text. Rich payload and screen rect are best-effort — both are commonly
-    /// nil for web content, and the toolbar positions at the mouse when the
-    /// rect is nil.
-    private func makeCapturedSelection(text: String, focused: AXUIElement) -> CapturedSelection {
+    /// text. The screen rect is best-effort — commonly nil for web content, and
+    /// the toolbar positions at the mouse when the rect is nil. The pid is the
+    /// focused element's own (the paste-back target), or `pid` when unreadable.
+    private func makeCapturedSelection(text: String, focused: AXUIElement, pid: pid_t, budget: AXBudget) throws -> CapturedSelection {
         CapturedSelection(
             text: text,
-            richPayload: attributedStringAttribute(kAXValueAttribute, of: focused),
-            sourceElement: SourceElementRef(element: focused, isEditable: isElementEditable(focused)),
-            screenRect: selectionScreenRect(of: focused)
+            pid: Self.pid(of: focused, fallback: pid),
+            isEditable: try isElementEditable(focused, budget: budget),
+            screenRect: try selectionScreenRect(of: focused, budget: budget)
         )
+    }
+
+    /// The pid of `element` (a local read, no IPC), or `fallback` when it fails.
+    private static func pid(of element: AXUIElement, fallback: pid_t) -> pid_t {
+        var elementPID: pid_t = 0
+        guard AXUIElementGetPid(element, &elementPID) == .success, elementPID > 0 else { return fallback }
+        return elementPID
     }
 
     /// AX roles that identify an editable text input.
@@ -600,16 +711,18 @@ struct TextCaptureEngine {
     /// AXWebArea (read-only here) while editor apps focus a hidden AXTextArea, so
     /// checking the focused element discriminates "inside an input" correctly.
     /// `focused` already has a messaging timeout set by the caller.
-    private func isElementEditable(_ element: AXUIElement) -> Bool {
+    private func isElementEditable(_ element: AXUIElement, budget: AXBudget) throws -> Bool {
         // Primary: can the value be written? Editable fields report
         // kAXValueAttribute as settable; read-only content does not.
         var settable: DarwinBoolean = false
+        try budget.check()
         if AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable) == .success,
            settable.boolValue {
             return true
         }
         // Fallback: role-based for inputs that don't report settable.
         var roleValue: AnyObject?
+        try budget.check()
         guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &roleValue) == .success,
               let role = roleValue as? String else { return false }
         return Self.editableRoles.contains(role)
@@ -617,31 +730,42 @@ struct TextCaptureEngine {
 
     // MARK: - AX helpers
 
-    private func focusedElement(in appElement: AXUIElement) -> AXUIElement? {
+    /// The app's focused element, or nil when it cannot be read.
+    ///
+    /// `hungAppTimesOut`: set on the first AX read of a probe or capture. An
+    /// Accessibility messaging timeout surfaces as `cannotComplete`. Only when
+    /// the read itself took at least `hungReadMinimumSeconds` (close to the
+    /// messaging timeout) does it mean the app is not answering: it then throws
+    /// `AXBudget.Expired` (the probe or capture returns `.timedOut`) instead of
+    /// reporting "no focus", which would map to `.inconclusive` /
+    /// `.unavailable` and could start the ⌘C fallback against a hung app. A
+    /// `cannotComplete` returned well before the messaging timeout, and other
+    /// errors, keep returning nil.
+    private func focusedElement(in appElement: AXUIElement, budget: AXBudget, hungAppTimesOut: Bool = false) throws -> AXUIElement? {
         var value: AnyObject?
+        try budget.check()
+        let readStart = ProcessInfo.processInfo.systemUptime
         let err = AXUIElementCopyAttributeValue(
             appElement,
             kAXFocusedUIElementAttribute as CFString,
             &value
         )
+        if hungAppTimesOut, err == .cannotComplete,
+           ProcessInfo.processInfo.systemUptime - readStart >= Self.hungReadMinimumSeconds {
+            throw AXBudget.Expired()
+        }
         guard err == .success, let value else { return nil }
         // Guard the CF type before casting to avoid a trap on untrusted AX data.
         guard CFGetTypeID(value as CFTypeRef) == AXUIElementGetTypeID() else { return nil }
         return unsafeDowncast(value as CFTypeRef, to: AXUIElement.self)
     }
 
-    private func attributedStringAttribute(_ attribute: String, of element: AXUIElement) -> NSAttributedString? {
-        var value: AnyObject?
-        let err = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
-        guard err == .success else { return nil }
-        return value as? NSAttributedString
-    }
-
     /// Returns the bounding rect of the selected text range in screen coordinates.
     /// Uses kAXBoundsForRangeParameterizedAttribute with the selected range.
-    private func selectionScreenRect(of element: AXUIElement) -> CGRect? {
+    private func selectionScreenRect(of element: AXUIElement, budget: AXBudget) throws -> CGRect? {
         // Read the selected text range.
         var rangeValue: AnyObject?
+        try budget.check()
         let rangeErr = AXUIElementCopyAttributeValue(
             element,
             kAXSelectedTextRangeAttribute as CFString,
@@ -651,6 +775,7 @@ struct TextCaptureEngine {
 
         // Ask for the bounding rect of that range.
         var boundsValue: AnyObject?
+        try budget.check()
         let boundsErr = AXUIElementCopyParameterizedAttributeValue(
             element,
             kAXBoundsForRangeParameterizedAttribute as CFString,
@@ -670,7 +795,7 @@ struct TextCaptureEngine {
     // MARK: - Enhanced (Electron/Chromium) helpers
 
     /// Private/undocumented AX attribute names used to wake and read web content.
-    private enum AXAttr {
+    private nonisolated enum AXAttr {
         static let manualAccessibility = "AXManualAccessibility"
         static let enhancedUserInterface = "AXEnhancedUserInterface"
         static let selectedTextMarkerRange = "AXSelectedTextMarkerRange"
@@ -762,22 +887,29 @@ struct TextCaptureEngine {
     }
 
     /// Upper bound on AXChildren reads during `touchDescendants` — caps the
-    /// main-thread cost of waking a large (e.g. VSCode) accessibility tree.
+    /// cost of waking a large (e.g. VSCode) accessibility tree.
     private static let touchNodeBudget = 200
 
-    /// Wall-clock ceiling (seconds) for the whole `touchDescendants` walk, so a
-    /// slow tree can't stall the main thread even within the node budget.
-    private static let touchDeadlineSeconds: CFAbsoluteTime = 1.0
+    /// Wall-clock ceiling (seconds) for the whole `touchDescendants` walk, a
+    /// sub-deadline inside the capture budget, so a slow tree can't eat it all
+    /// even within the node budget.
+    private static let touchDeadlineSeconds: TimeInterval = 1.0
 
     /// Per-element AX messaging timeout (seconds). Bounds each synchronous AX
-    /// IPC so a hung app can't beachball the main thread.
+    /// IPC so a hung app can't block the calling thread for long.
     private static let axMessagingTimeout: Float = 0.5
+
+    /// Minimum duration (seconds) of a `cannotComplete` first read for it to
+    /// count as the messaging timeout firing (a hung app), not an instant
+    /// refusal. Just under `axMessagingTimeout`.
+    private static let hungReadMinimumSeconds: TimeInterval = 0.4
 
     /// Read web-content selection via the WebKit text-marker API:
     /// AXSelectedTextMarkerRange → AXStringForTextMarkerRange. Returns nil when
     /// the element does not expose a text-marker selection.
-    private func selectedTextViaMarker(of element: AXUIElement) -> String? {
+    private func selectedTextViaMarker(of element: AXUIElement, budget: AXBudget) throws -> String? {
         var rangeValue: AnyObject?
+        try budget.check()
         guard AXUIElementCopyAttributeValue(
             element,
             AXAttr.selectedTextMarkerRange as CFString,
@@ -785,6 +917,7 @@ struct TextCaptureEngine {
         ) == .success, let rangeValue else { return nil }
 
         var stringValue: AnyObject?
+        try budget.check()
         guard AXUIElementCopyParameterizedAttributeValue(
             element,
             AXAttr.stringForTextMarkerRange as CFString,
@@ -797,21 +930,25 @@ struct TextCaptureEngine {
 
     /// Recursively read AXChildren to a bounded depth, forcing a dormant
     /// Chromium accessibility tree to materialize after the wake flags are set.
-    /// Bounded three ways so a large/slow tree cannot stall the main thread:
-    /// `depth`, a total-node `budget` (breadth is otherwise unbounded), and a
-    /// wall-clock `deadline`.
-    private func touchDescendants(of element: AXUIElement, depth: Int, budget: inout Int, deadline: CFAbsoluteTime) {
-        guard depth > 0, budget > 0, CFAbsoluteTimeGetCurrent() < deadline else { return }
+    /// Bounded three ways so a large/slow tree cannot stall the capture:
+    /// `depth`, a total-node budget `nodes` (breadth is otherwise unbounded),
+    /// and the `walkTime` sub-deadline. Hitting any of them just ends the walk;
+    /// only the capture `budget` running out throws (the capture times out).
+    private func touchDescendants(of element: AXUIElement, depth: Int, nodes: inout Int, walkTime: AXBudget, budget: AXBudget) throws {
+        guard depth > 0, nodes > 0, !walkTime.expired else { return }
         var value: AnyObject?
+        try budget.check()
         guard AXUIElementCopyAttributeValue(
             element,
             kAXChildrenAttribute as CFString,
             &value
         ) == .success, let children = value as? [AXUIElement] else { return }
         for child in children {
-            guard budget > 0, CFAbsoluteTimeGetCurrent() < deadline else { return }
-            budget -= 1
-            touchDescendants(of: child, depth: depth - 1, budget: &budget, deadline: deadline)
+            guard nodes > 0, !walkTime.expired else { return }
+            nodes -= 1
+            // Bound the child's own reads: a messaging timeout does not propagate.
+            AXUIElementSetMessagingTimeout(child, Self.axMessagingTimeout)
+            try touchDescendants(of: child, depth: depth - 1, nodes: &nodes, walkTime: walkTime, budget: budget)
         }
     }
 

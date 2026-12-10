@@ -127,6 +127,35 @@ final class ToolbarController {
     /// source app. Cancelled by the next key press and by hide().
     private var selectionClearedCheck: Task<Void, Never>?
 
+    /// The running on-demand capture of the chord or a hotkey. The latest
+    /// explicit trigger wins: a new one cancels the previous capture.
+    private var onDemandCaptureTask: Task<Void, Never>?
+
+    /// The running on-demand ⌘C fallback, the pid it copies from, and an id
+    /// that lets its own body clear the slot when it ends. A newer chord or
+    /// hotkey whose read is `.unavailable` for the same pid awaits this result
+    /// instead of starting its own capture (which `ClipboardFallback`'s
+    /// in-flight guard would refuse, leaving both triggers with nothing).
+    /// Joining a fallback has no effect on who restores the clipboard (see
+    /// `chordClipboardLedger`).
+    private var onDemandFallback: (id: Int, pid: pid_t, task: Task<SelectionEvent?, Never>)?
+    private var onDemandFallbackID = 0
+
+    /// Who restores the user's pre-chord clipboard when chords overlap.
+    ///
+    /// Invariant: the user's original clipboard is restored exactly once, by
+    /// the newest snapshot-holding chord. Every snapshot-holding chord calls
+    /// `begin` as it fires and, at each of its exits (the early returns and
+    /// its Task's `defer`, which runs even when a newer trigger cancels it),
+    /// schedules `restorePreChordClipboard(_:)`, which claims the snapshot only
+    /// at write time. A chord that fires while an earlier one is in flight or
+    /// in its restore delay took its snapshot after the earlier chord's copy,
+    /// so the ledger keeps the older snapshot and hands ownership to the newer
+    /// chord; the earlier chord's claim then returns nil. Hotkeys and the
+    /// chord replacement shortcut hold no snapshot and never touch the ledger,
+    /// so they cannot cause a pending snapshot to be dropped unrestored.
+    private let chordClipboardLedger = ChordClipboardLedger()
+
     /// True when the AX probe saw the selection as the toolbar showed: only then
     /// is a later "absent" trusted for every key (see `shouldCheckSelectionClearedOnKey`).
     private var selectionProbeConfirmed = false
@@ -393,78 +422,57 @@ final class ToolbarController {
     /// the text-select trigger is on. The ignored-apps gate inside `handleEvent`
     /// still applies.
     ///
-    /// Capture strategy: Accessibility API first; on `.unavailable` (AX-blind
-    /// apps like WKWebView/Electron) fall back to a synthetic ⌘C. The AX path
-    /// stays synchronous; only the fallback defers onto a Task (it polls the
-    /// pasteboard). `.emptySelection` is a no-op — the user has nothing selected.
+    /// Capture strategy: Accessibility API first, on `AXReadWorker` (never on
+    /// the main thread); on `.unavailable` (AX-blind apps like WKWebView/Electron)
+    /// fall back to a synthetic ⌘C. `.emptySelection` is a no-op — the user has
+    /// nothing selected. `.timedOut` / `.superseded` show nothing and never post
+    /// ⌘C. The capture runs in one Task whose single exit schedules the
+    /// pre-chord clipboard restore, whatever the outcome; a newer chord takes
+    /// over that restore (see `chordClipboardLedger`).
     func showToolbarForCurrentSelection(preChordClipboard: PasteboardSnapshot? = nil) {
+        // Registered before any early return: a chord firing while an earlier
+        // one shows the toolbar must still hand the restore to the ledger.
+        let restoreToken = chordClipboardLedger.begin(preChordClipboard)
         guard !isShowing else {
-            restorePreChordClipboard(preChordClipboard)
+            restorePreChordClipboard(restoreToken)
             return
         }
         #if DEBUG
-        var timing = CaptureTiming()
+        let chordTiming = CaptureTiming()
         #endif
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
             #if DEBUG
-            timing.log(to: Self.selectionLog, trigger: "chord", outcome: "unavailable")
+            chordTiming.log(to: Self.selectionLog, trigger: "chord", outcome: "unavailable")
             #endif
-            restorePreChordClipboard(preChordClipboard)
+            restorePreChordClipboard(restoreToken)
             return
         }
-        #if DEBUG
-        timing.beginStep()
-        #endif
-        let captureResult = captureEngine.captureSelection(from: pid)
-        #if DEBUG
-        timing.endCapture()
-        #endif
-        switch captureResult {
-        case .captured(let sel):
+        onDemandCaptureTask?.cancel()
+        onDemandCaptureTask = Task { @MainActor in
+            // Read before the first await: a different frontmost app after an
+            // await means the user switched apps (`isFrontmostAppUnchanged`).
+            let frontmostAtStart = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            // Single exit: restore AFTER any clipboard fallback finished (it
+            // snapshots and restores the post-⌘C board internally) so the
+            // pre-chord contents win the final write. The ledger decides at
+            // write time whether this chord still owns the restore.
+            defer { self.restorePreChordClipboard(restoreToken) }
             #if DEBUG
-            timing.log(to: Self.selectionLog, trigger: "chord", outcome: "emitted")
+            var timing = chordTiming
+            timing.beginStep()
             #endif
-            handleEvent(SelectionEvent(
-                text: sel.text,
-                sourceElement: sel.sourceElement,
-                screenRect: sel.screenRect
-            ))
-            restorePreChordClipboard(preChordClipboard)
-        case .emptySelection:
+            let read = await self.readOnDemand(pid: pid)
             #if DEBUG
-            timing.log(to: Self.selectionLog, trigger: "chord", outcome: "empty")
+            timing.endCapture()
             #endif
-            restorePreChordClipboard(preChordClipboard)
-        case .unavailable:
+            let result = await self.resolveOnDemand(read, pid: pid, frontmostAtStart: frontmostAtStart)
             #if DEBUG
-            let fallbackTiming = timing
+            timing.log(to: Self.selectionLog, trigger: "chord", outcome: result.debugOutcome)
             #endif
-            Task { @MainActor [weak self] in
-                guard let self else {
-                    #if DEBUG
-                    fallbackTiming.log(to: Self.selectionLog, trigger: "chord", outcome: "unavailable")
-                    #endif
-                    return
-                }
-                #if DEBUG
-                var logged = false
-                #endif
-                if !self.isShowing, let event = await self.fallbackCaptureEvent(pid: pid) {
-                    #if DEBUG
-                    fallbackTiming.log(to: Self.selectionLog, trigger: "chord", outcome: "clipboard")
-                    logged = true
-                    #endif
-                    self.handleEvent(event)
-                }
-                #if DEBUG
-                if !logged {
-                    fallbackTiming.log(to: Self.selectionLog, trigger: "chord", outcome: "unavailable")
-                }
-                #endif
-                // Restore AFTER the clipboard fallback finishes (it snapshots and
-                // restores the post-⌘C board internally) so the pre-chord contents
-                // win the final write.
-                self.restorePreChordClipboard(preChordClipboard)
+            // `.alreadyShowing`: another capture showed the toolbar meanwhile
+            // and owns it.
+            if case .event(let event, _) = result {
+                self.handleEvent(event)
             }
         }
     }
@@ -474,14 +482,33 @@ final class ToolbarController {
     /// The delay lets the second real ⌘C and the fallback's synthetic copy settle
     /// first. Residual race (same class as ClipboardFallback/OutputHandler): the
     /// restore is changeCount-blind, so a deliberate copy the user makes inside
-    /// the ~300 ms window is overwritten by the pre-chord contents. Bounded by the
-    /// window and accepted. No-op when `snapshot` is nil (non-chord triggers never
-    /// clobber the board).
-    private func restorePreChordClipboard(_ snapshot: PasteboardSnapshot?) {
-        guard let snapshot else { return }
+    /// the window between the chord and the restore write is overwritten by the
+    /// pre-chord contents. That window is ~300 ms after a fast capture, and can
+    /// grow to a few seconds when the source app is slow (the on-demand read
+    /// deadline, the ⌘C poll and the wait below) or when chords overlap (the
+    /// newest chord writes the oldest snapshot). Accepted. No-op when `token` is nil (non-chord triggers never
+    /// clobber the board) or when a newer chord owns the restore by write time
+    /// (see `chordClipboardLedger`).
+    ///
+    /// A ⌘C capture still running at that point (the selection pipeline's, for
+    /// example) restores its own snapshot when it ends, and that snapshot can
+    /// hold the chord's copy: restoring now would let it overwrite the
+    /// pre-chord contents. The restore therefore waits (polling every 50 ms,
+    /// up to 1.5 s, beyond the capture's 600 ms poll) until no capture runs,
+    /// then the current owner writes it.
+    private func restorePreChordClipboard(_ token: ChordClipboardLedger.Token?) {
+        guard let token else { return }
+        let ledger = chordClipboardLedger
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000) // 300 ms
-            snapshot.restore(to: NSPasteboard.general)
+            let limit = ContinuousClock.now + .milliseconds(1500)
+            while ClipboardFallback.isCapturing, ContinuousClock.now < limit, !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 50_000_000) // 50 ms
+            }
+            // No suspension between the last check, the claim and the write:
+            // a chord firing meanwhile either takes over before the claim or
+            // finds the slot already empty.
+            ledger.claimRestore(token)?.restore(to: NSPasteboard.general)
         }
     }
 
@@ -491,71 +518,212 @@ final class ToolbarController {
     /// Cmd+C+C chord closure. Works when the toolbar is either hidden or showing:
     ///
     /// - If the toolbar is hidden, an on-demand capture is attempted for the
-    ///   frontmost application (AX first, synthetic-⌘C fallback for AX-blind
-    ///   apps). If text is found the toolbar is shown (via handleEvent) and the
-    ///   action dispatched. If AX reports an empty selection the call is a
-    ///   graceful no-op.
-    /// - If the toolbar is already showing, the action is dispatched against the
-    ///   already-captured text without an additional AX round-trip.
+    ///   frontmost application on `AXReadWorker` (AX first, synthetic-⌘C
+    ///   fallback for AX-blind apps). If text is found the toolbar is shown (via
+    ///   handleEvent) and the action dispatched. If AX reports an empty
+    ///   selection, times out or is superseded, the call is a graceful no-op.
+    /// - If the toolbar is already showing (at the call, or once the capture
+    ///   returns), the action is dispatched against the already-captured text.
     func triggerAction(for id: ActionIdentifier, customActions: [CustomAction]) {
         // Already showing — dispatch against the existing capture (no round-trip).
         if isShowing {
-            guard !viewModel.capturedText.isEmpty else { return }
-            dispatchAction(for: id, customActions: customActions)
+            dispatchAgainstExistingCapture(id: id, customActions: customActions)
             return
         }
 
         // On-demand capture for the frontmost app's focused element.
         #if DEBUG
-        var timing = CaptureTiming()
+        let hotkeyTiming = CaptureTiming()
         #endif
         guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier else {
             #if DEBUG
-            timing.log(to: Self.selectionLog, trigger: "hotkey", outcome: "unavailable")
+            hotkeyTiming.log(to: Self.selectionLog, trigger: "hotkey", outcome: "unavailable")
             #endif
             return
         }
-        #if DEBUG
-        timing.beginStep()
-        #endif
-        let captureResult = captureEngine.captureSelection(from: pid)
-        #if DEBUG
-        timing.endCapture()
-        #endif
-        switch captureResult {
-        case .captured(let sel):
+        onDemandCaptureTask?.cancel()
+        onDemandCaptureTask = Task { @MainActor in
+            // Read before the first await (see `isFrontmostAppUnchanged`).
+            let frontmostAtStart = NSWorkspace.shared.frontmostApplication?.processIdentifier
             #if DEBUG
-            timing.log(to: Self.selectionLog, trigger: "hotkey", outcome: "emitted")
+            var timing = hotkeyTiming
+            timing.beginStep()
             #endif
-            showThenDispatch(
-                SelectionEvent(text: sel.text, sourceElement: sel.sourceElement, screenRect: sel.screenRect),
-                id: id,
-                customActions: customActions
-            )
-        case .emptySelection:
+            let read = await self.readOnDemand(pid: pid)
             #if DEBUG
-            timing.log(to: Self.selectionLog, trigger: "hotkey", outcome: "empty")
+            timing.endCapture()
             #endif
-            return
-        case .unavailable:
+            // A hotkey holds no pre-chord snapshot and never restores.
+            let result = await self.resolveOnDemand(read, pid: pid, frontmostAtStart: frontmostAtStart)
             #if DEBUG
-            let fallbackTiming = timing
+            timing.log(to: Self.selectionLog, trigger: "hotkey", outcome: result.debugOutcome)
             #endif
-            // AX-blind app — defer onto a Task for the pasteboard-polling fallback.
-            Task { @MainActor [weak self] in
-                guard let self, !self.isShowing,
-                      let event = await self.fallbackCaptureEvent(pid: pid) else {
-                    #if DEBUG
-                    fallbackTiming.log(to: Self.selectionLog, trigger: "hotkey", outcome: "unavailable")
-                    #endif
-                    return
-                }
-                #if DEBUG
-                fallbackTiming.log(to: Self.selectionLog, trigger: "hotkey", outcome: "clipboard")
-                #endif
+            switch result {
+            case .event(let event, _):
                 self.showThenDispatch(event, id: id, customActions: customActions)
+            case .alreadyShowing:
+                // The toolbar showed meanwhile: same rule as at the call.
+                self.dispatchAgainstExistingCapture(id: id, customActions: customActions)
+            case .nothing:
+                break
             }
         }
+    }
+
+    /// Dispatch a hotkey action against the capture the showing toolbar holds.
+    private func dispatchAgainstExistingCapture(id: ActionIdentifier, customActions: [CustomAction]) {
+        guard !viewModel.capturedText.isEmpty else { return }
+        dispatchAction(for: id, customActions: customActions)
+    }
+
+    // MARK: - On-demand capture (chord / hotkey)
+
+    /// Outcome of an on-demand capture once its awaits are done. `outcome` is
+    /// the DEBUG capture-timing value (unused in Release).
+    private enum OnDemandCapture {
+        /// Text was captured (AX or ⌘C fallback): show it.
+        case event(SelectionEvent, outcome: String)
+        /// The toolbar showed while the capture awaited.
+        case alreadyShowing
+        /// Nothing to show: empty, unavailable, timedOut or superseded.
+        case nothing(outcome: String)
+
+        #if DEBUG
+        /// The capture-timing outcome (`stale` when the toolbar showed meanwhile).
+        var debugOutcome: String {
+            switch self {
+            case .event(_, let outcome), .nothing(let outcome): return outcome
+            case .alreadyShowing: return "stale"
+            }
+        }
+        #endif
+    }
+
+    /// Worker deadline for a lone probe (selection-cleared check): the engine's
+    /// probe budget plus 0.5 s of slack for the queue hop.
+    private static let probeWorkerDeadline: Duration = .seconds(TextCaptureEngine.probeBudgetSeconds + 0.5)
+
+    /// Worker deadline for the on-demand job (capture, then the confirming
+    /// probe): each engine budget plus its own 0.5 s of slack, since each step
+    /// can overrun its budget by one blocked AX call (and the queue hop).
+    private static let onDemandWorkerDeadline: Duration = .seconds(
+        (TextCaptureEngine.captureBudgetSeconds + 0.5) + (TextCaptureEngine.probeBudgetSeconds + 0.5)
+    )
+
+    /// Runs the on-demand AX job on `AXReadWorker`: the capture, then — when
+    /// its result can reach `handleEvent` (captured, or unavailable before the
+    /// ⌘C fallback) — the probe that tells whether a later "no selection" read
+    /// can be trusted (`selectionProbeConfirmed`).
+    private func readOnDemand(pid: pid_t) async -> AXRead<(capture: CaptureResult, probeConfirmed: Bool)> {
+        let engine = captureEngine
+        return await AXReadWorker.shared.read(
+            pid: pid,
+            deadline: Self.onDemandWorkerDeadline,
+            priority: .explicit
+        ) {
+            let capture = engine.captureSelection(from: pid)
+            switch capture {
+            case .captured, .unavailable:
+                if case .present = engine.probeSelection(from: pid) {
+                    return (capture, true)
+                }
+                return (capture, false)
+            case .emptySelection, .timedOut:
+                return (capture, false)
+            }
+        }
+    }
+
+    /// Turns the worker's answer into what the chord or hotkey shows. Re-checks
+    /// cancellation (a newer trigger owns the result), `isShowing` and the
+    /// frontmost app (`stale` when it differs from `frontmostAtStart`, the
+    /// frontmost pid the trigger recorded before its first await, i.e. the
+    /// user switched apps) after every await. `.unavailable` runs the
+    /// synthetic-⌘C fallback, or awaits the one already running for the same
+    /// pid; `.timedOut` and `.superseded` never do (a ⌘C queued to a stalled
+    /// app could land after the clipboard restore).
+    private func resolveOnDemand(
+        _ read: AXRead<(capture: CaptureResult, probeConfirmed: Bool)>,
+        pid: pid_t,
+        frontmostAtStart: pid_t?
+    ) async -> OnDemandCapture {
+        guard !Task.isCancelled else { return .nothing(outcome: "superseded") }
+        guard !isShowing else { return .alreadyShowing }
+        let capture: CaptureResult
+        let probeConfirmed: Bool
+        switch read {
+        case .value(let value):
+            capture = value.capture
+            probeConfirmed = value.probeConfirmed
+        case .timedOut:
+            return .nothing(outcome: "timedOut")
+        case .superseded:
+            return .nothing(outcome: "superseded")
+        }
+        switch capture {
+        case .captured(let sel):
+            guard isFrontmostAppUnchanged(since: frontmostAtStart) else {
+                return .nothing(outcome: "stale")
+            }
+            return .event(
+                SelectionEvent(
+                    text: sel.text,
+                    sourceElement: SourceElementRef(
+                        element: AXUIElementCreateApplication(sel.pid),
+                        isEditable: sel.isEditable
+                    ),
+                    screenRect: sel.screenRect,
+                    selectionProbeConfirmed: probeConfirmed
+                ),
+                outcome: "emitted"
+            )
+        case .emptySelection:
+            return .nothing(outcome: "empty")
+        case .timedOut:
+            return .nothing(outcome: "timedOut")
+        case .unavailable:
+            let fallbackTask: Task<SelectionEvent?, Never>
+            if let running = onDemandFallback, running.pid == pid {
+                // An earlier trigger's ⌘C for this app is still running: share
+                // its result (a second ⌘C would be refused while it runs).
+                fallbackTask = running.task
+            } else {
+                // Never post ⌘C once the user switched apps.
+                guard isFrontmostAppUnchanged(since: frontmostAtStart) else {
+                    return .nothing(outcome: "stale")
+                }
+                fallbackTask = startOnDemandFallback(pid: pid, selectionProbeConfirmed: probeConfirmed)
+            }
+            let event = await fallbackTask.value
+            guard !Task.isCancelled else { return .nothing(outcome: "superseded") }
+            guard !isShowing else { return .alreadyShowing }
+            guard let event else { return .nothing(outcome: "unavailable") }
+            guard isFrontmostAppUnchanged(since: frontmostAtStart) else {
+                return .nothing(outcome: "stale")
+            }
+            return .event(event, outcome: "clipboard")
+        }
+    }
+
+    /// Starts the on-demand synthetic-⌘C fallback for `pid` and records it in
+    /// `onDemandFallback` until it ends. It runs in its own Task so a newer
+    /// trigger cancelling the caller cannot cut its pasteboard poll short (an
+    /// early restore would leave the late copy on the clipboard).
+    private func startOnDemandFallback(
+        pid: pid_t,
+        selectionProbeConfirmed: Bool
+    ) -> Task<SelectionEvent?, Never> {
+        onDemandFallbackID &+= 1
+        let id = onDemandFallbackID
+        let task = Task { @MainActor in
+            let event = await self.fallbackCaptureEvent(pid: pid, selectionProbeConfirmed: selectionProbeConfirmed)
+            // Cleared by its own body, so a later trigger never joins a
+            // finished capture and reuses an old result.
+            if self.onDemandFallback?.id == id { self.onDemandFallback = nil }
+            return event
+        }
+        onDemandFallback = (id: id, pid: pid, task: task)
+        return task
     }
 
     /// Route a captured event through `handleEvent` (which shows the panel and
@@ -609,10 +777,16 @@ final class ToolbarController {
     /// Returns a `SelectionEvent` (no screen rect — AX gave us no geometry) or
     /// nil when nothing was copied. Safe to synthesize ⌘C here: the caller only
     /// reaches this on an explicit user invocation, where a real selection exists.
-    private func fallbackCaptureEvent(pid: pid_t) async -> SelectionEvent? {
+    /// Also nil when another ⌘C capture is already running (nothing captured).
+    private func fallbackCaptureEvent(pid: pid_t, selectionProbeConfirmed: Bool) async -> SelectionEvent? {
         guard let text = await fallback.capture(from: pid), !text.isEmpty else { return nil }
         let ref = SourceElementRef(element: AXUIElementCreateApplication(pid))
-        return SelectionEvent(text: text, sourceElement: ref, screenRect: nil)
+        return SelectionEvent(
+            text: text,
+            sourceElement: ref,
+            screenRect: nil,
+            selectionProbeConfirmed: selectionProbeConfirmed
+        )
     }
 
     /// Dispatch a built-in or custom action against the currently-captured text.
@@ -878,14 +1052,10 @@ final class ToolbarController {
         viewModel.showsMenu = settings.toolbarStyle == .menu && startsCollapsed
             && !settings.showLogoOnly && menuHasRows
 
-        // One cheap AX read: whether a later "no selection" probe can be trusted
-        // to mean the user cleared it from the keyboard.
-        if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
-           case .present = captureEngine.probeSelection(from: pid) {
-            selectionProbeConfirmed = true
-        } else {
-            selectionProbeConfirmed = false
-        }
+        // Whether a later "no selection" probe can be trusted to mean the user
+        // cleared it from the keyboard: the capture's own probe saw the selection
+        // (read off the main thread with the capture, carried on the event).
+        selectionProbeConfirmed = event.selectionProbeConfirmed
 
         // If already showing, reposition; otherwise show fresh.
         show(for: event)
@@ -1647,12 +1817,27 @@ final class ToolbarController {
                       || TextCaptureEngine.usesClipboardFallback(pid: pid)
               ) else { return }
         selectionClearedCheck?.cancel()
+        let engine = captureEngine
         selectionClearedCheck = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 80_000_000)
             guard !Task.isCancelled, let self, self.isShowing, self.isAwaitingAction else { return }
-            if case .absent = self.captureEngine.probeSelection(from: pid) {
-                self.hide()
+            // Background priority: this low-value re-check must never replace
+            // a pending pipeline capture or chord read for a busy pid (the
+            // user's selection would be lost); it gives up instead.
+            let read = await AXReadWorker.shared.read(
+                pid: pid,
+                deadline: Self.probeWorkerDeadline,
+                priority: .background
+            ) {
+                engine.probeSelection(from: pid)
             }
+            // Re-check after the await: a newer key, a hide, an action or an app
+            // switch makes this answer stale. Only a confirmed `.absent` hides;
+            // timedOut, inconclusive and superseded keep the toolbar.
+            guard !Task.isCancelled, self.isShowing, self.isAwaitingAction,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  case .value(.absent) = read else { return }
+            self.hide()
         }
     }
 

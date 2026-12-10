@@ -13,6 +13,13 @@
 //   Phase 2) run on @MainActor, so cross-actor transfer is never needed.
 //   The AsyncStream continuation is stored on @MainActor and called only
 //   from @MainActor contexts — no data race.
+//   TextCaptureEngine is nonisolated and stateless and returns Sendable
+//   snapshots (pid, text, editability, rect); the pipeline awaits each probe
+//   and capture through AXReadWorker (its own queue, never the main thread)
+//   and rebuilds the event's SourceElementRef from the pid on the main actor.
+//   Each probe or capture is bounded by per-element messaging timeouts, an
+//   operation budget and a worker deadline; a timed-out or superseded one
+//   emits nothing.
 //
 // Buffer policy:
 //   The stream uses .bufferingNewest(1): if the consumer is slow and a new
@@ -142,20 +149,49 @@ func shouldAllowDescendingCapture(
 ///     nothing to copy.
 ///   - isKeyboardSelectAll: the capture comes from a keyboard Command+A.
 ///   - isBrowser: the source app is a web browser (`BrowserURLReader` list).
+///   - captureCancelled: the capture's Task was cancelled (a newer selection
+///     signal replaced it). A cancelled capture never starts a ⌘C: a late
+///     synthetic copy could land after the user moved on.
 ///
-/// Returns `true` only when: mouse-up-driven AND a real drag (not a bare click)
-/// AND the source app hides its large selections from AX; or, on the keyboard
-/// path, a select-all in a browser.
+/// Returns `true` only when: the capture is not cancelled, AND either
+/// mouse-up-driven AND a real drag (not a bare click) AND the source app hides
+/// its large selections from AX; or, on the keyboard path, a select-all in a
+/// browser.
 /// Pure/testable — called by `captureAndEmit`.
 func shouldAttemptClipboardFallback(
     fromMouseUp: Bool,
     mouseReleasePoint: CGPoint?,
     usesClipboardFallback: Bool,
     isKeyboardSelectAll: Bool = false,
-    isBrowser: Bool = false
+    isBrowser: Bool = false,
+    captureCancelled: Bool = false
 ) -> Bool {
-    (fromMouseUp && mouseReleasePoint != nil && usesClipboardFallback)
+    guard !captureCancelled else { return false }
+    return (fromMouseUp && mouseReleasePoint != nil && usesClipboardFallback)
         || (!fromMouseUp && isKeyboardSelectAll && isBrowser)
+}
+
+// MARK: - Frontmost app unchanged during a capture
+
+/// Whether the frontmost app is still the one recorded (`recorded`, read on
+/// the main actor right before the capture's first await) once an await of
+/// that capture is done: false only when the user switched apps meanwhile.
+/// Checked before a synthetic ⌘C (never post it after the user switched away)
+/// and before a captured selection is shown (never show text once the user
+/// moved to another app).
+///
+/// It compares the frontmost app with itself over time, never with the
+/// captured pid: a non-activating panel of another app (a launcher), a drag
+/// whose notification pid is not the frontmost app, or an AX element whose pid
+/// differs from the workspace's frontmost app all capture legitimately. No
+/// frontmost app at both reads (nil, nil) counts as unchanged.
+///
+/// PopGuy becoming frontmost also counts as unchanged: its own windows
+/// (Settings, the Terminal Composer) activate PopGuy, and a capture may
+/// legitimately run or finish while one of them is in front.
+func isFrontmostAppUnchanged(since recorded: pid_t?) -> Bool {
+    let frontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier
+    return frontmost == recorded || frontmost == ProcessInfo.processInfo.processIdentifier
 }
 
 #if DEBUG
@@ -290,13 +326,20 @@ struct SelectionEvent {
     /// AppKit is Y-up: "downward on screen" means the release Y is <= the press Y.
     let selectionGrewDownward: Bool?
 
-    init(text: String, sourceElement: SourceElementRef, screenRect: CGRect?, isDoubleClick: Bool = false, mouseReleasePoint: CGPoint? = nil, selectionGrewDownward: Bool? = nil) {
+    /// True when this capture's cheap selection probe returned `.present`: a
+    /// later "no selection" probe of the same app can then be trusted. False
+    /// for every other probe result. Explicit triggers (chord, hotkey) set it
+    /// from the probe their on-demand job runs right after the capture.
+    let selectionProbeConfirmed: Bool
+
+    init(text: String, sourceElement: SourceElementRef, screenRect: CGRect?, isDoubleClick: Bool = false, mouseReleasePoint: CGPoint? = nil, selectionGrewDownward: Bool? = nil, selectionProbeConfirmed: Bool = false) {
         self.text = text
         self.sourceElement = sourceElement
         self.screenRect = screenRect
         self.isDoubleClick = isDoubleClick
         self.mouseReleasePoint = mouseReleasePoint
         self.selectionGrewDownward = selectionGrewDownward
+        self.selectionProbeConfirmed = selectionProbeConfirmed
     }
 }
 
@@ -348,10 +391,10 @@ final class SelectionPipeline {
     /// started with.
     private var captureGeneration = 0
 
-    /// Highest generation whose capture emitted an event. A select-all copy
-    /// result is stale (not emitted) only when a newer capture already emitted:
-    /// a newer signal that emitted nothing (e.g. a second Command+A refused as
-    /// busy) must not leave both captures without a toolbar.
+    /// Highest generation whose capture emitted an event. A capture's result
+    /// (AX or ⌘C) is stale (not emitted) only when a newer capture already
+    /// emitted: a newer signal that emitted nothing (e.g. a second Command+A
+    /// refused as busy) must not leave both captures without a toolbar.
     private var lastEmittedGeneration = 0
 
     /// Keyboard select-all branch log (never the selected text).
@@ -363,12 +406,30 @@ final class SelectionPipeline {
     private var debugCaptureStart: TimeInterval = 0
     /// Generation whose ⌘C fallback last emitted an event (capture-timing only).
     private var debugClipboardEmittedGeneration: Int?
+    /// Generation whose ⌘C result was last dropped as stale (capture-timing only).
+    private var debugClipboardStaleGeneration: Int?
     #endif
 
     // Debounce: coalesce rapid AX notifications (e.g. dragging to extend a
     // selection fires many events) into one read.
     private var debounceTask: Task<Void, Never>?
     private static let debounceDelay: UInt64 = 80_000_000 // 80 ms
+
+    // Gesture capture serialization: the capture awaits the AX worker, so an
+    // app's selection-changed notification (sent right after a drag, a
+    // double-click or a select-all) can arrive while a gesture capture is in
+    // flight. Cancelling it would replace it with a passive signal capture (no
+    // release point, no double-click flag, no tree descent, no ⌘C fallback).
+    // Instead the signal waits here (latest pid, select-all OR'd) and replays
+    // through `handleSignal` when that capture ends, as it did when the capture
+    // ran synchronously on the main actor. `gestureCaptureGeneration` is the
+    // generation of the gesture capture past its debounce, nil otherwise. A
+    // new `scheduleCapture` (a new mouse-up, or the replay) clears both: the
+    // latest user gesture wins.
+    // Internal (not private) so a unit test can mark a capture in flight and
+    // check the stash without a live AX app (like the pending anchor below).
+    var gestureCaptureGeneration: Int?
+    var pendingSignalAfterCapture: (pid: pid_t, isKeyboardSelectAll: Bool)?
 
     // Mouse-up deferral: while the user is dragging to select (left button held),
     // defer emission until the button is released so the toolbar appears only at
@@ -539,6 +600,8 @@ final class SelectionPipeline {
         pendingMouseReleasePoint = nil
         pendingGrewDownward = nil
         pendingIsKeyboardSelectAll = false
+        gestureCaptureGeneration = nil
+        pendingSignalAfterCapture = nil
         continuation.finish()
     }
 
@@ -547,6 +610,16 @@ final class SelectionPipeline {
     // Internal (not private) so the sequence test can call handleSignal/handleMouseUp
     // directly and assert `pendingIsDoubleClick` state without needing a fake engine.
     func handleSignal(_ signal: SelectionChangedSignal, isKeyboardSelectAll: Bool = false) {
+        // A gesture capture is in flight: never cancel it; replay this signal
+        // once it ends (see `gestureCaptureGeneration`).
+        if gestureCaptureGeneration != nil {
+            pendingSignalAfterCapture = (
+                pid: signal.pid,
+                isKeyboardSelectAll: isKeyboardSelectAll
+                    || (pendingSignalAfterCapture?.isKeyboardSelectAll ?? false)
+            )
+            return
+        }
         // While the left mouse button is held, the user is still dragging to
         // select. Defer the capture until release: stash the pid and let
         // handleMouseUp() flush it. Bit 0 of pressedMouseButtons is the left
@@ -671,7 +744,17 @@ final class SelectionPipeline {
         let mergedIsKeyboardSelectAll = !fromMouseUp && (isKeyboardSelectAll || pendingIsKeyboardSelectAll)
         pendingIsKeyboardSelectAll = mergedIsKeyboardSelectAll
         captureGeneration &+= 1
+        let generation = captureGeneration
+        // A gesture capture: a mouse-up, or a signal that inherited a drag or
+        // double-click anchor in the debounce window, or a keyboard select-all.
+        let isGestureCapture = fromMouseUp
+            || mergedMouseReleasePoint != nil
+            || mergedIsDoubleClick
+            || mergedIsKeyboardSelectAll
 
+        // This capture replaces any in-flight one, and covers a waiting signal.
+        gestureCaptureGeneration = nil
+        pendingSignalAfterCapture = nil
         debounceTask?.cancel()
         debounceTask = Task { @MainActor in
             do {
@@ -688,6 +771,7 @@ final class SelectionPipeline {
             self.pendingMouseReleasePoint = nil
             self.pendingGrewDownward = nil
             self.pendingIsKeyboardSelectAll = false
+            if isGestureCapture { self.gestureCaptureGeneration = generation }
             #if DEBUG
             self.debugCaptureStart = triggerUptime
             #endif
@@ -699,6 +783,17 @@ final class SelectionPipeline {
                 fromMouseUp: fromMouseUp,
                 isKeyboardSelectAll: mergedIsKeyboardSelectAll
             )
+            // Still the in-flight gesture capture (not replaced): release the
+            // slot first, then replay a signal that arrived meanwhile.
+            guard isGestureCapture, self.gestureCaptureGeneration == generation else { return }
+            self.gestureCaptureGeneration = nil
+            if let signal = self.pendingSignalAfterCapture {
+                self.pendingSignalAfterCapture = nil
+                self.handleSignal(
+                    SelectionChangedSignal(pid: signal.pid),
+                    isKeyboardSelectAll: signal.isKeyboardSelectAll
+                )
+            }
         }
     }
 
@@ -724,9 +819,18 @@ final class SelectionPipeline {
     ///   even though text is selected. See `shouldAttemptClipboardFallback` for
     ///   the gate logic.
     ///
-    ///   The function is `async` to accommodate the ⌘C pasteboard-poll wait.
-    ///   The fast non-fallback paths (`.present`/`.captured`) have no suspension
-    ///   points — making the function async adds no latency to them.
+    ///   The function is `async`: the probe and the capture are awaited through
+    ///   `AXReadWorker` (AX IPC runs on its queue, never on the main thread), and
+    ///   the ⌘C fallback awaits its pasteboard poll. Everything the worker jobs
+    ///   need from the main actor (allowlist flags, gesture flags) is resolved
+    ///   before the first await; the jobs only call the engine.
+    ///
+    ///   A worker or engine `.timedOut` / `.superseded` stops the capture: no
+    ///   event, no ⌘C. A result is dropped as stale when a newer capture already
+    ///   emitted or when the user switched apps since the capture started
+    ///   (`isFrontmostAppUnchanged`, against the frontmost pid recorded
+    ///   before the first await). A cancelled capture still emits its AX
+    ///   result but never starts the ⌘C fallback.
     private func captureAndEmit(
         pid: pid_t,
         mouseReleasePoint: CGPoint?,
@@ -746,21 +850,35 @@ final class SelectionPipeline {
         // only when the read yields nothing (see `shouldAttemptClipboardFallback`).
         let isBrowser = isKeyboardSelectAll && Self.isBrowser(pid: pid)
         // Read before any suspension: this capture's generation (a newer capture
-        // that emits makes its copy stale) and the user-copy mark of the last
+        // that emits makes its result stale) and the user-copy mark of the last
         // Command+A.
         let generation = captureGeneration
         let copyKeyMark = selectAllCopyKeyMark
+        // The frontmost app as this capture starts: after each await, a
+        // different one means the user switched apps and the result is stale.
+        let frontmostAtStart = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        // Main-actor inputs resolved before the worker hop; the jobs capture only
+        // Sendable values (the stateless engine, the pid, the descent flag).
+        let usesClipboardFallback = TextCaptureEngine.usesClipboardFallback(pid: pid)
+        let usesEnhancedCapture = TextCaptureEngine.usesEnhancedCapture(pid: pid)
+        // The AX tree descent runs only for a deliberate mouse gesture, never on
+        // the passive AX-notification / keyboard path.
+        let allowsDescent = shouldAllowDescendingCapture(
+            fromMouseUp: fromMouseUp,
+            mouseReleasePoint: mouseReleasePoint,
+            isDoubleClick: isDoubleClick
+        )
+        let engine = self.engine
 
-        // --- Cheap O(1) probe: gate expensive work without reading the text ---
+        // --- Cheap probe: gate expensive work without reading the text ---
         // .absent    → confirmed no selection per AX; return immediately for most
         //              apps. For Monaco editors (VSCode/Cursor) on a real
         //              drag-end, AX returns length=0 even when text IS selected
         //              (proven root cause: large Monaco selection). Apply the Phase 3
         //              ⌘C gate below before returning.
         // .present   → proceed to the full capture + emit below.
-        //              NOTE: this re-reads the AX attributes (the probe result is
-        //              intentionally not threaded through here). Reads are 0 ms
-        //              per Phase 1 measurements.
+        //              NOTE: the capture re-reads the AX attributes (the probe
+        //              result is intentionally not threaded through here).
         // .inconclusive → fall through only when a real selection gesture likely
         //              occurred (drag, double-click, or keyboard/AX path). Skip for
         //              bare clicks on mouse-up-driven paths so Electron apps don't
@@ -769,20 +887,52 @@ final class SelectionPipeline {
         //              point (drag) OR it is a double-click. Passive AX-notification
         //              path (fromMouseUp=false) always falls through, but without
         //              the AX tree descent (see `shouldAllowDescendingCapture`).
+        // .timedOut  → the app did not answer in time (engine budget or worker
+        //              deadline): stop, no ⌘C.
         #if DEBUG
         timing.beginStep()
         #endif
-        let probeResult = engine.probeSelection(from: pid)
+        let probeRead = await AXReadWorker.shared.read(pid: pid, deadline: Self.probeWorkerDeadline) {
+            engine.probeSelection(from: pid)
+        }
         #if DEBUG
         timing.endProbe()
         #endif
+        let probeResult: ProbeResult
+        switch probeRead {
+        case .value(let result): probeResult = result
+        case .timedOut: probeResult = .timedOut
+        case .superseded:
+            // A newer request for this app replaced this one, or this capture's
+            // Task was cancelled: the newer capture owns the result.
+            #if DEBUG
+            timingOutcome = "superseded"
+            #endif
+            if isKeyboardSelectAll {
+                logSelectAll(browser: isBrowser, probe: "superseded", ax: "skipped", copy: "no", chars: 0)
+            }
+            return
+        }
         let probe: String
         switch probeResult {
         case .absent: probe = "absent"
         case .present: probe = "present"
         case .inconclusive: probe = "inconclusive"
+        case .timedOut: probe = "timedOut"
         }
+        var probeConfirmed = false
         switch probeResult {
+        case .timedOut:
+            // The source app did not answer within the probe budget: no capture,
+            // no ⌘C fallback (a ⌘C queued to a stalled app could land after the
+            // clipboard restore).
+            #if DEBUG
+            timingOutcome = "timedOut"
+            #endif
+            if isKeyboardSelectAll {
+                logSelectAll(browser: isBrowser, probe: probe, ax: "skipped", copy: "no", chars: 0)
+            }
+            return
         case .absent:
             // Phase 3: before giving up, check whether this is a drag-end in a
             // Monaco editor (VSCode/Cursor) — if so, AX may just be reporting
@@ -790,17 +940,19 @@ final class SelectionPipeline {
             if shouldAttemptClipboardFallback(
                 fromMouseUp: fromMouseUp,
                 mouseReleasePoint: mouseReleasePoint,
-                usesClipboardFallback: TextCaptureEngine.usesClipboardFallback(pid: pid)
+                usesClipboardFallback: usesClipboardFallback,
+                captureCancelled: Task.isCancelled
             ) {
                 await captureAndEmitViaClipboard(
                     pid: pid,
                     mouseReleasePoint: mouseReleasePoint,
                     grewDownward: grewDownward,
                     isDoubleClick: isDoubleClick,
-                    generation: generation
+                    generation: generation,
+                    frontmostAtStart: frontmostAtStart
                 )
                 #if DEBUG
-                if debugClipboardEmittedGeneration == generation { timingOutcome = "clipboard" }
+                timingOutcome = debugClipboardOutcome(generation: generation, fallback: timingOutcome)
                 #endif
                 return
             }
@@ -816,7 +968,7 @@ final class SelectionPipeline {
             // cheap-probe optimization (no descend on every click).
             guard fromMouseUp,
                   mouseReleasePoint != nil || isDoubleClick,
-                  !TextCaptureEngine.usesEnhancedCapture(pid: pid) else {
+                  !usesEnhancedCapture else {
                 if isKeyboardSelectAll {
                     logSelectAll(browser: isBrowser, probe: probe, ax: "skipped", copy: "no", chars: 0)
                 }
@@ -824,7 +976,7 @@ final class SelectionPipeline {
             }
             // Fall through to captureSelection below (descending capture).
         case .present:
-            break
+            probeConfirmed = true
         case .inconclusive:
             // Finding 2 — skip the expensive captureSelection fallback for bare
             // clicks in the mouse-up-driven path. A bare click produces
@@ -832,7 +984,7 @@ final class SelectionPipeline {
             // A drag produces mouseReleasePoint != nil (distance ≥ dragThreshold).
             // A double-click produces isDoubleClick=true.
             // Keyboard/AX path has fromMouseUp=false — always falls through, but
-            // captureSelection then skips the AX tree descent (see below).
+            // captureSelection then skips the AX tree descent (see above).
             if shouldSkipInconclusiveFallback(
                 fromMouseUp: fromMouseUp,
                 mouseReleasePoint: mouseReleasePoint,
@@ -842,29 +994,61 @@ final class SelectionPipeline {
             }
         }
 
-        // The AX tree descent runs only for a deliberate mouse gesture, never on
-        // the passive AX-notification / keyboard path.
-        let allowsDescent = shouldAllowDescendingCapture(
-            fromMouseUp: fromMouseUp,
-            mouseReleasePoint: mouseReleasePoint,
-            isDoubleClick: isDoubleClick
-        )
         #if DEBUG
         timing.beginStep()
         #endif
-        let captureResult = engine.captureSelection(from: pid, allowsDescent: allowsDescent)
+        let captureRead = await AXReadWorker.shared.read(pid: pid, deadline: Self.captureWorkerDeadline) {
+            engine.captureSelection(from: pid, allowsDescent: allowsDescent)
+        }
         #if DEBUG
         timing.endCapture()
         #endif
+        let captureResult: CaptureResult
+        switch captureRead {
+        case .value(let result): captureResult = result
+        case .timedOut: captureResult = .timedOut
+        case .superseded:
+            #if DEBUG
+            timingOutcome = "superseded"
+            #endif
+            if isKeyboardSelectAll {
+                logSelectAll(browser: isBrowser, probe: probe, ax: "superseded", copy: "no", chars: 0)
+            }
+            return
+        }
         switch captureResult {
+        case .timedOut:
+            // Out of capture budget (or the tree descent's deadline, or the
+            // worker deadline): no capture, no ⌘C fallback.
+            #if DEBUG
+            timingOutcome = "timedOut"
+            #endif
+            if isKeyboardSelectAll {
+                logSelectAll(browser: isBrowser, probe: probe, ax: "timedOut", copy: "no", chars: 0)
+            }
         case .captured(let selection):
+            // A newer capture already emitted (it owns the toolbar now), or the
+            // user switched apps meanwhile: never show this result.
+            guard lastEmittedGeneration <= generation, isFrontmostAppUnchanged(since: frontmostAtStart) else {
+                #if DEBUG
+                timingOutcome = "stale"
+                #endif
+                if isKeyboardSelectAll {
+                    logSelectAll(browser: isBrowser, probe: probe, ax: "captured", copy: "stale", chars: selection.text.count)
+                }
+                return
+            }
             let event = SelectionEvent(
                 text: selection.text,
-                sourceElement: selection.sourceElement,
+                sourceElement: SourceElementRef(
+                    element: AXUIElementCreateApplication(selection.pid),
+                    isEditable: selection.isEditable
+                ),
                 screenRect: selection.screenRect,
                 isDoubleClick: isDoubleClick,
                 mouseReleasePoint: mouseReleasePoint,
-                selectionGrewDownward: grewDownward
+                selectionGrewDownward: grewDownward,
+                selectionProbeConfirmed: probeConfirmed
             )
             if isKeyboardSelectAll {
                 logSelectAll(browser: isBrowser, probe: probe, ax: "captured", copy: "no", chars: selection.text.count)
@@ -896,6 +1080,8 @@ final class SelectionPipeline {
             //      included. Browsers and other marker-readable enhanced apps are excluded:
             //      a speculative ⌘C on a non-text drag (e.g. moving a Chrome window by its
             //      tab bar) makes the host beep with nothing to copy.
+            //   And the capture is not cancelled: a newer signal replaced it, and a
+            //   late synthetic ⌘C could land after the user moved on.
             // Only a real drag-end in a Monaco editor passes all three — or, on
             // the keyboard path, a select-all (Command+A) in a browser, which
             // nearly always has page text to copy. Its capture is read-only
@@ -908,9 +1094,10 @@ final class SelectionPipeline {
             guard shouldAttemptClipboardFallback(
                 fromMouseUp: fromMouseUp,
                 mouseReleasePoint: mouseReleasePoint,
-                usesClipboardFallback: TextCaptureEngine.usesClipboardFallback(pid: pid),
+                usesClipboardFallback: usesClipboardFallback,
                 isKeyboardSelectAll: isKeyboardSelectAll,
-                isBrowser: isBrowser
+                isBrowser: isBrowser,
+                captureCancelled: Task.isCancelled
             ) else {
                 if isKeyboardSelectAll {
                     logSelectAll(browser: isBrowser, probe: probe, ax: axResult, copy: "no", chars: 0)
@@ -923,10 +1110,12 @@ final class SelectionPipeline {
                     mouseReleasePoint: mouseReleasePoint,
                     grewDownward: grewDownward,
                     isDoubleClick: isDoubleClick,
-                    generation: generation
+                    generation: generation,
+                    frontmostAtStart: frontmostAtStart,
+                    selectionProbeConfirmed: probeConfirmed
                 )
                 #if DEBUG
-                if debugClipboardEmittedGeneration == generation { timingOutcome = "clipboard" }
+                timingOutcome = debugClipboardOutcome(generation: generation, fallback: timingOutcome)
                 #endif
                 return
             }
@@ -958,6 +1147,13 @@ final class SelectionPipeline {
                 logSelectAll(browser: isBrowser, probe: probe, ax: axResult, copy: "user", chars: 0)
                 return
             }
+            // Cancelled during the secure-input check (a newer signal replaced
+            // this capture): never start the ⌘C. Checked here, not inside the
+            // copy's own Task below, which is never cancelled.
+            guard !Task.isCancelled else {
+                logSelectAll(browser: isBrowser, probe: probe, ax: axResult, copy: "cancelled", chars: 0)
+                return
+            }
             // Not editable: a browser page is read-only unless AX said otherwise,
             // and AX said nothing here — Replace and "editable only" stay correct.
             // Run in its own Task: a new selection signal cancels this debounce
@@ -974,11 +1170,13 @@ final class SelectionPipeline {
                     isDoubleClick: isDoubleClick,
                     isEditable: false,
                     generation: generation,
-                    selectAllCopyKeyMark: copyKeyMark
+                    frontmostAtStart: frontmostAtStart,
+                    selectAllCopyKeyMark: copyKeyMark,
+                    selectionProbeConfirmed: probeConfirmed
                 )
             }.value
             #if DEBUG
-            if debugClipboardEmittedGeneration == generation { timingOutcome = "clipboard" }
+            timingOutcome = debugClipboardOutcome(generation: generation, fallback: timingOutcome)
             #endif
             logSelectAll(browser: isBrowser, probe: probe, ax: axResult, copy: outcome.copy, chars: outcome.chars)
         }
@@ -992,6 +1190,22 @@ final class SelectionPipeline {
         }
         return BrowserURLReader.isSupportedBrowser(bundleID: bundleID)
     }
+
+    /// Worker deadlines: the engine's own budget plus 0.5 s of slack for the
+    /// queue hop and a job that overruns its budget by one AX call.
+    private static let probeWorkerDeadline: Duration = .seconds(TextCaptureEngine.probeBudgetSeconds + 0.5)
+    private static let captureWorkerDeadline: Duration = .seconds(TextCaptureEngine.captureBudgetSeconds + 0.5)
+
+    #if DEBUG
+    /// Capture-timing outcome after a ⌘C fallback: `clipboard` when it emitted,
+    /// `stale` when a newer capture had already emitted or the user switched
+    /// apps meanwhile, else `fallback`.
+    private func debugClipboardOutcome(generation: Int, fallback: String) -> String {
+        if debugClipboardEmittedGeneration == generation { return "clipboard" }
+        if debugClipboardStaleGeneration == generation { return "stale" }
+        return fallback
+    }
+    #endif
 
     /// One line per keyboard select-all capture: which branch ran and how many
     /// characters came back — never the text itself.
@@ -1021,16 +1235,24 @@ final class SelectionPipeline {
     /// false for a browser select-all (a web page is read-only).
     ///
     /// `generation`: this capture's generation, recorded in
-    /// `lastEmittedGeneration` when the event is emitted.
+    /// `lastEmittedGeneration` when the event is emitted. The result is dropped
+    /// as stale (not emitted; the pasteboard restore still runs) when a newer
+    /// capture already emitted.
+    ///
+    /// `frontmostAtStart`: the frontmost pid `captureAndEmit` recorded before
+    /// its first await. The ⌘C is not posted at all, and the result is dropped,
+    /// when the frontmost app changed since then (`isFrontmostAppUnchanged`).
     ///
     /// `selectAllCopyKeyMark` (browser select-all only; nil keeps the Monaco
     /// path as it was): the user-copy mark of its Command+A. A user
     /// Command+C/X counted since then, together with a pasteboard change after
     /// PopGuy's read, keeps the user's copy (no restore; `shouldKeepUserCopy`).
-    /// A select-all result is dropped as stale when a newer capture emitted.
+    ///
+    /// `selectionProbeConfirmed`: this capture's probe returned `.present`.
     /// Returns the captured text's character count (0 when nothing was copied)
-    /// and the select-all log value: ran, kept (restore skipped for the user's
-    /// copy), stale (not emitted), or kept-stale.
+    /// and the select-all log value: ran, busy (refused: another ⌘C capture
+    /// was running), kept (restore skipped for the user's copy), stale (not
+    /// emitted, or no ⌘C because the user switched apps), or kept-stale.
     @discardableResult
     private func captureAndEmitViaClipboard(
         pid: pid_t,
@@ -1039,9 +1261,21 @@ final class SelectionPipeline {
         isDoubleClick: Bool,
         isEditable: Bool = true,
         generation: Int,
-        selectAllCopyKeyMark: Int? = nil
+        frontmostAtStart: pid_t?,
+        selectAllCopyKeyMark: Int? = nil,
+        selectionProbeConfirmed: Bool = false
     ) async -> (chars: Int, copy: String) {
+        // Never post ⌘C once the user switched apps during the AX awaits.
+        guard isFrontmostAppUnchanged(since: frontmostAtStart) else {
+            #if DEBUG
+            debugClipboardStaleGeneration = generation
+            #endif
+            return (0, "stale")
+        }
         var keptUserCopy = false
+        // Read right before the call (no suspension in between): a capture
+        // already running makes this one return nil without copying.
+        let refusedBusy = ClipboardFallback.isCapturing
         let captured = await fallback.capture(from: pid, keepsUserCopy: { changeCountAtRead, changeCountNow in
             guard let selectAllCopyKeyMark else { return false }
             keptUserCopy = shouldKeepUserCopy(
@@ -1051,7 +1285,7 @@ final class SelectionPipeline {
             )
             return keptUserCopy
         })
-        let copy = keptUserCopy ? "kept" : "ran"
+        let copy = refusedBusy ? "busy" : (keptUserCopy ? "kept" : "ran")
         guard let text = captured,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
@@ -1059,8 +1293,12 @@ final class SelectionPipeline {
             // pasteboard did not change). No toolbar.
             return (0, copy)
         }
-        if selectAllCopyKeyMark != nil, lastEmittedGeneration > generation {
-            // A newer capture emitted during the copy: it owns the toolbar now.
+        if lastEmittedGeneration > generation || !isFrontmostAppUnchanged(since: frontmostAtStart) {
+            // A newer capture emitted during the copy (it owns the toolbar
+            // now), or the user switched apps meanwhile: never show this result.
+            #if DEBUG
+            debugClipboardStaleGeneration = generation
+            #endif
             return (text.count, keptUserCopy ? "kept-stale" : "stale")
         }
 
@@ -1072,7 +1310,8 @@ final class SelectionPipeline {
             screenRect: nil,
             isDoubleClick: isDoubleClick,
             mouseReleasePoint: mouseReleasePoint,
-            selectionGrewDownward: grewDownward
+            selectionGrewDownward: grewDownward,
+            selectionProbeConfirmed: selectionProbeConfirmed
         )
         lastEmittedGeneration = max(lastEmittedGeneration, generation)
         continuation.yield(event)

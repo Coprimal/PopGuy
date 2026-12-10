@@ -26,6 +26,14 @@ struct ClipboardFallbackGateTests {
             mouseReleasePoint: dragPoint,
             usesClipboardFallback: true
         ) == true)
+        // Clipboard hygiene: a cancelled capture never runs ⌘C, even when the
+        // drag gate would pass.
+        #expect(shouldAttemptClipboardFallback(
+            fromMouseUp: true,
+            mouseReleasePoint: dragPoint,
+            usesClipboardFallback: true,
+            captureCancelled: true
+        ) == false)
     }
 
     // MARK: - Gate fails when any single condition is missing

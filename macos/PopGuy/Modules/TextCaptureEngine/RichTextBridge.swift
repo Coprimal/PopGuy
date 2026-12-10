@@ -23,7 +23,8 @@
 //   This helper is intentionally NOT wired into the live Improve pipeline for
 //   V1.  The ActionEngine/ActionEngineHandler operate on String throughout.
 //   This module is a standalone tested helper that Phase-later work can adopt
-//   by passing richPayload from CapturedSelection into applyDominantAttributes.
+//   by reading the selection's attributed text and passing it into
+//   applyDominantAttributes.
 //
 // Isolation:
 //   All functions are nonisolated static members.  They accept and return
