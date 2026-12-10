@@ -15,6 +15,19 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+## [1.5.1] - 2026-12-10
+
+### Added
+- Library: a new "Summarize" AI preset you can add as an action.
+
+### Changed
+- The first AI provider you set up (during onboarding or in Settings → Providers) now becomes the provider and model of every AI action still pointing at a provider that is not set up, so actions work right after you add a key. Installs that already saved a key get the same one-time fix at launch.
+
+### Fixed
+- Dictionary: when a dictionary provider is offline, the lookup now falls back to Free Dictionary API instead of failing with an error, and Free Dictionary API returns Vietnamese and other definition languages through translations.
+- Dictionary: a long pronunciation area no longer pushes the result off screen; it is capped in height and scrolls.
+- Select all (Cmd+A) on a web page now shows the toolbar.
+
 ## [1.5.0] - 2026-12-09
 
 ### Added
