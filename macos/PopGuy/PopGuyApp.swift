@@ -350,6 +350,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard axPermission.isTrusted, selectionPipeline == nil else { return }
         let pipeline = SelectionPipeline()
         selectionPipeline = pipeline
+        // A browser select-all may simulate ⌘C only when its toolbar would show,
+        // and never on an ignored site (checked last: it sends an Apple Event,
+        // on the main actor like ToolbarController's own check).
+        pipeline.allowsSelectAllCopy = { [settingsStore] bundleID in
+            settingsStore.popGuyEnabled
+                && settingsStore.triggerOnSelectEnabled
+                && !settingsStore.triggerOnSelectEditableOnly
+                && !settingsStore.isIgnored(bundleID: bundleID)
+                && selectAllCopyPassesIgnoredDomains(
+                    enabled: settingsStore.ignoredDomainsEnabled,
+                    hasDomains: !settingsStore.ignoredDomains.isEmpty,
+                    readHost: { BrowserURLReader.currentHost(forBundleID: bundleID) },
+                    isIgnoredDomain: { settingsStore.isIgnoredDomain(host: $0) }
+                )
+        }
         pipeline.start()
 
         // Wire the toolbar controller to the pipeline.

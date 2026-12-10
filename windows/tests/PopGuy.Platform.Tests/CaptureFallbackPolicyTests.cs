@@ -4,8 +4,9 @@ using PopGuy.Platform.Output;
 namespace PopGuy.Platform.Tests;
 
 // Security: the synthetic copy (Ctrl+Insert) must never reach a password field, a console or terminal, a remote
-// session, an unknown process or an editor's integrated terminal, and must not run when the UI Automation read failed.
-// One row per refusal class, plus the two paths where the fallback is allowed. Pure: no clipboard, no window.
+// session, an unknown process or an editor's integrated terminal, and must not run when the UI Automation read failed
+// (a keyboard select-all in a browser included). One row per refusal class, plus the paths where the fallback is
+// allowed. Pure: no clipboard, no window.
 public sealed class CaptureFallbackPolicyTests
 {
     private const string ChromiumClass = "Chrome_WidgetWin_1";
@@ -28,6 +29,67 @@ public sealed class CaptureFallbackPolicyTests
         var decision = CaptureFallbackPolicy.Decide(status, windowClass, processName, hint, readFailed);
 
         Assert.Equal(new CaptureFallbackDecision(allowed, reason), decision);
+    }
+
+    // Issue #17: a keyboard select-all (Ctrl+A) in a browser may copy when UI Automation read the focused element and
+    // found no selection (Empty), never when the read failed (nothing is known about the focus: a web terminal or a
+    // password field could have it) or found no text pattern (a canvas, e.g. a web remote session), never in a password field or a terminal (here a web terminal's xterm.js
+    // textarea), and never for another keyboard selection or outside a browser. Process names compare case-insensitively.
+    [Theory]
+    [InlineData(UiaCaptureStatus.Empty, "chrome", null, false, true, true, "browserSelectAll")]
+    [InlineData(UiaCaptureStatus.Empty, "MSEdge", "RootWebArea", false, true, true, "browserSelectAll")]
+    [InlineData(UiaCaptureStatus.Unavailable, "MSEdge", null, true, true, false, "uiaReadFailed")]
+    [InlineData(UiaCaptureStatus.Unavailable, "chrome", null, false, true, false, "selectAllUnavailable")]
+    [InlineData(UiaCaptureStatus.Unavailable, "chrome", null, true, false, false, "uiaReadFailed")]
+    [InlineData(UiaCaptureStatus.Unavailable, "Code", "inputarea", true, true, false, "uiaReadFailed")]
+    [InlineData(UiaCaptureStatus.Empty, "chrome", "xterm-helper-textarea", false, true, false, "integratedTerminal")]
+    [InlineData(UiaCaptureStatus.PasswordField, "chrome", null, false, true, false, "passwordField")]
+    public void DecideKeyboardSelectAll(
+        UiaCaptureStatus status, string processName, string? hint, bool readFailed, bool selectAll, bool allowed, string reason)
+    {
+        var decision = CaptureFallbackPolicy.Decide(
+            status, ChromiumClass, processName, hint, readFailed, keyboardSelectAll: selectAll, selectAllCopyAllowed: () => true);
+
+        Assert.Equal(new CaptureFallbackDecision(allowed, reason), decision);
+    }
+
+    // Issue #17: the select-all copy runs only where the toolbar could show it (PresentationGate.AllowsSelectAllCopy,
+    // passed lazily). A refusing gate, or none, leaves UI Automation's empty read with no copy ("copyGated").
+    [Fact]
+    public void BrowserSelectAllCopyGated()
+    {
+        Assert.Equal(new CaptureFallbackDecision(false, "copyGated"), CaptureFallbackPolicy.Decide(
+            UiaCaptureStatus.Empty, ChromiumClass, "msedge", null, false, keyboardSelectAll: true, selectAllCopyAllowed: () => false));
+        Assert.Equal(new CaptureFallbackDecision(false, "copyGated"), CaptureFallbackPolicy.Decide(
+            UiaCaptureStatus.Empty, ChromiumClass, "msedge", null, false, keyboardSelectAll: true));
+    }
+
+    // Issue #17: the gate (up to 300 ms for the tab's host) is read at most once, and only when the copy is about to be
+    // allowed: never when UI Automation captured, failed, found no text pattern or hit a refused target.
+    [Theory]
+    [InlineData(UiaCaptureStatus.Captured, "msedge", null, false, 0)]
+    [InlineData(UiaCaptureStatus.Unavailable, "msedge", null, false, 0)]
+    [InlineData(UiaCaptureStatus.Empty, "msedge", null, true, 0)]
+    [InlineData(UiaCaptureStatus.Empty, "msedge", "xterm-helper-textarea", false, 0)]
+    [InlineData(UiaCaptureStatus.PasswordField, "msedge", null, false, 0)]
+    [InlineData(UiaCaptureStatus.Empty, "msedge", null, false, 1)]
+    public void BrowserSelectAllGateIsLazy(UiaCaptureStatus status, string processName, string? hint, bool readFailed, int reads)
+    {
+        var calls = 0;
+
+        CaptureFallbackPolicy.Decide(status, ChromiumClass, processName, hint, readFailed, keyboardSelectAll: true,
+            selectAllCopyAllowed: () => ++calls > 0);
+
+        Assert.Equal(reads, calls);
+    }
+
+    // Issue #17: a browser select-all's copy is never editable, so a read-only page never gets Replace or passes "Only
+    // in editable text"; an editor drag's copy stays editable.
+    [Fact]
+    public void BrowserSelectAllCopyIsNotEditable()
+    {
+        Assert.False(SelectionCapture.CopyIsEditable(CaptureMode.Passive, browserSelectAll: true));
+        Assert.True(SelectionCapture.CopyIsEditable(CaptureMode.Passive, browserSelectAll: false));
     }
 
     // The remote clients and terminals added after review: no synthetic key (copy or paste) ever reaches them.

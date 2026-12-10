@@ -291,6 +291,8 @@ internal sealed class ToolbarController : IDisposable
             if (!settings.PopGuyEnabled) _speak.Stop();
             // The pipeline also captures for the double-click trigger alone: the routing drops what it does not want.
             _pipeline.Enabled = settings.PopGuyEnabled && (settings.TriggerOnSelectEnabled || settings.TriggerDoubleClickEnabled);
+            // A browser select-all's copy follows the text-select trigger and the ignore lists (only where it could show).
+            _pipeline.Settings = settings;
             var hotkeys = suspended
                 ? settings with
                 {

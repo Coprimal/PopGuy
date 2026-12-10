@@ -122,13 +122,39 @@ public static class UiaSelectionReader
     public static UiaSelection ReadFocused()
     {
         var watch = Stopwatch.StartNew();
-        return RunOnMtaThread("PopGuy UIA read", Timeout, UiaSelection.Failed, () =>
+        var stats = new ReadStats();
+        var selection = RunOnMtaThread("PopGuy UIA read", Timeout, UiaSelection.Failed, () =>
         {
-            var first = ReadCore();
-            if (first.Status != UiaCaptureStatus.Unavailable || watch.Elapsed + RetryDelay >= Timeout) return first;
-            Thread.Sleep(RetryDelay);
-            return ReadCore();
-        });
+            var first = ReadCore(stats);
+            var result = first;
+            if (first.Status == UiaCaptureStatus.Unavailable && watch.Elapsed + RetryDelay < Timeout)
+            {
+                stats.Retried = true;
+                Thread.Sleep(RetryDelay);
+                result = ReadCore(stats);
+            }
+            stats.ElapsedMs = watch.ElapsedMilliseconds;
+            // Abandoned by the timeout: how long the read really took, for diagnosis.
+            if (Interlocked.CompareExchange(ref stats.State, ReadStats.Finished, ReadStats.Running) == ReadStats.Abandoned)
+            {
+                WriteLog($"uia read: finished late, {result.Status}, {stats.ElapsedMs} ms, {stats.RangesText} ranges, {stats.Chars} chars{(stats.Retried ? ", retried" : "")}");
+            }
+            return result;
+        }, out var timedOut);
+        if (timedOut)
+        {
+            // The worker may finish between the timeout and here: then it logs nothing late, so say it here.
+            var lateMs = Interlocked.CompareExchange(ref stats.State, ReadStats.Abandoned, ReadStats.Running) == ReadStats.Finished
+                ? $", finished at {stats.ElapsedMs} ms"
+                : "";
+            WriteLog($"uia read: timed out after {watch.ElapsedMilliseconds} ms{lateMs}");
+        }
+        else
+        {
+            WriteLog($"uia read: {selection.Status}{(selection.ReadFailed ? ", read failed" : "")}, {stats.ElapsedMs} ms, "
+                + $"{stats.RangesText} ranges, {stats.Chars} chars{(selection.IsTruncated ? ", truncated" : "")}{(stats.Retried ? ", retried" : "")}");
+        }
+        return selection;
     }
 
     /// <summary>
@@ -164,13 +190,60 @@ public static class UiaSelectionReader
     /// Runs <paramref name="read"/> on a dedicated MTA thread and waits up to <paramref name="timeout"/>; then
     /// <paramref name="onTimeout"/> (the abandoned thread ends whenever UI Automation returns).
     /// </summary>
-    private static T RunOnMtaThread<T>(string name, TimeSpan timeout, T onTimeout, Func<T> read)
+    private static T RunOnMtaThread<T>(string name, TimeSpan timeout, T onTimeout, Func<T> read) =>
+        RunOnMtaThread(name, timeout, onTimeout, read, out _);
+
+    /// <summary>As above; <paramref name="timedOut"/>: no answer within <paramref name="timeout"/>.</summary>
+    private static T RunOnMtaThread<T>(string name, TimeSpan timeout, T onTimeout, Func<T> read, out bool timedOut)
     {
         var result = onTimeout;
         var thread = new Thread(() => result = read()) { IsBackground = true, Name = name };
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
-        return thread.Join(timeout) ? result : onTimeout;
+        var finished = thread.Join(timeout);
+        timedOut = !finished;
+        return finished ? result : onTimeout;
+    }
+
+    /// <summary>
+    /// Gets one line per <see cref="ReadFocused"/> (time, range count, character count; never the text). Set by
+    /// <see cref="SelectionPipeline"/> from the app's log, so every read is logged, the hotkey's too.
+    /// </summary>
+    internal static volatile Action<string>? Log;
+
+    /// <summary>Logging never fails a read, and never throws on the read's background thread.</summary>
+    private static void WriteLog(string message)
+    {
+        try
+        {
+            Log?.Invoke(message);
+        }
+        catch (Exception)
+        {
+            // An exception escaping the read thread would end the process.
+        }
+    }
+
+    /// <summary>A read's size and outcome for the log: counts only, never text.</summary>
+    private sealed class ReadStats
+    {
+        public const int Running = 0;
+        public const int Finished = 1;
+        public const int Abandoned = 2;
+
+        /// <summary><see cref="Running"/>, then <see cref="Finished"/> (the worker) or <see cref="Abandoned"/> (the timeout), whichever comes first.</summary>
+        public int State;
+
+        /// <summary>The selection's range count; -1 until the selection is read (no element, no text pattern, a failure before it).</summary>
+        public int Ranges = -1;
+
+        /// <summary>The characters read from the ranges (before the white-space check and the line-ending fix).</summary>
+        public long Chars;
+
+        public long ElapsedMs;
+        public bool Retried;
+
+        public string RangesText => Ranges < 0 ? "?" : Ranges.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static UiaProbeResult ProbeCore()
@@ -301,8 +374,10 @@ public static class UiaSelectionReader
         }
     }
 
-    private static UiaSelection ReadCore()
+    private static UiaSelection ReadCore(ReadStats stats)
     {
+        stats.Ranges = -1;
+        stats.Chars = 0;
         IUIAutomation? automation = null;
         IUIAutomationElement? element = null;
         IUIAutomationTextPattern? textPattern = null;
@@ -323,6 +398,7 @@ public static class UiaSelectionReader
 
             ranges = textPattern.GetSelection();
             var count = ranges?.Length ?? 0;
+            stats.Ranges = count;
             var texts = new List<string>(count);
             var rects = new List<Rectangle>();
             bool? rangeReadOnly = null;
@@ -340,6 +416,7 @@ public static class UiaSelectionReader
                 {
                     // One character more than the budget: tells a selection of exactly the budget from a longer one.
                     var rangeText = ReadText(range, remaining + 1);
+                    stats.Chars += rangeText.Length;
                     if (rangeText.Length > remaining)
                     {
                         rangeText = rangeText[..remaining];

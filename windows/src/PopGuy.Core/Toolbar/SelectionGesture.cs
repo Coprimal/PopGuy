@@ -12,7 +12,11 @@ namespace PopGuy.Core.Toolbar;
 /// selections and bare clicks, which have no direction.
 /// </param>
 /// <param name="IsDoubleClick">The selection came from a recent double-click (a single word).</param>
-public readonly record struct GestureAnchor(Point? MouseReleasePoint, bool? GrewDownward, bool IsDoubleClick);
+/// <param name="IsKeyboardSelectAll">
+/// The latest schedule was a keyboard select-all (Ctrl+A, <see cref="SelectionGesture.IsKeyboardSelectAll"/>); false for
+/// mouse-ups and other keyboard selections.
+/// </param>
+public readonly record struct GestureAnchor(Point? MouseReleasePoint, bool? GrewDownward, bool IsDoubleClick, bool IsKeyboardSelectAll = false);
 
 /// <summary>
 /// Pure selection-trigger decisions, ported from SelectionEvent.swift (gestureAnchor, mergeGestureAnchor,
@@ -30,7 +34,7 @@ public static class SelectionGesture
 
     // Monaco editors, whose large selections UI Automation cannot read: only they get the drag-end Ctrl+C. Browsers and
     // other apps are excluded on purpose: a speculative Ctrl+C on a non-text drag (a window moved by its tab strip)
-    // makes the host beep with nothing to copy.
+    // makes the host beep with nothing to copy. (A browser gets the copy only for a keyboard select-all, never a drag.)
     private static readonly HashSet<string> ClipboardFallbackExeNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "code.exe",
@@ -69,12 +73,14 @@ public static class SelectionGesture
     /// <summary>
     /// Merges a fresh anchor with the pending one of the same gesture's earlier, cancelled schedule: the richer value
     /// wins per field. This keeps the double-click tag when the word's own selection event reschedules within the
-    /// debounce, after the mouse-up state was consumed.
+    /// debounce, after the mouse-up state was consumed. The select-all tag is the fresh one's alone: Ctrl+A followed by
+    /// Shift+Left is no longer a select-all.
     /// </summary>
     public static GestureAnchor Merge(GestureAnchor fresh, GestureAnchor pending) => new(
         fresh.MouseReleasePoint ?? pending.MouseReleasePoint,
         fresh.GrewDownward ?? pending.GrewDownward,
-        fresh.IsDoubleClick || pending.IsDoubleClick);
+        fresh.IsDoubleClick || pending.IsDoubleClick,
+        fresh.IsKeyboardSelectAll);
 
     /// <summary>
     /// The anchor a capture schedule uses, which also becomes the new pending anchor. A mouse-up starts a new gesture
@@ -92,10 +98,13 @@ public static class SelectionGesture
 
     /// <summary>
     /// True when the Ctrl+C clipboard fallback may run for a selection UI Automation could not read: a mouse-up, a
-    /// real drag and a Monaco editor. Bare clicks, caret moves and keyboard selections never send a phantom Ctrl+C.
+    /// real drag and a Monaco editor; or a keyboard select-all (<paramref name="isKeyboardSelectAll"/>) in a browser
+    /// (<paramref name="inBrowser"/>, decided by the platform), whose long pages UI Automation can miss for a moment
+    /// right after Ctrl+A. Bare clicks, caret moves and other keyboard selections never send a phantom Ctrl+C.
     /// </summary>
-    public static bool ShouldAttemptClipboardFallback(bool fromMouseUp, Point? mouseReleasePoint, bool usesClipboardFallback) =>
-        fromMouseUp && mouseReleasePoint is not null && usesClipboardFallback;
+    public static bool ShouldAttemptClipboardFallback(
+        bool fromMouseUp, Point? mouseReleasePoint, bool usesClipboardFallback, bool isKeyboardSelectAll = false, bool inBrowser = false) =>
+        fromMouseUp ? mouseReleasePoint is not null && usesClipboardFallback : isKeyboardSelectAll && inBrowser;
 
     /// <summary>
     /// Whether the text-select trigger may show the toolbar for a selection (macOS <c>shouldShowOnTextSelect</c>): with
@@ -107,6 +116,10 @@ public static class SelectionGesture
 
     /// <summary>Whether the app with this executable file name (e.g. "Code.exe", any case) needs the Ctrl+C fallback.</summary>
     public static bool UsesClipboardFallback(string exeName) => ClipboardFallbackExeNames.Contains(exeName);
+
+    /// <summary>Whether a key press with these held modifiers selects everything: Ctrl+A, with no other modifier.</summary>
+    public static bool IsKeyboardSelectAll(uint virtualKey, ShortcutModifiers modifiers) =>
+        virtualKey == 0x41 && modifiers == ShortcutModifiers.Control; // A
 
     /// <summary>
     /// Whether a key press with these held modifiers extends a text selection: Shift (Ctrl optional, for words and
@@ -120,7 +133,7 @@ public static class SelectionGesture
         return virtualKey switch
         {
             >= 0x21 and <= 0x28 => modifiers.HasFlag(ShortcutModifiers.Shift), // VK_PRIOR … VK_DOWN
-            0x41 => modifiers == ShortcutModifiers.Control, // A
+            0x41 => IsKeyboardSelectAll(virtualKey, modifiers),
             _ => false,
         };
     }

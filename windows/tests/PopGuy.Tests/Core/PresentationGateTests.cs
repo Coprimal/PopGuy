@@ -137,6 +137,43 @@ public sealed class PresentationGateTests
         Assert.Same(list, IgnoredApps.Add(list, @"C:\foo\"));
     }
 
+    // Security (issue #17 review): a browser select-all's synthetic copy puts the whole page on the clipboard (and in its
+    // history), so it runs only when the toolbar could show it: the text-select trigger on, not "Only in editable text"
+    // (the copy is never editable), the browser not an ignored app, and the tab not an ignored domain. With Ignored
+    // Domains on, an unreadable host refuses (fail closed); the host is read only when a domain could match.
+    private static readonly AppSettings SelectAll = new() { TriggerOnSelectEnabled = true };
+
+    public static TheoryData<string, AppSettings, string?, bool, bool> SelectAllCopyCases => new()
+    {
+        { "trigger on", SelectAll, "example.com", true, false },
+        { "PopGuy off", SelectAll with { PopGuyEnabled = false }, "example.com", false, false },
+        { "text-select trigger off (double-click only)", SelectAll with { TriggerOnSelectEnabled = false, TriggerDoubleClickEnabled = true }, "example.com", false, false },
+        { "only in editable text", SelectAll with { TriggerOnSelectEditableOnly = true }, "example.com", false, false },
+        { "ignored browser, any case", SelectAll with { IgnoredAppExeNames = ["Chrome.EXE"] }, "example.com", false, false },
+        { "ignored apps off", SelectAll with { IgnoredAppExeNames = ["chrome.exe"], IgnoredAppsEnabled = false }, "example.com", true, false },
+        { "ignored subdomain", SelectAll with { IgnoredDomainsEnabled = true, IgnoredDomains = ["notion.so"] }, "team.notion.so", false, true },
+        { "other domain", SelectAll with { IgnoredDomainsEnabled = true, IgnoredDomains = ["notion.so"] }, "example.com", true, true },
+        { "host unreadable", SelectAll with { IgnoredDomainsEnabled = true, IgnoredDomains = ["notion.so"] }, null, false, true },
+        { "ignored domains off", SelectAll with { IgnoredDomains = ["notion.so"] }, "notion.so", true, false },
+        { "only blank domain entries", SelectAll with { IgnoredDomainsEnabled = true, IgnoredDomains = [" ", null!, "/"] }, null, true, false },
+    };
+
+    [Theory]
+    [MemberData(nameof(SelectAllCopyCases))]
+    public void AllowsSelectAllCopyOnlyWhenTheToolbarCanShow(string name, AppSettings settings, string? host, bool expected, bool readsHost)
+    {
+        var reads = 0;
+
+        var allowed = PresentationGate.AllowsSelectAllCopy(settings, "chrome.exe", () =>
+        {
+            reads++;
+            return host;
+        });
+
+        Assert.True(allowed == expected, $"{name}: expected {expected}, got {allowed}");
+        Assert.True((reads > 0) == readsHost, $"{name}: host read {reads} times");
+    }
+
     [Fact]
     public void IgnoredAppsRemoveDropsEveryMatchingEntry()
     {

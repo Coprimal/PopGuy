@@ -21,13 +21,25 @@
 //   The fallback ALWAYS restores the user's original pasteboard after reading.
 //   PopGuy never leaves its synthetic Cmd+C copy behind on the clipboard.
 //   This satisfies the CLAUDE.md hard constraint unconditionally.
+//   One exception, opt-in per call (`keepsUserCopy`, used by the browser
+//   select-all path only; the Monaco drag path never skips): the restore is
+//   skipped only when BOTH (a) the user's own Command+C/X was counted since
+//   the Command+A AND (b) the pasteboard changeCount advanced past the value
+//   seen when PopGuy read its own copy result (`shouldKeepUserCopy`). The rule
+//   does not trust the synthetic tag (`syntheticEventTag`) alone: if a key
+//   monitor sees PopGuy's own pair untagged and counts it as the user's, (b)
+//   is false and the restore still runs. The read and the restore are
+//   synchronous with no suspension between them, so (b) holds only for a
+//   write landing in that instant; a user copy landing after the restore
+//   simply stays on the board.
+//   RESIDUAL CASE: a user ⌘C that lands BEFORE PopGuy reads its copy is
+//   overwritten by the restore (the original clipboard comes back). Both
+//   copies are of the same selection; the user can copy again.
 //
 //   KNOWN BEST-EFFORT LIMITATION: synthetic Cmd+C cannot distinguish our own
 //   copy from a foreign process that writes the pasteboard during the ~600 ms
-//   poll window.  Both reads (`captured` and any re-read) are synchronous on
-//   the MainActor with no suspension point between them, so a "copy landed vs.
-//   external writer" comparison is always identical — the distinction is
-//   structurally undetectable.  In the exotic case where a foreign process
+//   poll window: a changeCount advance before the read looks the same either
+//   way.  In the exotic case where a foreign process
 //   writes the board during our window, that foreign text is read AS the
 //   captured selection and then the original is restored over it.
 //   Consequences: (a) the original user clipboard is still safely restored —
@@ -51,6 +63,15 @@
 import AppKit
 import CoreGraphics
 
+/// Whether a select-all copy skips its pasteboard restore to keep the user's
+/// own copy: only when the user's Command+C/X was counted since the mark AND
+/// something wrote the pasteboard after PopGuy read its own copy result. A
+/// miscounted synthetic ⌘C leaves the board unchanged since the read, so the
+/// restore runs. Pure/testable — see the "Clipboard-restore decision" header.
+func shouldKeepUserCopy(keyCountChanged: Bool, changeCountAtRead: Int, changeCountNow: Int) -> Bool {
+    keyCountChanged && changeCountNow > changeCountAtRead
+}
+
 /// Clipboard-based fallback for text selection capture.
 ///
 /// When the primary AX attribute read returns nothing (the source app does
@@ -73,13 +94,24 @@ struct ClipboardFallback {
     /// Interval between changeCount polls.
     static let pollInterval: UInt64 = 20_000_000 // nanoseconds (20 ms)
 
+    /// `eventSourceUserData` tag on the synthetic Cmd+C pair, so key monitors
+    /// can tell it from the user's own Command+C ("PGCC").
+    static let syntheticEventTag: Int64 = 0x5047_4343
+
     // MARK: - Public interface
 
     /// Capture selected text via the clipboard fallback.
     ///
-    /// - Parameter pid: The PID of the source application.
+    /// - Parameters:
+    ///   - pid: The PID of the source application.
+    ///   - keepsUserCopy: called once, right before the restore, with the
+    ///     changeCount seen when the copy result was read and the current one;
+    ///     `true` skips the restore (see `shouldKeepUserCopy`). Defaults to never.
     /// - Returns: The selected text, or `nil` if capture failed.
-    func capture(from pid: pid_t) async -> String? {
+    func capture(
+        from pid: pid_t,
+        keepsUserCopy: (_ changeCountAtRead: Int, _ changeCountNow: Int) -> Bool = { _, _ in false }
+    ) async -> String? {
         let pasteboard = NSPasteboard.general
         let snapshot = PasteboardSnapshot.capture(from: pasteboard)
         let c0 = snapshot.changeCount
@@ -118,10 +150,14 @@ struct ClipboardFallback {
             captured = nil
         }
 
-        // HARD CONSTRAINT: always restore the original pasteboard (Fix 1).
-        // See header comment for the known best-effort limitation regarding
-        // exotic foreign writes during the poll window.
-        snapshot.restore(to: pasteboard)
+        // HARD CONSTRAINT: always restore the original pasteboard (Fix 1),
+        // unless the caller saw the user's own copy key AND the board changed
+        // after our read (see the header). See header comment for the known
+        // best-effort limitation regarding exotic foreign writes during the
+        // poll window.
+        if !keepsUserCopy(c1, pasteboard.changeCount) {
+            snapshot.restore(to: pasteboard)
+        }
 
         // `captured` is either nil or a non-empty string (set only in the
         // guarded branch above), so it can be returned directly.
@@ -145,6 +181,8 @@ struct ClipboardFallback {
 
         keyDown.flags = .maskCommand
         keyUp.flags = .maskCommand
+        keyDown.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
+        keyUp.setIntegerValueField(.eventSourceUserData, value: Self.syntheticEventTag)
 
         // Post to the target PID's event stream so other apps are not affected.
         keyDown.postToPid(pid)

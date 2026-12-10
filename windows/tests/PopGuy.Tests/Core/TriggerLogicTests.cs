@@ -129,15 +129,28 @@ public sealed class TriggerLogicTests
     [InlineData(0x27, ShortcutModifiers.Control | ShortcutModifiers.Shift, true)] // Ctrl+Shift+Right
     [InlineData(0x24, ShortcutModifiers.Shift, true)] // Shift+Home
     [InlineData(0x22, ShortcutModifiers.Control | ShortcutModifiers.Shift, true)] // Ctrl+Shift+Page Down
-    [InlineData(0x41, ShortcutModifiers.Control, true)] // Ctrl+A
+    [InlineData(0x41, ShortcutModifiers.Control, true, true)] // Ctrl+A: the only select-all
     [InlineData(0x27, ShortcutModifiers.None, false)] // Right: caret move
     [InlineData(0x41, ShortcutModifiers.None, false)] // A: typing
     [InlineData(0x43, ShortcutModifiers.Control, false)] // Ctrl+C
     [InlineData(0x41, ShortcutModifiers.Control | ShortcutModifiers.Shift, false)] // Ctrl+Shift+A
     [InlineData(0x27, ShortcutModifiers.Alt | ShortcutModifiers.Shift, false)] // Alt+Shift+Right
     [InlineData(0x27, ShortcutModifiers.Win | ShortcutModifiers.Shift, false)] // Win+Shift+Right: moves the window
-    public void KeyboardSelectionKeys(uint virtualKey, ShortcutModifiers modifiers, bool selects) =>
+    public void KeyboardSelectionKeys(uint virtualKey, ShortcutModifiers modifiers, bool selects, bool selectsAll = false)
+    {
         Assert.Equal(selects, SelectionGesture.IsKeyboardSelection(virtualKey, modifiers));
+        Assert.Equal(selectsAll, SelectionGesture.IsKeyboardSelectAll(virtualKey, modifiers));
+    }
+
+    // Issue #17: Ctrl+A on a long web page can probe Absent for a moment, so a browser select-all may go on to the
+    // capture (and its copy backstop); any other keyboard selection, or a select-all outside a browser, never does.
+    [Fact]
+    public void KeyboardSelectAllInABrowserMayFallBackToCopy()
+    {
+        Assert.True(SelectionGesture.ShouldAttemptClipboardFallback(false, null, false, isKeyboardSelectAll: true, inBrowser: true));
+        Assert.False(SelectionGesture.ShouldAttemptClipboardFallback(false, null, false, isKeyboardSelectAll: false, inBrowser: true));
+        Assert.False(SelectionGesture.ShouldAttemptClipboardFallback(false, null, false, isKeyboardSelectAll: true, inBrowser: false));
+    }
 
     [Theory]
     [InlineData(0x27u, ShortcutModifiers.None, false, true)] // Right: the caret moves, the selection may be gone
