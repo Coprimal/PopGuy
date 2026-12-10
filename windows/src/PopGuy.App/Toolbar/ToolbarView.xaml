@@ -210,7 +210,7 @@
                     <FontIcon
                         FontFamily="{ThemeResource SymbolThemeFontFamily}"
                         FontSize="14"
-                        Glyph="&#xE733;" />
+                        Glyph="&#xF140;" />
                 </Button>
                 <Rectangle
                     Width="1"
@@ -229,7 +229,7 @@
                     <FontIcon
                         FontFamily="{ThemeResource SymbolThemeFontFamily}"
                         FontSize="14"
-                        Glyph="&#xED1A;" />
+                        Glyph="&#xE7ED;" />
                 </Button>
                 <Rectangle
                     Width="1"

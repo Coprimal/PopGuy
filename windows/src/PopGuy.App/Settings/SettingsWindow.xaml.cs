@@ -45,7 +45,7 @@ public sealed partial class SettingsWindow : Window
         ["TerminalComposer"] = (typeof(TerminalComposerPage), "\uE756"),
         ["EmojiPicker"] = (typeof(EmojiPickerPage), "\uE76E"),
         ["Appearance"] = (typeof(AppearancePage), "\uE771"),
-        ["Ignore"] = (typeof(IgnorePage), "\uED1A"),
+        ["Ignore"] = (typeof(IgnorePage), "\uE7ED"),
         ["About"] = (typeof(AboutPage), "\uE946"),
     };
 

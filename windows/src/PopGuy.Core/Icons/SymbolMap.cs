@@ -5,7 +5,8 @@ namespace PopGuy.Core.Icons;
 /// Covers every name in macOS <c>IconPickerView.swift</c>'s curated list plus the built-ins' and the Action Library's
 /// symbols; each glyph is named after its Segoe Fluent Icons entry. A name with no close glyph gets the nearest one; an
 /// unknown name (typed by hand on macOS, or newer than this table) gets <see cref="Sparkles"/>. Only long-standing
-/// glyphs: the newer ones are missing from the font on earlier Windows 11 builds.
+/// glyphs: the newer ones are missing from the font on earlier Windows 11 builds, and from Segoe MDL2 Assets (the font
+/// Windows 10 draws them with; GlyphCoverageTests checks it).
 /// </summary>
 public static class SymbolMap
 {
@@ -37,13 +38,13 @@ public static class SymbolMap
         ["wand.and.rays"] = "\uEDFB", // CalligraphyPen
         ["pencil"] = "\uE70F", // Edit
         ["pencil.line"] = "\uE70F", // Edit
-        ["pencil.and.outline"] = "\uEF60", // TextEdit
+        ["pencil.and.outline"] = "\uE70F", // Edit
         ["square.and.pencil"] = "\uE70B", // QuickNote
         ["highlighter"] = "\uE7E6", // Highlight
         ["textformat"] = "\uE8D2", // Font
         ["textformat.abc"] = "\uE8D2", // Font
         ["textformat.size"] = "\uE8E9", // FontSize
-        ["textformat.alt"] = "\uEC34", // FormatText
+        ["textformat.alt"] = "\uE8D2", // Font
         ["character"] = "\uE8C1", // Characters
         ["character.cursor.ibeam"] = "\uE8C1", // Characters
         ["abc"] = "\uE8C1", // Characters
@@ -117,7 +118,7 @@ public static class SymbolMap
         ["doc.on.doc"] = "\uE8C8", // Copy
         ["doc.text"] = "\uE8A5", // Document
         ["doc.text.magnifyingglass"] = "\uE721", // Search
-        ["doc.append"] = "\uEA1A", // PageAdd
+        ["doc.append"] = "\uE8A5", // Document
         ["doc.richtext"] = "\uE8A5", // Document
         ["doc.plaintext"] = "\uE8A5", // Document
         ["clipboard"] = "\uE77F", // Paste
@@ -141,8 +142,8 @@ public static class SymbolMap
         ["x.squareroot"] = "\uE94B", // CalculatorSquareroot
         ["sum"] = "\uE8EF", // Calculator
         ["chevron.left.slash.chevron.right"] = "\uE943", // Code
-        ["cpu"] = "\uEEA1", // CPU
-        ["memorychip"] = "\uEEA1", // CPU
+        ["cpu"] = "\uE950", // Component
+        ["memorychip"] = "\uE950", // Component
         ["externaldrive"] = "\uEDA2", // HardDrive
         ["server.rack"] = "\uEDA2", // HardDrive
         ["network"] = "\uE968", // Network
@@ -189,9 +190,9 @@ public static class SymbolMap
         // Time.
         ["calendar"] = "\uE787", // Calendar
         ["calendar.badge.clock"] = "\uE787", // Calendar
-        ["clock"] = "\uE917", // Clock
+        ["clock"] = "\uE823", // Recent
         ["clock.arrow.circlepath"] = "\uE81C", // History
-        ["alarm"] = "\uE917", // Clock
+        ["alarm"] = "\uE823", // Recent
         ["timer"] = "\uE916", // Stopwatch
         ["hourglass"] = "\uE916", // Stopwatch
         ["stopwatch"] = "\uE916", // Stopwatch

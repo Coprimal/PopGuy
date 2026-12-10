@@ -47,8 +47,8 @@ public sealed partial class ToolbarView : UserControl
     /// <summary>The menu's glyphs: More actions (the bar's More button), its chevron, and the system buttons'.</summary>
     private const string MoreGlyph = "\uE700";
     private const string ChevronGlyph = "\uE76C";
-    private const string IgnoreSiteGlyph = "\uE733";
-    private const string IgnoreAppGlyph = "\uED1A";
+    private const string IgnoreSiteGlyph = "\uF140";
+    private const string IgnoreAppGlyph = "\uE7ED";
     private const string SettingsGlyph = "\uE713";
 
     private readonly DispatcherQueueTimer _copiedTimer;
