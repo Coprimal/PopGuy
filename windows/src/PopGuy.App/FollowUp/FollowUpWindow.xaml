@@ -118,7 +118,7 @@
                         FontFamily="{ThemeResource SymbolThemeFontFamily}"
                         FontSize="14"
                         Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Glyph="&#xE7C2;" />
+                        Glyph="&#xE759;" />
                 </Grid>
                 <StackPanel
                     x:Name="HeaderButtons"

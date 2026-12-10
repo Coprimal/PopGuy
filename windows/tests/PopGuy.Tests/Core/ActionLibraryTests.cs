@@ -13,7 +13,7 @@ public sealed class ActionLibraryTests
     private static readonly string[] MacPresetIds =
     [
         // AI Writing
-        "ai.humanize",
+        "ai.humanize", "ai.summarize",
         // Search Engines
         "search.google", "search.bing", "search.duckduckgo", "search.brave", "search.ecosia", "search.kagi",
         "search.startpage", "search.yandex", "search.baidu", "search.qwant", "search.naver", "search.yahoo",
@@ -50,12 +50,12 @@ public sealed class ActionLibraryTests
     {
         Assert.Equal(MacPresetIds.Except(ExcludedOnWindows), ActionLibrary.AllPresets().Select(p => p.Id));
 
-        // 46 Open URL (search, websites, maps, AI and translate launchers), 1 AI, 31 text/dev transforms.
+        // 46 Open URL (search, websites, maps, AI and translate launchers), 2 AI, 31 text/dev transforms.
         var actions = ActionLibrary.AllPresets().Select(p => p.Make()).ToList();
         Assert.Equal(46, actions.Count(a => a.Type == CustomActionType.OpenUrl));
-        Assert.Equal(1, actions.Count(a => a.Type == CustomActionType.Ai));
+        Assert.Equal(2, actions.Count(a => a.Type == CustomActionType.Ai));
         Assert.Equal(31, actions.Count(a => a.Type == CustomActionType.ShellScript && a.Shell == "powershell"));
-        Assert.Equal(78, actions.Count);
+        Assert.Equal(79, actions.Count);
     }
 
     [Fact]

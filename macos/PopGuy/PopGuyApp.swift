@@ -231,6 +231,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // Show first-launch onboarding once.
         if !settingsStore.hasOnboarded {
             presentOnboarding()
+        } else if !isTestHost {
+            // One-time pass for existing installs (GitHub issue #17): the actions on a
+            // provider that is not set up take the one that is. Not while first-run
+            // onboarding is pending: the wizard points the actions itself, and a later
+            // launch runs the pass (its flag stays unset until then).
+            let store = settingsStore
+            Task { await store.adoptProviderOnLaunchIfNeeded() }
         }
 
         // DEBUG-only QA hook: `--open-settings [--settings-section=<rawValue>]
@@ -343,6 +350,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         guard axPermission.isTrusted, selectionPipeline == nil else { return }
         let pipeline = SelectionPipeline()
         selectionPipeline = pipeline
+        // A browser select-all may simulate ⌘C only when its toolbar would show,
+        // and never on an ignored site (checked last: it sends an Apple Event,
+        // on the main actor like ToolbarController's own check).
+        pipeline.allowsSelectAllCopy = { [settingsStore] bundleID in
+            settingsStore.popGuyEnabled
+                && settingsStore.triggerOnSelectEnabled
+                && !settingsStore.triggerOnSelectEditableOnly
+                && !settingsStore.isIgnored(bundleID: bundleID)
+                && selectAllCopyPassesIgnoredDomains(
+                    enabled: settingsStore.ignoredDomainsEnabled,
+                    hasDomains: !settingsStore.ignoredDomains.isEmpty,
+                    readHost: { BrowserURLReader.currentHost(forBundleID: bundleID) },
+                    isIgnoredDomain: { settingsStore.isIgnoredDomain(host: $0) }
+                )
+        }
         pipeline.start()
 
         // Wire the toolbar controller to the pipeline.

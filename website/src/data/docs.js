@@ -66,7 +66,7 @@ export const docsContent = {
         bullets: [
           "Ctrl+C+C instead of Cmd+C+C; API keys stay in Windows Credential Manager",
           "Shell scripts run in PowerShell, with the text in `$env:POPGUY_TEXT`; AppleScript and Shortcuts actions don't run",
-          "No macOS Dictionary: minhqnd, Free Dictionary and Babylon .bgl files instead",
+          "No macOS Dictionary: Free Dictionary API (Wiktionary, including Vietnamese) and Babylon .bgl files instead; minhqnd is offline and falls back to it",
           "Apps running as administrator are out of reach: PopGuy can't read or paste into them",
           "In apps that don't share their selected text, use Ctrl+C+C or a shortcut instead of Show on Text Selection",
           "Local models run with llama.cpp and need the Visual C++ Runtime, which the installer adds"

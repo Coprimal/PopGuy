@@ -800,7 +800,7 @@ private struct APIKeysTab: View {
             Text("Uses your Claude subscription login — no API key needed. Slower than the API providers.")
                 .font(.settingsCaption)
                 .foregroundStyle(.secondary)
-            CLIVerifyButton(kind: .claudeCLI, path: settings.claudeCLIPath)
+            CLIVerifyButton(kind: .claudeCLI, path: settings.claudeCLIPath, settings: settings)
         }
 
         providerCard(.codexCLI, ProviderKind.codexCLI.displayName) {
@@ -818,7 +818,7 @@ private struct APIKeysTab: View {
             Text("Uses your Codex subscription login — no API key needed. Slower than the API providers.")
                 .font(.settingsCaption)
                 .foregroundStyle(.secondary)
-            CLIVerifyButton(kind: .codexCLI, path: settings.codexCLIPath)
+            CLIVerifyButton(kind: .codexCLI, path: settings.codexCLIPath, settings: settings)
         }
 
         providerCard(.geminiCLI, ProviderKind.geminiCLI.displayName) {
@@ -836,7 +836,7 @@ private struct APIKeysTab: View {
             Text("Uses your Gemini subscription login — no API key needed. Slower than the API providers.")
                 .font(.settingsCaption)
                 .foregroundStyle(.secondary)
-            CLIVerifyButton(kind: .geminiCLI, path: settings.geminiCLIPath)
+            CLIVerifyButton(kind: .geminiCLI, path: settings.geminiCLIPath, settings: settings)
         }
 
         providerCard(.custom, ProviderKind.custom.displayName) {
@@ -1210,8 +1210,14 @@ private struct APIKeysTab: View {
         guard !trimmed.isEmpty else { return nil }
         do {
             try await ProviderKeyValidator.validate(kind: provider, apiKey: trimmed)
-            keychain.setKey(trimmed, for: provider)
+            let saved = keychain.setKey(trimmed, for: provider)
             refreshSavedIndicators()
+            // The actions on a provider that is not set up take this one (GitHub
+            // issue #17). Key kinds only: Custom adopts on a model commit instead.
+            if saved, ProviderAdoption.keyKinds.contains(provider) {
+                let settings = self.settings
+                Task { await settings.adoptProvider(provider) }
+            }
             return nil
         } catch {
             return Self.validationMessage(for: error)
@@ -1949,6 +1955,10 @@ struct ModelField: View {
     /// Action Library preset of the action being edited — unlocks the local
     /// models dedicated to that preset. Nil hides every dedicated model.
     var libraryPresetID: String? = nil
+    /// A committed Ollama or Custom model also goes to the actions whose provider is
+    /// not set up (GitHub issue #17). On only for fields that save at once, never for
+    /// an unsaved editor draft.
+    var adoptsCommittedModel: Bool = false
 
     /// Sentinel tag used for the "Custom…" Picker row. Must not collide with
     /// any real model identifier string.
@@ -1982,6 +1992,13 @@ struct ModelField: View {
 
     /// The "Load models" task, cancelled on reload, provider change and disappear.
     @State private var loadTask: Task<Void, Never>? = nil
+
+    /// Focus of the loadable row's text field (Ollama, Custom and the cloud kinds).
+    @FocusState private var loadableFieldFocused: Bool
+
+    /// The user typed in the loadable row's field since it last lost focus: only
+    /// then is a focus loss a model choice (a provider switch keeps the old text).
+    @State private var typedSinceFocusLoss: Bool = false
 
     /// Caption under the row after a load; stays until the next load or a provider change.
     @State private var loadCaption: LoadCaption? = nil
@@ -2064,10 +2081,13 @@ struct ModelField: View {
             checkOutcome = nil
             cancelModelLoad()
             loadCaption = nil
+            typedSinceFocusLoss = false
         }
         .onDisappear { cancelModelLoad() }
         .onChange(of: model) { _ in
             checkOutcome = nil
+            // Only a change made while the field has focus is typing.
+            if loadableFieldFocused { typedSinceFocusLoss = true }
         }
 
         // Inline check feedback shown below the field when a result is available.
@@ -2226,6 +2246,23 @@ struct ModelField: View {
                 TextField(providerKind.defaultModel ?? placeholder, text: $model)
                     .textFieldStyle(.settings)
                     .frame(maxWidth: 200)
+                    .focused($loadableFieldFocused)
+                    .onSubmit {
+                        // macOS may also submit when editing ends on a focus loss:
+                        // that counts only after typing (as the focus handler below);
+                        // Return always counts.
+                        let isReturn = NSApp.currentEvent.map {
+                            $0.type == .keyDown && ($0.keyCode == 36 || $0.keyCode == 76)
+                        } ?? false
+                        guard typedSinceFocusLoss || isReturn else { return }
+                        typedSinceFocusLoss = false
+                        adoptCommittedModel(model)
+                    }
+                    .onChange(of: loadableFieldFocused) { focused in
+                        guard !focused else { return }
+                        if typedSinceFocusLoss { adoptCommittedModel(model) }
+                        typedSinceFocusLoss = false
+                    }
                 if let settings, keychain != nil {
                     let key = modelListKey(settings)
                     if let models = listStore.lists[key], !models.isEmpty {
@@ -2261,6 +2298,7 @@ struct ModelField: View {
             ForEach(models, id: \.self) { id in
                 Button {
                     model = id
+                    adoptCommittedModel(id)
                 } label: {
                     if id == model {
                         Label(id, systemImage: "checkmark")
@@ -2311,6 +2349,20 @@ struct ModelField: View {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let url = URL(string: trimmed), url.host != nil else { return nil }
         return url
+    }
+
+    // MARK: - Model adoption
+
+    /// A non-empty Ollama or Custom model was chosen (Return, a focus loss after
+    /// typing, a loaded-model pick): the actions whose provider is not set up take it.
+    /// The field's own action already saved it through the binding.
+    private func adoptCommittedModel(_ value: String) {
+        guard adoptsCommittedModel, let settings,
+              providerKind == .ollama || providerKind == .custom else { return }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let kind = providerKind
+        Task { await settings.adoptProvider(kind, model: trimmed) }
     }
 
     // MARK: - Load action
@@ -2539,6 +2591,8 @@ struct CLIVerifyButton: View {
     let kind: ProviderKind
     /// Current value of the provider's configured binary path.
     let path: String
+    /// On success, the actions on a provider that is not set up take this CLI.
+    let settings: SettingsStore
 
     @State private var isVerifying = false
     @State private var outcome: CLIProviderValidator.Outcome?
@@ -2601,6 +2655,7 @@ struct CLIVerifyButton: View {
         // Capture Sendable values before entering the concurrent Task.
         let kind = self.kind
         let path = self.path
+        let settings = self.settings
 
         verifyTask = Task {
             let result = await CLIProviderValidator.validate(kind: kind, executablePath: path)
@@ -2610,6 +2665,7 @@ struct CLIVerifyButton: View {
                 outcome = result
                 // Keep a failure visible; auto-clear a success after a moment.
                 if case .working = result {
+                    Task { await settings.adoptProvider(kind) }
                     dismissTask = Task {
                         try? await Task.sleep(nanoseconds: 3_000_000_000)
                         guard !Task.isCancelled else { return }

@@ -128,6 +128,12 @@ public sealed record AppSettings
 
     // General, appearance, behaviour (§1.8).
     [JsonPropertyName("hasOnboarded")] public bool HasOnboarded { get; init; }
+
+    /// <summary>
+    /// Windows only: the one-time launch pass of <see cref="ProviderAdoption.AdoptOnLaunch"/> has run (macOS keeps its
+    /// own flag in UserDefaults).
+    /// </summary>
+    [JsonPropertyName("providerAdoptionDone")] public bool ProviderAdoptionDone { get; init; }
     [JsonPropertyName("confirmCloseAfterResult")] public bool ConfirmCloseAfterResult { get; init; } = true;
 
     /// <summary>What Enter does on a result; the key then does not reach the source app (Paste back by default).</summary>

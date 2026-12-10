@@ -19,8 +19,9 @@ namespace PopGuy.Settings.Controls;
 /// get "Load models" instead of suggestions: the loaded ids sit in <see cref="ModelListCache.Shared"/>, shared by every
 /// field of the provider, and show in an "N models" menu; a caption under the row keeps the load's error or note until
 /// the next load or a provider change. The text is handed to <see cref="Committed"/> 500 ms after the last keystroke, on
-/// Enter, when a suggestion is picked and when the box loses focus. Styles come from the owning card, so they follow the
-/// theme. UI thread only.
+/// Enter, when a suggestion is picked and when the box loses focus. Enter, a focus loss after typing and a loaded-model
+/// pick also mark an Ollama or Custom model as chosen (<see cref="ModelChosen"/>, not the keystroke debounce). Styles come from the
+/// owning card, so they follow the theme. UI thread only.
 /// </summary>
 public sealed partial class ModelField : UserControl
 {
@@ -74,6 +75,12 @@ public sealed partial class ModelField : UserControl
 
     /// <summary>The box is being set from the settings: its change events are not the user's.</summary>
     private bool _syncing;
+
+    /// <summary>
+    /// The user typed since the box last lost focus: only then is a focus loss a model choice (a provider switch keeps
+    /// the old model's text, which a pass through the box must not hand to the other actions).
+    /// </summary>
+    private bool _typedSinceFocusLoss;
 
     public ModelField()
     {
@@ -137,12 +144,18 @@ public sealed partial class ModelField : UserControl
         IsTabStop = false;
 
         _box.TextChanged += (_, _) => OnTextChanged();
-        _box.LostFocus += (_, _) => Flush();
+        _box.LostFocus += (_, _) =>
+        {
+            Flush();
+            if (_typedSinceFocusLoss) ModelChosen();
+            _typedSinceFocusLoss = false;
+        };
         _box.PreviewKeyDown += (_, e) =>
         {
             if (e.Key != VirtualKey.Enter) return;
             e.Handled = true;
             Flush();
+            ModelChosen();
         };
         _check.Click += async (_, _) => await CheckAsync();
         _load.Click += async (_, _) => await LoadModelsAsync();
@@ -244,6 +257,7 @@ public sealed partial class ModelField : UserControl
     private void OnTextChanged()
     {
         if (_syncing) return;
+        _typedSinceFocusLoss = true;
         HideFeedback();
         Refresh();
         _saveTimer ??= CreateTimer(SaveDelay, Commit);
@@ -255,6 +269,16 @@ public sealed partial class ModelField : UserControl
     {
         _saveTimer?.Stop();
         Committed?.Invoke(_box.Text);
+    }
+
+    /// <summary>
+    /// After <see cref="Committed"/> saved the field's own action: a non-empty Ollama or Custom model is set up, so the
+    /// actions whose provider is not set up move to it (<see cref="ActionsViewModel.AdoptModelAsync"/>).
+    /// </summary>
+    private void ModelChosen()
+    {
+        if (_model is null || _kind is not (ProviderKind.Ollama or ProviderKind.Custom) || _box.Text.Trim().Length == 0) return;
+        _ = _model.AdoptModelAsync(_kind, _box.Text);
     }
 
     private void SetAndCommit(string model)
@@ -387,7 +411,11 @@ public sealed partial class ModelField : UserControl
         {
             var item = new MenuFlyoutItem { Text = id };
             if (id == current) item.Icon = new FontIcon { Glyph = "\uE73E" };
-            item.Click += (_, _) => SetAndCommit(id);
+            item.Click += (_, _) =>
+            {
+                SetAndCommit(id);
+                ModelChosen();
+            };
             _suggestionMenu.Items.Add(item);
         }
     }

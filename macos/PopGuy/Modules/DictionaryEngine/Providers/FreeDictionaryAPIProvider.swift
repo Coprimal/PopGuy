@@ -1,7 +1,9 @@
 // FreeDictionaryAPIProvider.swift
 // PopGuy — DictionaryEngine
 //
-// EN/FR/ES dictionary lookup via freedictionaryapi.com (Wiktionary-backed).
+// Dictionary lookup via freedictionaryapi.com (Wiktionary-backed): entries in
+// many languages, plus Wiktionary translations from English into the
+// definition language.
 
 import Foundation
 
@@ -42,21 +44,55 @@ nonisolated struct FreeDictionaryAPIProvider: DictionaryProvider {
         let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw DictionaryLookupError.notFound }
 
-        let sourceLang = sourceLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let defLang = definitionLanguage?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let language: String
-        if let sourceLang, !sourceLang.isEmpty {
-            language = sourceLang
-        } else if let defLang, !defLang.isEmpty {
-            language = defLang
-        } else {
-            language = "en"
-        }
+        let source = Self.languageCode(sourceLanguage)
+        let target = Self.languageCode(definitionLanguage)
 
+        if let source {
+            // Source language known: its own entries, with the definition
+            // language's Wiktionary translations when that language differs.
+            let translationLanguage = target == source ? nil : target
+            return try await fetch(term: trimmed, language: source, translationLanguage: translationLanguage)
+        }
+        if let target, target != "en" {
+            // Auto source: the word may be in the definition language itself
+            // (e.g. a Vietnamese word looked up for Vietnamese). On a miss, look it
+            // up in English and show the definition language's translations.
+            do {
+                return try await fetch(term: trimmed, language: target, translationLanguage: nil)
+            } catch DictionaryLookupError.notFound {
+                return try await fetch(term: trimmed, language: "en", translationLanguage: target)
+            }
+        }
+        return try await fetch(term: trimmed, language: "en", translationLanguage: nil)
+    }
+
+    private static func languageCode(_ language: String?) -> String? {
+        guard let code = language?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !code.isEmpty
+        else { return nil }
+        return code
+    }
+
+    /// One request to `/<language>/<term>`, adding `?translations=true` and
+    /// mapping that language's translations onto the senses when
+    /// `translationLanguage` is set.
+    private func fetch(
+        term: String,
+        language: String,
+        translationLanguage: String?
+    ) async throws -> DictionaryEntry {
         guard
-            let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
-            let url = URL(string: "\(Self.baseURL)/\(language)/\(encoded)")
+            var components = URLComponents(string: Self.baseURL),
+            let encodedLanguage = language.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed),
+            let encodedTerm = term.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)
         else {
+            throw DictionaryLookupError.network(underlying: "Invalid lookup URL")
+        }
+        components.percentEncodedPath += "/\(encodedLanguage)/\(encodedTerm)"
+        if translationLanguage != nil {
+            components.queryItems = [URLQueryItem(name: "translations", value: "true")]
+        }
+        guard let url = components.url else {
             throw DictionaryLookupError.network(underlying: "Invalid lookup URL")
         }
 
@@ -84,8 +120,8 @@ nonisolated struct FreeDictionaryAPIProvider: DictionaryProvider {
         let entries = payload.entries ?? []
         guard !entries.isEmpty else { throw DictionaryLookupError.notFound }
 
-        let headword = payload.word ?? trimmed
-        let lexicalEntries = entries.map(mapEntry)
+        let headword = payload.word ?? term
+        let lexicalEntries = entries.map { mapEntry($0, translationLanguage: translationLanguage) }
 
         return DictionaryEntry(
             headword: headword,
@@ -97,7 +133,7 @@ nonisolated struct FreeDictionaryAPIProvider: DictionaryProvider {
 
     // MARK: - Mapping
 
-    private func mapEntry(_ entry: FreeDictEntry) -> LexicalEntry {
+    private func mapEntry(_ entry: FreeDictEntry, translationLanguage: String?) -> LexicalEntry {
         let pronunciations = (entry.pronunciations ?? []).compactMap { p -> Pronunciation? in
             guard let ipa = p.text, !ipa.isEmpty else { return nil }
             return Pronunciation(ipa: ipa, tags: p.tags ?? [])
@@ -108,7 +144,11 @@ nonisolated struct FreeDictionaryAPIProvider: DictionaryProvider {
             guard let definition = sense.definition, !definition.isEmpty else { return nil }
             let examples = (sense.examples ?? []).filter { !$0.isEmpty }
             let synonyms = (sense.synonyms ?? []) + entrySynonyms
-            return Sense(definition: definition, examples: examples, synonyms: synonyms)
+            return Sense(
+                definition: Self.translatedDefinition(definition, sense: sense, language: translationLanguage),
+                examples: examples,
+                synonyms: synonyms
+            )
         }
 
         return LexicalEntry(
@@ -118,6 +158,30 @@ nonisolated struct FreeDictionaryAPIProvider: DictionaryProvider {
             senses: senses,
             audioURL: nil
         )
+    }
+
+    /// `<w1>, <w2> — <definition>` when the sense (or its subsenses) has
+    /// translations into `language`; the English definition unchanged otherwise.
+    private static func translatedDefinition(
+        _ definition: String,
+        sense: FreeDictSense,
+        language: String?
+    ) -> String {
+        guard let language else { return definition }
+        // The sense's own translations, then one level of subsenses'.
+        let translations = (sense.translations ?? [])
+            + (sense.subsenses ?? []).flatMap { $0.translations ?? [] }
+        var words: [String] = []
+        for translation in translations {
+            guard translation.language?.code?.lowercased() == language,
+                  let word = translation.word?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !word.isEmpty,
+                  !words.contains(word)
+            else { continue }
+            words.append(word)
+        }
+        guard !words.isEmpty else { return definition }
+        return "\(words.joined(separator: ", ")) \u{2014} \(definition)"
     }
 }
 
@@ -150,4 +214,16 @@ private nonisolated struct FreeDictSense: Decodable {
     let definition: String?
     let examples: [String]?
     let synonyms: [String]?
+    /// Present only with `?translations=true`.
+    let translations: [FreeDictTranslation]?
+    let subsenses: [FreeDictSubsense]?
+}
+
+private nonisolated struct FreeDictSubsense: Decodable {
+    let translations: [FreeDictTranslation]?
+}
+
+private nonisolated struct FreeDictTranslation: Decodable {
+    let language: FreeDictLanguage?
+    let word: String?
 }

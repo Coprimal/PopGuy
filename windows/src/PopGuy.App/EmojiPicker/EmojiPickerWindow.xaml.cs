@@ -58,7 +58,7 @@ public sealed partial class EmojiPickerWindow : Window
     /// </summary>
     private static readonly Dictionary<string, string> CategoryGlyphs = new(StringComparer.Ordinal)
     {
-        ["Frequently Used"] = "", // Clock
+        ["Frequently Used"] = "\uE823", // Recent
         // Emoji
         ["Smileys & Emotion"] = "", // Emoji2
         ["People & Body"] = "", // Contact

@@ -52,17 +52,46 @@ public static class PresentationGate
             return Result(PresentationVerdict.Reentrant);
 
         // Both ignore lists fail open on an unknown source (macOS parity): the caller must pass whatever it can read.
-        // A blank or null entry (settings.json can hold null in a list) matches nothing.
-        if (settings.IgnoredAppsEnabled && IgnoredApps.Contains(settings.IgnoredAppExeNames, exe))
-            return Result(PresentationVerdict.IgnoredApp);
-
-        if (host is not null && settings.IgnoredDomainsEnabled && settings.IgnoredDomains.Any(d => HostMatches(host, d)))
-            return Result(PresentationVerdict.IgnoredDomain);
+        if (IgnoredVerdict(settings, exe, host) is { } ignored)
+            return Result(ignored);
 
         if (ToolbarLayout.EnabledOrdered(settings).Count == 0)
             return Result(PresentationVerdict.NoEnabledAction);
 
         return Result(PresentationVerdict.Show);
+    }
+
+    /// <summary>
+    /// Whether a keyboard select-all in a browser may use the synthetic copy, which puts the whole page on the clipboard
+    /// (and in its history) before the restore: only when its toolbar could show (macOS <c>allowsSelectAllCopy</c>).
+    /// PopGuy on, the text-select trigger on, not "Only in editable text" (the copy is never editable), the browser
+    /// <paramref name="exe"/> not an ignored app, and, while Ignored Domains has an entry, the tab's host
+    /// (<paramref name="readHost"/>, called only then) read and not ignored: unlike <see cref="Evaluate"/>, an unreadable
+    /// host refuses.
+    /// </summary>
+    public static bool AllowsSelectAllCopy(AppSettings settings, string? exe, Func<string?> readHost)
+    {
+        if (!settings.PopGuyEnabled || !settings.TriggerOnSelectEnabled || settings.TriggerOnSelectEditableOnly)
+            return false;
+        if (IgnoredVerdict(settings, exe, host: null) is not null)
+            return false;
+        if (!settings.IgnoredDomainsEnabled || !settings.IgnoredDomains.Any(d => NormalizeDomain(d) is not null))
+            return true;
+        return readHost() is { } host && IgnoredVerdict(settings, exe, host) is null;
+    }
+
+    /// <summary>
+    /// <see cref="PresentationVerdict.IgnoredApp"/> or <see cref="PresentationVerdict.IgnoredDomain"/> when an enabled
+    /// ignore list matches the source, else null; a null <paramref name="exe"/> or <paramref name="host"/> matches
+    /// nothing, and so does a blank or null entry (settings.json can hold null in a list).
+    /// </summary>
+    private static PresentationVerdict? IgnoredVerdict(AppSettings settings, string? exe, string? host)
+    {
+        if (settings.IgnoredAppsEnabled && IgnoredApps.Contains(settings.IgnoredAppExeNames, exe))
+            return PresentationVerdict.IgnoredApp;
+        if (host is not null && settings.IgnoredDomainsEnabled && settings.IgnoredDomains.Any(d => HostMatches(host, d)))
+            return PresentationVerdict.IgnoredDomain;
+        return null;
     }
 
     /// <summary>

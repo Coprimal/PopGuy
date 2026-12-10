@@ -190,15 +190,20 @@ public sealed class DictionaryTests : IDisposable
         Assert.Equal(DictionaryLookupErrorKind.NotFound, single.Kind);
     }
 
-    // One success hides the other provider's error; with none, the first error to arrive wins over "not found".
+    // One success hides the other provider's error; with none, a rate limit wins, then "not found" (an unreachable
+    // source, e.g. minhqnd's HTTP 402, never beats a miss); when every source failed, the message names them all in
+    // provider order and never shows the raw HTTP status.
     [Theory]
     [InlineData("ok", "network", "minhqnd")]
     [InlineData("notFound", "ok", "Free")]
     [InlineData("notFound", "notFound", "NotFound")]
-    [InlineData("notFound", "network", "Network")]
-    [InlineData("rateLimited", "network", "Network")]
-    [InlineData("crash", "notFound", "Network")]
-    public async Task LookupAllPrefersAnySuccessThenTheFirstError(string minhqnd, string free, string expected)
+    [InlineData("notFound", "network", "NotFound")]
+    [InlineData("rateLimited", "network", "RateLimited")]
+    [InlineData("crash", "notFound", "NotFound")]
+    [InlineData("network", "crash", "Network",
+        "Dictionary lookup failed: minhqnd and Free Dictionary API are unavailable right now.")]
+    public async Task LookupAllPrefersAnySuccessThenTheFirstError(
+        string minhqnd, string free, string expected, string? message = null)
     {
         // Free Dictionary API finishes first.
         var freeDone = new TaskCompletionSource<DictionaryEntry>();
@@ -221,6 +226,8 @@ public sealed class DictionaryTests : IDisposable
         }
         var error = await Assert.ThrowsAsync<DictionaryLookupException>(() => run);
         Assert.Equal(Enum.Parse<DictionaryLookupErrorKind>(expected), error.Kind);
+        if (message is not null)
+            Assert.Equal(message, error.Message);
 
         static void Complete(TaskCompletionSource<DictionaryEntry> done, string outcome, string source)
         {
@@ -233,6 +240,67 @@ public sealed class DictionaryTests : IDisposable
                 default: done.SetException(new InvalidOperationException("boom")); break;
             }
         }
+    }
+
+    // A Dictionary action pinned to minhqnd (offline since its host answers HTTP 402) falls back to Free Dictionary API
+    // on a network or decoding failure and says so; a miss is an answer and does not.
+    [Fact]
+    public async Task MinhqndActionFallsBackToFreeDictionaryWhenUnreachable()
+    {
+        var minhqnd = new FakeProvider(Task.FromException<DictionaryEntry>(DictionaryLookupException.Network("HTTP 402")));
+        var free = new FakeProvider(Task.FromResult(Entry("Free")));
+        var engine = new DictionaryEngine(kind => kind switch
+        {
+            DictionaryProviderKind.Minhqnd => minhqnd,
+            DictionaryProviderKind.FreeDictionaryApi => free,
+            _ => null,
+        });
+        var config = new DictionaryConfig { Provider = DictionaryProviderKind.Minhqnd, DefinitionLanguage = "vi" };
+
+        var result = await engine.LookupAsync("word", config, Ct);
+
+        Assert.Equal((DictionaryProviderKind.FreeDictionaryApi, "Free"), (result.ProviderKind, result.Entry.SourceName));
+        Assert.Equal(("word", null, "vi"), Assert.Single(free.Calls));
+
+        var missEngine = new DictionaryEngine(kind => kind switch
+        {
+            DictionaryProviderKind.Minhqnd => new FakeProvider(Task.FromException<DictionaryEntry>(DictionaryLookupException.NotFound())),
+            DictionaryProviderKind.FreeDictionaryApi => free,
+            _ => null,
+        });
+        var miss = await Assert.ThrowsAsync<DictionaryLookupException>(() => missEngine.LookupAsync("word", config, Ct));
+        Assert.Equal(DictionaryLookupErrorKind.NotFound, miss.Kind);
+        Assert.Single(free.Calls);
+    }
+
+    // Auto source, Vietnamese definitions: Free Dictionary API has no Vietnamese entry for an English word, so the
+    // English entry is read with its Wiktionary translations; a sense (or its subsenses) with Vietnamese words reads
+    // "words — definition", a sense without keeps its English definition.
+    [Fact]
+    public async Task FreeDictionaryFallsBackToEnglishWithTranslations()
+    {
+        const string english = """
+            {"word":"hello","entries":[{"language":{"code":"en","name":"English"},"partOfSpeech":"noun","senses":[
+            {"definition":"Strong affection.","translations":[
+            {"language":{"code":"vi","name":"Vietnamese"},"word":"tình yêu"},
+            {"language":{"code":"fr","name":"French"},"word":"amour"},
+            {"language":{"code":"vi","name":"Vietnamese"},"word":"tình yêu"}],
+            "subsenses":[{"definition":"x","translations":[{"language":{"code":"VI","name":"Vietnamese"},"word":"ái tình"}]}]},
+            {"definition":"A greeting.","translations":[{"language":{"code":"fr","name":"French"},"word":"bonjour"}]}]}]}
+            """;
+        var handler = new RoutedHandler(uri => uri.AbsolutePath.EndsWith("/vi/hello", StringComparison.Ordinal)
+            ? (HttpStatusCode.OK, """{"word":"hello","entries":[]}""")
+            : (HttpStatusCode.OK, english));
+        var provider = new FreeDictionaryProvider(new ProviderHttp(handler));
+
+        var entry = await provider.LookupAsync("hello", null, "vi", Ct);
+
+        Assert.Equal(
+            ["https://freedictionaryapi.com/api/v1/entries/vi/hello",
+             "https://freedictionaryapi.com/api/v1/entries/en/hello?translations=true"],
+            handler.Requests.Select(u => u.AbsoluteUri));
+        Assert.Equal(["tình yêu, ái tình \u2014 Strong affection.", "A greeting."],
+            Assert.Single(entry.LexicalEntries).Senses.Select(s => s.Definition));
     }
 
     [Fact]

@@ -15,7 +15,10 @@ namespace PopGuy.Platform.Capture;
 /// focus), "uiaReadFailed" (the UI Automation read failed outright: nothing is known about the focused element),
 /// "unknownFocusInEditor" (an editor that hosts xterm.js terminals, with no focused-element hint to rule one out),
 /// "unavailable" (allowed: no text pattern), "emptyKnownEditor" (allowed: an editor that hides its selection from UI
-/// Automation), "empty" (refused: the app has no selection).
+/// Automation), "browserSelectAll" (allowed: a keyboard select-all in a browser that UI Automation read as empty),
+/// "selectAllUnavailable" (refused: a keyboard select-all in a browser whose focused element has no text pattern),
+/// "copyGated" (refused: a keyboard select-all in a browser where the toolbar could not show it, so no copy),
+/// "empty" (refused: the app has no selection).
 /// </param>
 public readonly record struct CaptureFallbackDecision(bool Allowed, string Reason);
 
@@ -39,6 +42,12 @@ public readonly record struct CaptureFallbackDecision(bool Allowed, string Reaso
 /// sessions;</item>
 /// <item>never when the focused element is an xterm.js terminal (its helper textarea: the UI Automation AutomationId
 /// or ClassName contains "xterm"), as in VS Code's or Cursor's integrated terminal;</item>
+/// <item>for a keyboard select-all (Ctrl+A) in a browser (<see cref="Browser.BrowserUrlReader.IsSupportedBrowser"/>),
+/// on <see cref="UiaCaptureStatus.Empty"/> only, and only where the caller's gate allows it (the toolbar could show it): a
+/// long page can read as nothing for a moment right after Ctrl+A. Never
+/// on a failed read, where nothing is known about the focused element (a web terminal or a password field could have
+/// it), and never on <see cref="UiaCaptureStatus.Unavailable"/> (no text pattern: a canvas such as a web remote
+/// session), unlike the rule below;</item>
 /// <item>never when the UI Automation read failed outright (<see cref="UiaSelection.ReadFailed"/>), and never in the
 /// Monaco/Electron editors that host xterm.js terminals (Code, Code - Insiders, Cursor, VSCodium, Windsurf) without a
 /// focused-element hint: the hint is the only way to tell their terminal pane apart;</item>
@@ -100,13 +109,32 @@ public static class CaptureFallbackPolicy
     /// or null when unknown: one containing "xterm" is a terminal, whatever the app; null or empty in one of the editors
     /// that host xterm.js terminals is refused.
     /// </param>
-    /// <param name="readFailed">The UI Automation read failed outright (<see cref="UiaSelection.ReadFailed"/>): refused.</param>
+    /// <param name="readFailed">
+    /// The UI Automation read failed outright (<see cref="UiaSelection.ReadFailed"/>): refused, a
+    /// <paramref name="keyboardSelectAll"/> included.
+    /// </param>
+    /// <param name="keyboardSelectAll">
+    /// The passive capture of a keyboard select-all (Ctrl+A): in a browser, only an empty selection read without failure
+    /// is allowed ("browserSelectAll"); a failed read and a missing text pattern are refused there (not the generic
+    /// "unavailable" allowance). The password, console, terminal and remote-desktop refusals still come first.
+    /// </param>
+    /// <param name="selectAllCopyAllowed">
+    /// For a browser <paramref name="keyboardSelectAll"/>: whether the copy may run (the toolbar could show it). Called
+    /// at most once, and only when every other rule allows the copy; null or false refuses it ("copyGated").
+    /// </param>
     public static CaptureFallbackDecision Decide(
-        UiaCaptureStatus status, string? windowClass, string? processName, string? focusedElementHint, bool readFailed)
+        UiaCaptureStatus status, string? windowClass, string? processName, string? focusedElementHint, bool readFailed,
+        bool keyboardSelectAll = false, Func<bool>? selectAllCopyAllowed = null)
     {
         if (status == UiaCaptureStatus.Captured) return new(false, "captured");
         if (status == UiaCaptureStatus.PasswordField) return new(false, "passwordField");
         if (UnsafeTargetReason(windowClass, processName, focusedElementHint) is { } unsafeReason) return new(false, unsafeReason);
+        if (keyboardSelectAll && IsBrowser(processName))
+        {
+            if (readFailed) return new(false, "uiaReadFailed");
+            if (status != UiaCaptureStatus.Empty) return new(false, "selectAllUnavailable");
+            return selectAllCopyAllowed?.Invoke() == true ? new(true, "browserSelectAll") : new(false, "copyGated");
+        }
         if (readFailed) return new(false, "uiaReadFailed");
         var isTerminalHostEditor = HostsXtermTerminals(processName);
         if (isTerminalHostEditor && string.IsNullOrEmpty(focusedElementHint)) return new(false, "unknownFocusInEditor");
@@ -140,8 +168,12 @@ public static class CaptureFallbackPolicy
     public static bool HostsXtermTerminals(string? processName) =>
         processName is not null && HiddenSelectionEditors.Contains(processName);
 
+    /// <summary>A browser <see cref="Browser.BrowserUrlReader"/> knows (its list), by process name, any case.</summary>
+    private static bool IsBrowser(string? processName) =>
+        processName is not null && Browser.BrowserUrlReader.IsSupportedBrowser(processName.ToLowerInvariant() + ".exe");
+
     /// <summary>
-    /// <see cref="Decide(UiaCaptureStatus, string?, string?, string?, bool)"/> for <paramref name="selection"/> (its
+    /// <see cref="Decide(UiaCaptureStatus, string?, string?, string?, bool, bool, Func{bool}?)"/> for <paramref name="selection"/> (its
     /// status, focused-element hint and read failure) in the top-level window <paramref name="window"/>.
     /// </summary>
     public static CaptureFallbackDecision Decide(UiaSelection selection, nint window) =>

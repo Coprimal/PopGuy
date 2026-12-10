@@ -366,7 +366,7 @@ public sealed partial class OnboardingWindow : Window
         how.Children.Add(TourRow(
             "\uE721",
             "Type to search, use the arrow keys to move, and press Enter to insert. Esc closes the picker."));
-        how.Children.Add(TourRow("\uE917", "Emoji you use often show up first under Frequently Used."));
+        how.Children.Add(TourRow("\uE823", "Emoji you use often show up first under Frequently Used."));
 
         return StepPanel(
             Header(

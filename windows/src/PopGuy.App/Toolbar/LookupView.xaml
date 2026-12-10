@@ -41,12 +41,15 @@
                     IsTextSelectionEnabled="True"
                     SelectionFlyout="{x:Null}"
                     TextWrapping="Wrap" />
-                <RichTextBlock
-                    x:Name="PronunciationBlock"
-                    ContextFlyout="{x:Null}"
-                    IsTextSelectionEnabled="True"
-                    SelectionFlyout="{x:Null}"
-                    TextWrapping="Wrap" />
+                <!-- Capped at ~3 lines: Free Dictionary API can return dozens of regional variants. -->
+                <ScrollViewer x:Name="PronunciationScroller" MaxHeight="72">
+                    <RichTextBlock
+                        x:Name="PronunciationBlock"
+                        ContextFlyout="{x:Null}"
+                        IsTextSelectionEnabled="True"
+                        SelectionFlyout="{x:Null}"
+                        TextWrapping="Wrap" />
+                </ScrollViewer>
                 <TextBlock
                     x:Name="SourceText"
                     Foreground="{ThemeResource TextFillColorSecondaryBrush}"

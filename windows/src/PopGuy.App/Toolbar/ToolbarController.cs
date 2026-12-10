@@ -291,6 +291,8 @@ internal sealed class ToolbarController : IDisposable
             if (!settings.PopGuyEnabled) _speak.Stop();
             // The pipeline also captures for the double-click trigger alone: the routing drops what it does not want.
             _pipeline.Enabled = settings.PopGuyEnabled && (settings.TriggerOnSelectEnabled || settings.TriggerDoubleClickEnabled);
+            // A browser select-all's copy follows the text-select trigger and the ignore lists (only where it could show).
+            _pipeline.Settings = settings;
             var hotkeys = suspended
                 ? settings with
                 {
@@ -375,7 +377,8 @@ internal sealed class ToolbarController : IDisposable
             {
                 await Task.Delay(80).ConfigureAwait(false);
                 if (check != Interlocked.Read(ref _selectionClearedCheck)) return;
-                if (UiaSelectionReader.Probe() != UiaProbeResult.Absent) return;
+                // The focused element only: a page's collapsed selection must not hide a toolbar the copy showed.
+                if (UiaSelectionReader.Probe(searchDocument: false) != UiaProbeResult.Absent) return;
                 _dispatcher.TryEnqueue(() =>
                 {
                     if (_shown && ReferenceEquals(_current, shownFor) && _viewModel.IsAwaitingAction) Hide();

@@ -24,6 +24,7 @@ nonisolated enum ActionLibraryAI: Sendable {
     nonisolated static func all() -> [LibraryPreset] {
         [
             humanize(),
+            summarize(),
         ]
     }
 
@@ -44,6 +45,23 @@ nonisolated enum ActionLibraryAI: Sendable {
                 """
             )
             action.actionDescription = "Rewrite AI-sounding text so it reads like a person wrote it."
+            return action
+        }
+    }
+
+    // MARK: - Summarize
+
+    nonisolated private static func summarize() -> LibraryPreset {
+        LibraryPreset(id: "ai.summarize", category: .aiWriting) {
+            var action = CustomAction(
+                title: "Summarize",
+                icon: .sfSymbol("text.alignleft"),
+                type: .ai,
+                systemPrompt: """
+                Summarize the text below. Start with two or three sentences that state its main point. Then list the key points as short bullet items, most important first. Keep names, numbers, dates and quotations exact, and add nothing the text does not say. Write in the same language as the text. Return only the summary, with no preamble or commentary.
+                """
+            )
+            action.actionDescription = "Sum up the text in a few sentences and its key points."
             return action
         }
     }

@@ -1,4 +1,5 @@
 using PopGuy.Core.Actions;
+using PopGuy.Core.Secrets;
 using PopGuy.Core.Settings;
 using PopGuy.LocalLLM;
 
@@ -11,23 +12,28 @@ internal enum LocalModelFile { Missing, Partial, Installed }
 /// The local models' state for Settings → Providers → Local AI (macOS SettingsStore's installedLocalModels,
 /// activeLocalModelDownloadID, localModelDownloadProgress, localModelDownloadError and their functions): which files
 /// are on disk, the one download at a time with its progress and Cancel, deletes, the last error, and the default
-/// model. Owned by <see cref="AppServices"/>, so a download goes on while the Settings window is closed. Files are read
+/// model. Owned by <see cref="AppServices"/>, so a download goes on while the Settings window is closed. Each finished
+/// download takes the actions whose provider is not set up (<see cref="ProviderReadinessSnapshot"/>). Files are read
 /// and written off the UI thread; everything else, <see cref="Changed"/> included, is on the UI thread.
 /// </summary>
 internal sealed class LocalModels
 {
     private readonly SettingsStore _settings;
+    private readonly ISecretStore _secrets;
     private readonly Action<string> _log;
     private readonly HashSet<string> _deleting = [];
     private Dictionary<string, LocalModelFile> _files = [];
     private CancellationTokenSource? _download;
     private int _refreshes;
 
-    public LocalModels(ModelDownloader downloader, LlamaProvider provider, SettingsStore settings, Action<string> log)
+    /// <param name="secrets">Read when a download finishes, to tell which actions have a provider set up.</param>
+    public LocalModels(
+        ModelDownloader downloader, LlamaProvider provider, SettingsStore settings, ISecretStore secrets, Action<string> log)
     {
         Downloader = downloader;
         Provider = provider;
         _settings = settings;
+        _secrets = secrets;
         _log = log;
     }
 
@@ -49,13 +55,6 @@ internal sealed class LocalModels
 
     /// <summary>The last download or delete failure, cleared by the next one.</summary>
     public string? Error { get; private set; }
-
-    /// <summary>
-    /// The wizard's Local AI download (macOS pendingOnboardingLocalMapID): once that model is on disk, the built-ins
-    /// run it (OnboardingActions.WithAiActionsOn), even when the wizard closed meanwhile. In memory only; a cancel, a
-    /// failure, another download or the wizard's cloud choice clears it.
-    /// </summary>
-    public string? PendingOnboardingMapId { get; set; }
 
     /// <summary>The model an action without a local model id runs: the one set here, else the catalog's.</summary>
     public string DefaultId => GgufCatalog.Find(_settings.Current.DefaultLocalModelId)?.Id ?? GgufCatalog.Default.Id;
@@ -105,13 +104,13 @@ internal sealed class LocalModels
     public async Task DownloadAsync(GgufModel entry)
     {
         if (ActiveDownloadId is not null || _deleting.Contains(entry.Id)) return;
-        if (PendingOnboardingMapId != entry.Id) PendingOnboardingMapId = null;
         var run = _download = new CancellationTokenSource();
         ActiveDownloadId = entry.Id;
         DownloadFraction = null;
         Error = null;
         Changed?.Invoke();
         // Created here, so each report runs on the UI thread; a row redraws once per percent.
+        var downloaded = false;
         var progress = new Progress<ModelDownloadProgress>(p =>
         {
             if (_download != run || p.CompletedBytes == 0) return;
@@ -126,8 +125,7 @@ internal sealed class LocalModels
             if (FileState(entry) == LocalModelFile.Installed) await Provider.UnloadAsync(run.Token);
             await Task.Run(() => Downloader.DownloadAsync(entry, progress, run.Token), run.Token);
             _log($"local model: {entry.Id} downloaded");
-            if (PendingOnboardingMapId == entry.Id)
-                OnboardingActions.Save(_settings, _log, s => OnboardingActions.WithAiActionsOn(s, ProviderKind.MlxLocal, entry.Id));
+            downloaded = true;
         }
         catch (OperationCanceledException) when (run.IsCancellationRequested)
         {
@@ -141,12 +139,15 @@ internal sealed class LocalModels
         }
         finally
         {
-            if (PendingOnboardingMapId == entry.Id) PendingOnboardingMapId = null;
             _download = null;
             run.Dispose();
             ActiveDownloadId = null;
             DownloadFraction = null;
         }
+        // The actions not set up (the wizard's built-ins on a fresh install) run the model now on disk.
+        if (downloaded)
+            await ProviderReadinessSnapshot.AdoptAsync(
+                _settings, _secrets, Downloader, _log, "local model installed", ProviderKind.MlxLocal, entry.Id);
         await RefreshAsync();
     }
 

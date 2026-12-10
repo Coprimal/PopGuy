@@ -1,6 +1,7 @@
 using System.Drawing;
 using PopGuy.Core.Text;
 using PopGuy.Core.Toolbar;
+using PopGuy.Platform.Browser;
 using PopGuy.Platform.Input;
 using PopGuy.Platform.SystemServices;
 using PopGuy.Platform.Windowing;
@@ -17,8 +18,9 @@ public enum CaptureMode
     Explicit,
 
     /// <summary>
-    /// The passive selection pipeline: the synthetic copy only for a mouse-up drag in a Monaco editor
-    /// (<see cref="SelectionGesture.ShouldAttemptClipboardFallback"/>), and still only where the policy allows it.
+    /// The passive selection pipeline: the synthetic copy only for a mouse-up drag in a Monaco editor, or a keyboard
+    /// select-all in a browser (<see cref="SelectionGesture.ShouldAttemptClipboardFallback"/>), and still only where
+    /// the policy allows it.
     /// </summary>
     Passive,
 }
@@ -60,12 +62,13 @@ public enum SelectionCaptureMethod
 /// <param name="Text">The selection; "" unless <see cref="SelectionCaptureStatus.Captured"/>.</param>
 /// <param name="IsEditable">
 /// A paste can replace the selection (spec-1 §2.5): UI Automation's verdict; for the synthetic copy, true in
-/// <see cref="CaptureMode.Passive"/> (it only runs in editors) and false in <see cref="CaptureMode.Explicit"/>.
+/// <see cref="CaptureMode.Passive"/> after an editor drag, false after a browser select-all and in
+/// <see cref="CaptureMode.Explicit"/>.
 /// </param>
 /// <param name="Method">Where the text came from.</param>
 /// <param name="Reason">
 /// A short reason for logs: "uia" (UI Automation captured it); "uipi" (blocked); "noGesture" (passive: no drag in a
-/// Monaco editor); a <see cref="CaptureFallbackDecision.Reason"/> (a refusal, or, for a copy, why it was allowed); a
+/// Monaco editor, no keyboard select-all in a browser); a <see cref="CaptureFallbackDecision.Reason"/> (a refusal, or, for a copy, why it was allowed); a
 /// <see cref="ClipboardTransaction.TryBegin"/> refusal; "foregroundChanged" (the source lost the foreground before the
 /// copy, nothing sent); "foreignClipboardWrite" (another app or process wrote the clipboard around the copy: nothing
 /// read, and the restore never overwrites that write); "notInserted", "copyNotLanded" or "copyEmpty" (the copy brought no text).
@@ -113,16 +116,29 @@ public static class SelectionCapture
     /// <param name="fromMouseUp">Passive only: the schedule came from a left mouse-up.</param>
     /// <param name="mouseReleasePoint">Passive only: the gesture anchor's release point (a drag or a double-click), else null.</param>
     /// <param name="isUserKeyDown">Whether the user still holds a key (<see cref="GlobalInput.IsUserKeyDown"/>), for the copy's held modifiers.</param>
+    /// <param name="keyboardSelectAll">
+    /// Passive keyboard schedules only: the selection came from Ctrl+A (<see cref="GestureAnchor.IsKeyboardSelectAll"/>).
+    /// In a browser, UI Automation reads it, and the copy may then run when that read is empty (after its read, never
+    /// instead of it) and <paramref name="selectAllCopyAllowed"/> allows it.
+    /// </param>
+    /// <param name="selectAllCopyAllowed">
+    /// For <paramref name="keyboardSelectAll"/> in a browser: whether the copy may run (the toolbar could show it).
+    /// Called at most once, only when the copy is about to be allowed (<see cref="CaptureFallbackPolicy.Decide(UiaCaptureStatus, string?, string?, string?, bool, bool, Func{bool}?)"/>);
+    /// null refuses the copy ("copyGated").
+    /// </param>
     public static Task<SelectionCaptureResult> CaptureAsync(
         CaptureMode mode,
         ForegroundApp app,
         bool fromMouseUp = false,
         Point? mouseReleasePoint = null,
-        Func<uint, bool>? isUserKeyDown = null) =>
-        Task.Run(() => CaptureCoreAsync(mode, app, fromMouseUp, mouseReleasePoint, isUserKeyDown));
+        Func<uint, bool>? isUserKeyDown = null,
+        bool keyboardSelectAll = false,
+        Func<bool>? selectAllCopyAllowed = null) =>
+        Task.Run(() => CaptureCoreAsync(mode, app, fromMouseUp, mouseReleasePoint, isUserKeyDown, keyboardSelectAll, selectAllCopyAllowed));
 
     private static async Task<SelectionCaptureResult> CaptureCoreAsync(
-        CaptureMode mode, ForegroundApp app, bool fromMouseUp, Point? mouseReleasePoint, Func<uint, bool>? isUserKeyDown)
+        CaptureMode mode, ForegroundApp app, bool fromMouseUp, Point? mouseReleasePoint, Func<uint, bool>? isUserKeyDown,
+        bool keyboardSelectAll, Func<bool>? selectAllCopyAllowed)
     {
         var uia = UiaSelectionReader.ReadFocused();
         if (uia.Status == UiaCaptureStatus.Captured)
@@ -130,10 +146,17 @@ public static class SelectionCapture
             return new(SelectionCaptureStatus.Captured, uia.Text, uia.IsEditable, SelectionCaptureMethod.Uia, "uia",
                 uia.SelectionRects, uia.Status, uia.IsTruncated);
         }
+        var inBrowser = BrowserUrlReader.IsSupportedBrowser(app.Exe);
+        // A keyboard select-all in a browser (passive keyboard schedules only): opens the gate below and the policy's
+        // copy, whose capture is then not editable.
+        var browserSelectAll = mode == CaptureMode.Passive && !fromMouseUp && keyboardSelectAll && inBrowser;
         if (mode == CaptureMode.Passive)
         {
             var inEditor = app.Exe is { } exe && SelectionGesture.UsesClipboardFallback(exe);
-            if (!SelectionGesture.ShouldAttemptClipboardFallback(fromMouseUp, mouseReleasePoint, inEditor)) return NotCaptured(uia, "noGesture");
+            if (!SelectionGesture.ShouldAttemptClipboardFallback(fromMouseUp, mouseReleasePoint, inEditor, keyboardSelectAll, inBrowser))
+            {
+                return NotCaptured(uia, "noGesture");
+            }
         }
         if (app.IsElevated && !Environment.IsPrivilegedProcess)
         {
@@ -141,13 +164,23 @@ public static class SelectionCapture
         }
         var processName = app.Exe is null ? null : Path.GetFileNameWithoutExtension(app.Exe);
         var decision = CaptureFallbackPolicy.Decide(
-            uia.Status, CaptureFallbackPolicy.ClassNameOf(app.Hwnd), processName, uia.FocusedElementHint, uia.ReadFailed);
+            uia.Status, CaptureFallbackPolicy.ClassNameOf(app.Hwnd), processName, uia.FocusedElementHint, uia.ReadFailed,
+            keyboardSelectAll: browserSelectAll, selectAllCopyAllowed);
         if (!decision.Allowed) return NotCaptured(uia, decision.Reason);
-        return await CopyAsync(mode, app.Hwnd, app.ProcessId, uia, decision.Reason, isUserKeyDown).ConfigureAwait(false);
+        var isEditable = CopyIsEditable(mode, browserSelectAll);
+        return await CopyAsync(app.Hwnd, app.ProcessId, uia, decision.Reason, isEditable, isUserKeyDown).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Whether a paste can replace a copied selection: true after a passive editor drag (it only runs in editors); false
+    /// after a browser select-all (web pages are mostly read-only, and UI Automation's verdict is no help there: an
+    /// empty read of a focusable page document counts as editable) and for an explicit capture (any app).
+    /// </summary>
+    internal static bool CopyIsEditable(CaptureMode mode, bool browserSelectAll) =>
+        !browserSelectAll && mode == CaptureMode.Passive;
+
     private static async Task<SelectionCaptureResult> CopyAsync(
-        CaptureMode mode, nint source, uint sourceProcessId, UiaSelection uia, string allowedReason, Func<uint, bool>? isUserKeyDown)
+        nint source, uint sourceProcessId, UiaSelection uia, string allowedReason, bool isEditable, Func<uint, bool>? isUserKeyDown)
     {
         if (!ClipboardTransaction.TryBegin(out var transaction, out var refusal)) return NotCaptured(uia, refusal);
         using (transaction)
@@ -204,7 +237,7 @@ public static class SelectionCapture
             text = LineEndings.ToLf(text);
             var truncated = text.Length > UiaSelectionReader.MaxTextLength;
             if (truncated) text = text[..UiaSelectionReader.MaxTextLength];
-            return new(SelectionCaptureStatus.Captured, text, mode == CaptureMode.Passive, SelectionCaptureMethod.SyntheticCopy,
+            return new(SelectionCaptureStatus.Captured, text, isEditable, SelectionCaptureMethod.SyntheticCopy,
                 allowedReason, [], uia.Status, truncated, restore);
         }
     }

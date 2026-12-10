@@ -24,4 +24,9 @@
   <ItemGroup>
     <None Include="..\..\..\macos\examples\plugins\**" Link="Fixtures\macos-examples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <!-- The icon-font code points present in both Segoe MDL2 Assets and Segoe Fluent Icons (GlyphCoverageTests). -->
+  <ItemGroup>
+    <None Update="Fixtures\glyphs-mdl2-and-fluent.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

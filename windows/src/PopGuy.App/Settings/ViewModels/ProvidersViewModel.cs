@@ -5,6 +5,8 @@ using PopGuy.Core.Providers;
 using PopGuy.Core.Providers.Cli;
 using PopGuy.Core.Secrets;
 using PopGuy.Core.Settings;
+using PopGuy.LocalLLM;
+using PopGuy.Services;
 
 namespace PopGuy.Settings.ViewModels;
 
@@ -12,7 +14,8 @@ namespace PopGuy.Settings.ViewModels;
 /// The state and checks behind Settings → Providers (macOS SettingsView.swift APIKeysTab). Keys go to and come from
 /// the secret store (Credential Manager) only: this class never keeps one, logs one or hands one to the UI — a key is
 /// read, masked or checked, and dropped. Every key check, Credential Manager call and CLI lookup runs off the UI
-/// thread; the awaits come back to it (UI thread only).
+/// thread; the awaits come back to it (UI thread only). A saved key or a working CLI takes the actions whose provider
+/// is not set up (<see cref="ProviderReadinessSnapshot"/>).
 /// </summary>
 internal sealed class ProvidersViewModel
 {
@@ -21,14 +24,18 @@ internal sealed class ProvidersViewModel
     private readonly SettingsStore _settings;
     private readonly ISecretStore _secrets;
     private readonly ProviderFactory _providers;
+    private readonly ModelDownloader _localModels;
     private readonly Action<string> _log;
     private readonly List<KeyEntryViewModel> _keys = [];
 
-    public ProvidersViewModel(SettingsStore settings, ISecretStore secrets, ProviderFactory providers, Action<string> log)
+    /// <param name="localModels">The local model files, read to tell whether an action on a local model is set up.</param>
+    public ProvidersViewModel(
+        SettingsStore settings, ISecretStore secrets, ProviderFactory providers, ModelDownloader localModels, Action<string> log)
     {
         _settings = settings;
         _secrets = secrets;
         _providers = providers;
+        _localModels = localModels;
         _log = log;
     }
 
@@ -116,6 +123,14 @@ internal sealed class ProvidersViewModel
     public Task<CliValidationOutcome> VerifyCliAsync(ProviderKind kind, string path, CancellationToken ct) =>
         Task.Run(() => CliProviderValidator.ValidateAsync(kind, path, _providers, ct), ct);
 
+    /// <summary>
+    /// A working CLI or a saved key of <paramref name="kind"/>: the actions not set up move to its default model. Never
+    /// throws.
+    /// </summary>
+    public Task AdoptAsync(ProviderKind kind, string source) =>
+        ProviderReadinessSnapshot.AdoptAsync(
+            _settings, _secrets, _localModels, _log, source, kind, kind.DefaultModel() ?? "");
+
     private static string CliName(ProviderKind kind) => kind switch
     {
         ProviderKind.ClaudeCli => "claude",
@@ -125,7 +140,10 @@ internal sealed class ProvidersViewModel
 
     // Keys.
 
-    /// <summary>Checks the key live (Custom: against its base URL; without one it is saved unchecked, as on macOS), then stores it.</summary>
+    /// <summary>
+    /// Checks the key live (Custom: against its base URL; without one it is saved unchecked, as on macOS), then stores
+    /// it. A stored key of a key kind takes the actions not set up; Custom's never does (it adopts on a model commit).
+    /// </summary>
     private async Task<string?> SaveProviderKeyAsync(ProviderKind kind, string key)
     {
         var baseUrl = kind == ProviderKind.Custom ? CustomEndpoint() : null;
@@ -137,7 +155,9 @@ internal sealed class ProvidersViewModel
         {
             return ProviderFeedback.ValidationMessage(e);
         }
-        return await StoreAsync(SecretIds.Provider(kind), key);
+        var error = await StoreAsync(SecretIds.Provider(kind), key);
+        if (error is null && ProviderReadinessSnapshot.IsKeyKind(kind)) _ = AdoptAsync(kind, "key saved");
+        return error;
     }
 
     private async Task<string?> SaveTtsKeyAsync(TtsProviderKind kind, string key)

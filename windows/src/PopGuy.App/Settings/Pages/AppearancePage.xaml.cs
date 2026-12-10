@@ -69,7 +69,8 @@ public sealed partial class AppearancePage : Page
         base.OnNavigatedTo(e);
         _services = e.Parameter as AppServices;
         if (_services is null || _model is not null) return;
-        _model = new ActionsViewModel(_services.Settings, _services.Credentials, _services.Providers, _services.Log.Write);
+        _model = new ActionsViewModel(
+            _services.Settings, _services.Credentials, _services.Providers, _services.LocalModels.Downloader, _services.Log.Write);
         ToolbarPreview.Initialize(_model, _services, isEditable: false);
     }
 

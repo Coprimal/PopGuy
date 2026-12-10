@@ -42,15 +42,40 @@ public sealed class DictionaryEngine
         };
     }
 
-    /// <summary>A custom Dictionary action: only <c>config.Provider</c>. A provider Windows lacks finds nothing.</summary>
-    public Task<DictionaryEntry> LookupAsync(string term, DictionaryConfig config, CancellationToken ct = default) =>
-        _providers(config.Provider) is { } provider
-            ? provider.LookupAsync(term, null, config.DefinitionLanguage, ct)
-            : Task.FromException<DictionaryEntry>(DictionaryLookupException.NotFound());
+    /// <summary>
+    /// A custom Dictionary action: only <c>config.Provider</c>. A provider Windows lacks finds nothing. minhqnd failing
+    /// with a network or decoding error (its host is offline) is retried once on Free Dictionary API, and the result says
+    /// so; a miss or a rate limit is minhqnd's answer and is not retried.
+    /// </summary>
+    public async Task<DictionaryProviderResult> LookupAsync(
+        string term, DictionaryConfig config, CancellationToken ct = default)
+    {
+        if (_providers(config.Provider) is not { } provider)
+            throw DictionaryLookupException.NotFound();
+        try
+        {
+            return new(config.Provider, await provider.LookupAsync(term, null, config.DefinitionLanguage, ct));
+        }
+        catch (DictionaryLookupException error) when (
+            config.Provider == DictionaryProviderKind.Minhqnd
+            && error.Kind is DictionaryLookupErrorKind.Network or DictionaryLookupErrorKind.Decoding
+            && _providers(DictionaryProviderKind.FreeDictionaryApi) is { } free)
+        {
+            try
+            {
+                return new(DictionaryProviderKind.FreeDictionaryApi,
+                    await free.LookupAsync(term, null, config.DefinitionLanguage, ct));
+            }
+            catch (DictionaryLookupException fallback)
+            {
+                throw Failure([(config.Provider, error), (DictionaryProviderKind.FreeDictionaryApi, fallback)]);
+            }
+        }
+    }
 
     /// <summary>
     /// The built-in Look up: every provider at once. Returns the successes in provider order (not completion order),
-    /// hiding the others' errors; with none, throws the first error to arrive, else NotFound. A blank term finds nothing.
+    /// hiding the others' errors; with none, see <see cref="Failure"/>. A blank term finds nothing.
     /// </summary>
     public async Task<IReadOnlyList<DictionaryProviderResult>> LookupAllAsync(
         string term, DictionaryConfig config, CancellationToken ct = default)
@@ -59,7 +84,7 @@ public sealed class DictionaryEngine
         if (trimmed.Length == 0)
             throw DictionaryLookupException.NotFound();
 
-        var failures = new ConcurrentQueue<DictionaryLookupException>();
+        var failures = new ConcurrentQueue<(DictionaryProviderKind, DictionaryLookupException)>();
         var lookups = Enum.GetValues<DictionaryProviderKind>()
             .Select(kind => (Kind: kind, Provider: _providers(kind)))
             .Where(p => p.Provider is not null)
@@ -72,12 +97,11 @@ public sealed class DictionaryEngine
                 }
                 catch (DictionaryLookupException error)
                 {
-                    if (error.Kind != DictionaryLookupErrorKind.NotFound)
-                        failures.Enqueue(error);
+                    failures.Enqueue((p.Kind, error));
                 }
                 catch (Exception error) when (!ct.IsCancellationRequested)
                 {
-                    failures.Enqueue(DictionaryLookupException.Network(error.Message));
+                    failures.Enqueue((p.Kind, DictionaryLookupException.Network(error.Message)));
                 }
                 return null;
             })
@@ -86,7 +110,24 @@ public sealed class DictionaryEngine
         var results = (await Task.WhenAll(lookups)).OfType<DictionaryProviderResult>().ToList();
         if (results.Count > 0)
             return results;
-        throw failures.TryPeek(out var first) ? first : DictionaryLookupException.NotFound();
+        throw Failure(failures);
+    }
+
+    /// <summary>
+    /// The error when no provider answered: a rate limit, else "not found" (an unreachable source never beats a miss),
+    /// else every source failed to answer and the message names them in provider order, never the raw HTTP status.
+    /// </summary>
+    private static DictionaryLookupException Failure(
+        IEnumerable<(DictionaryProviderKind Kind, DictionaryLookupException Error)> failures)
+    {
+        var ordered = failures.OrderBy(f => f.Kind).ToList();
+        if (ordered.FirstOrDefault(f => f.Error.Kind == DictionaryLookupErrorKind.RateLimited).Error is { } rateLimited)
+            return rateLimited;
+        if (ordered.Count == 0 || ordered.Any(f => f.Error.Kind == DictionaryLookupErrorKind.NotFound))
+            return DictionaryLookupException.NotFound();
+        var names = ordered.Select(f => f.Kind.DisplayName()).Distinct().ToList();
+        var subject = names.Count == 1 ? $"{names[0]} is" : $"{string.Join(", ", names[..^1])} and {names[^1]} are";
+        return DictionaryLookupException.Network($"{subject} unavailable right now.");
     }
 }
 

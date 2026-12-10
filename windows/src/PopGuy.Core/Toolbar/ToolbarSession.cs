@@ -611,7 +611,7 @@ public sealed class ToolbarSession(
                 return await dictionary!.LookupAllAsync(term, lookup.Config, ct);
             if (term.Length == 0)
                 throw DictionaryLookupException.NotFound();
-            return [new DictionaryProviderResult(lookup.Config.Provider, await dictionary!.LookupAsync(term, lookup.Config, ct))];
+            return [await dictionary!.LookupAsync(term, lookup.Config, ct)];
         }
 
         try

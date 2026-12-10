@@ -147,7 +147,7 @@
                         </NavigationViewItem>
                         <NavigationViewItem Content="Ignore" Tag="Ignore">
                             <NavigationViewItem.Icon>
-                                <FontIcon Glyph="&#xED1A;" />
+                                <FontIcon Glyph="&#xE7ED;" />
                             </NavigationViewItem.Icon>
                         </NavigationViewItem>
                         <NavigationViewItem Content="About" Tag="About">
