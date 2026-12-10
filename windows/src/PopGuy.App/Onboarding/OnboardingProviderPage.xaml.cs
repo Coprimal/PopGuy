@@ -468,12 +468,14 @@ public sealed partial class OnboardingProviderPage : UserControl
     }
 
     /// <summary>
-    /// Next leaves the step with Cloud API key chosen and its provider's key saved before (not verified here, which
-    /// already pointed the actions): the actions are pointed at that provider, as a verified key would.
+    /// Next leaves the step with Cloud API key chosen and its provider's key saved (before, or verified here and then
+    /// left for Local AI and back): the actions are pointed at that provider, as a verified key would. Not in a
+    /// reopened Setup Guide, where the actions keep the providers set in Settings (macOS).
     /// </summary>
     internal void CommitSavedKey()
     {
-        if (_mode != ProviderMode.Cloud || _verify is not null || _savedHint.Visibility != Visibility.Visible) return;
+        if (_mode != ProviderMode.Cloud || _verify is not null || _services.Settings.Current.HasOnboarded) return;
+        if (_savedHint.Visibility != Visibility.Visible && _savedLabel.Visibility != Visibility.Visible) return;
         _ = PointActionsAtCloudAsync(CloudProvider, "onboarding saved key");
     }
 

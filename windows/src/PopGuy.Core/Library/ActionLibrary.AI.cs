@@ -23,5 +23,15 @@ public static partial class ActionLibrary
                 Every fact, number, unit, date, name and quotation must survive unchanged. Keep the original language. Return only the rewritten text, with no commentary.
                 """,
         }),
+        new("ai.summarize", LibraryCategory.AiWriting, () => new CustomAction
+        {
+            Title = "Summarize",
+            ActionDescription = "Sum up the text in a few sentences and its key points.",
+            Icon = ActionIcon.SfSymbol("text.alignleft"),
+            Type = CustomActionType.Ai,
+            SystemPrompt = """
+                Summarize the text below. Start with two or three sentences that state its main point. Then list the key points as short bullet items, most important first. Keep names, numbers, dates and quotations exact, and add nothing the text does not say. Write in the same language as the text. Return only the summary, with no preamble or commentary.
+                """,
+        }),
     ];
 }

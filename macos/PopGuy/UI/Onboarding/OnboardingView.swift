@@ -43,6 +43,9 @@ struct OnboardingView: View {
     /// already-installed local-action mapping can run after the provider page
     /// is off-screen. In-flight download mapping is owned by SettingsStore.
     @State private var providerMode: ProviderMode = MLXCapability.isSupported ? .local : .cloud
+    /// The Cloud provider pick, owned here for the same reason: the provider page is
+    /// rebuilt on every page change, and leaving it commits the shown pick.
+    @State private var cloudProvider: ProviderKind = .openAI
 
     @State private var launchAtLogin = false
     @State private var loginItemError: String? = nil
@@ -206,7 +209,8 @@ struct OnboardingView: View {
             OnboardingProviderPage(
                 settings: settings,
                 keychain: keychain,
-                mode: $providerMode
+                mode: $providerMode,
+                cloudProvider: $cloudProvider
             )
 
             Spacer()
@@ -348,8 +352,9 @@ struct OnboardingView: View {
         LocalModelCatalog.all.first?.id
     }
 
-    /// Point Improve / Shorten / Proofread / Prompt at the onboarding local model.
-    /// Translate is left untouched. No-op unless first-launch (`!hasOnboarded`),
+    /// Point the actions at the onboarding local model by the wizard rule
+    /// (`SettingsStore.adoptProviderFromOnboarding`: Improve / Shorten / Proofread /
+    /// Prompt, and Translate when it uses a model). No-op unless first-launch (`!hasOnboarded`),
     /// Local is selected, and the model is installed. Re-opening Setup Guide
     /// must not remap Cloud actions. Download-this-session mapping uses
     /// `pendingOnboardingLocalMapID` in SettingsStore instead.
@@ -358,7 +363,10 @@ struct OnboardingView: View {
         guard providerMode == .local else { return }
         guard let modelID = onboardingLocalModelID else { return }
         guard settings.installedLocalModels.contains(modelID) else { return }
-        settings.pointAIActionsAtLocalModel(modelID)
+        // Checked again at the write: a Cloud choice meanwhile wins.
+        settings.pointAIActionsAtLocalModel(modelID) {
+            providerMode == .local && !settings.hasOnboarded
+        }
     }
 }
 

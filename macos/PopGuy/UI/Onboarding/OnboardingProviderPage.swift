@@ -28,19 +28,21 @@ enum ProviderMode {
 ///   - `settings`: the shared `SettingsStore` (download / action mapping).
 ///   - `keychain`: the shared `KeychainManager` (API keys stay in Keychain only).
 ///   - `mode`: binding to the parent-owned chooser selection.
+///   - `cloudProvider`: binding to the parent-owned Cloud provider pick, so Back/Next
+///     does not reset it to OpenAI (a reset pick would be committed on leaving the step).
 @MainActor
 struct OnboardingProviderPage: View {
 
     @ObservedObject var settings: SettingsStore
     let keychain: KeychainManager
     @Binding var mode: ProviderMode
+    @Binding var cloudProvider: ProviderKind
 
     /// Cloud providers offered in onboarding (no CLI / GLM / OpenRouter / Custom).
     private static let cloudProviders: [ProviderKind] = [
         .openAI, .anthropic, .gemini, .deepL, .googleTranslate
     ]
 
-    @State private var cloudProvider: ProviderKind = .openAI
     /// Draft only — the stored key is never loaded into this field.
     @State private var cloudDraftKey: String = ""
     @State private var cloudIsVerifying = false
@@ -61,11 +63,19 @@ struct OnboardingProviderPage: View {
             branch
         }
         .onChange(of: mode) { newMode in
-            guard newMode != .cloud else { return }
+            guard newMode != .cloud else {
+                // Cloud re-chosen: its saved key wins again (last choice wins).
+                commitSavedCloudKey()
+                return
+            }
             cloudVerifyTask?.cancel()
             cloudVerifyTask = nil
             cloudIsVerifying = false
         }
+        // Leaving the step (Next or Back) with Cloud chosen and a key already saved: the
+        // actions move to that provider, as a verified key would. (Closing the window ends
+        // onboarding first, so nothing is committed then; the next launch pass adopts.)
+        .onDisappear { commitSavedCloudKey() }
     }
 
     // MARK: - Chooser
@@ -298,7 +308,7 @@ struct OnboardingProviderPage: View {
     private var cloudActionNote: String {
         switch cloudProvider {
         case .openAI, .anthropic, .gemini:
-            return "Powers Improve, Shorten, Proofread, and Prompt."
+            return "Powers Improve, Shorten, Proofread, Prompt, and Translate."
         case .deepL, .googleTranslate:
             return "Powers Translate."
         case .ollama, .glm, .openRouter, .custom, .claudeCLI, .codexCLI, .geminiCLI, .mlxLocal:
@@ -436,6 +446,23 @@ struct OnboardingProviderPage: View {
         }
     }
 
+    /// Cloud chosen (first run only: a re-opened Setup Guide must not re-point actions):
+    /// the actions move to the picked provider by the wizard rule when its key is saved
+    /// (the store's readiness snapshot decides; no key, no write), unless Local is
+    /// chosen by the write. A verify in flight adopts by itself.
+    private func commitSavedCloudKey() {
+        guard mode == .cloud, !cloudIsVerifying, !settings.hasOnboarded else { return }
+        let kind = cloudProvider
+        let chosenMode = $mode
+        let chosenProvider = $cloudProvider
+        let settings = self.settings
+        Task {
+            await settings.adoptProviderFromOnboarding(
+                kind,
+                stillChosen: { chosenMode.wrappedValue == .cloud && chosenProvider.wrappedValue == kind })
+        }
+    }
+
     /// Read Keychain only to derive a masked preview; never put the raw key in the field.
     private func refreshCloudKeyState() {
         let stored = keychain.key(for: cloudProvider)
@@ -470,8 +497,15 @@ struct OnboardingProviderPage: View {
                     cloudHasSavedKey = true
                     cloudKeyPreview = maskedKeyPreview(trimmed)
                     cloudDidSave = true
-                    Self.pointActionsAtCloudProvider(kind, settings: settings)
                     settings.clearPendingOnboardingLocalMap()
+                    // The wizard's choice: the built-ins move to `kind` (last choice
+                    // wins), the other actions only when not set up. Its own task, so
+                    // the Verifying state ends now; Cloud must still be chosen at the write.
+                    let chosenMode = $mode
+                    Task {
+                        await settings.adoptProviderFromOnboarding(
+                            kind, stillChosen: { chosenMode.wrappedValue == .cloud })
+                    }
                 } else {
                     cloudVerifyError = "Could not save the API key. Please try again."
                 }
@@ -512,52 +546,6 @@ struct OnboardingProviderPage: View {
             return "Could not connect to the server. Check your network connection and try again."
         default:
             return "Could not verify your API key. Please try again."
-        }
-    }
-
-    // MARK: - Action mapping
-
-    /// Point matching actions at the verified cloud provider. AI providers
-    /// update Improve / Shorten / Proofread / Prompt; translation providers
-    /// update Translate only. Preserves `customPrompt` and `tone`.
-    private static func pointActionsAtCloudProvider(_ provider: ProviderKind, settings: SettingsStore) {
-        switch provider {
-        case .openAI, .anthropic, .gemini:
-            let model = provider.defaultModel ?? ""
-            for kind in [ActionKind.improve, .shorten, .proofread, .prompt] {
-                let current = settings.config(for: kind)
-                if current.providerKind == provider, current.model == model {
-                    continue
-                }
-                settings.setConfig(
-                    ActionConfig(
-                        id: kind,
-                        providerKind: provider,
-                        model: model,
-                        customPrompt: current.customPrompt,
-                        tone: current.tone
-                    ),
-                    for: kind
-                )
-            }
-        case .deepL, .googleTranslate:
-            let current = settings.config(for: .translate)
-            let model = provider.defaultModel ?? current.model
-            if current.providerKind == provider, current.model == model {
-                return
-            }
-            settings.setConfig(
-                ActionConfig(
-                    id: .translate,
-                    providerKind: provider,
-                    model: model,
-                    customPrompt: current.customPrompt,
-                    tone: current.tone
-                ),
-                for: .translate
-            )
-        case .ollama, .glm, .openRouter, .custom, .claudeCLI, .codexCLI, .geminiCLI, .mlxLocal:
-            break
         }
     }
 }

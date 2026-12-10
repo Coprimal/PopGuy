@@ -246,7 +246,13 @@ struct ActionsView: View {
             HeaderButtonGroup {
                 HeaderIconButton(systemImage: "plus", tooltip: "Add action") {
                     withAnimation(panelAnimation) {
-                        editingAction = CustomAction(title: "", systemPrompt: "")
+                        // A new AI action runs on Improve's provider and model, as a
+                        // Library install does (GitHub issue #17).
+                        let improve = settings.improveConfig
+                        editingAction = CustomAction(
+                            title: "", systemPrompt: "",
+                            providerKind: improve.providerKind, model: improve.model
+                        )
                     }
                 }
 
@@ -795,7 +801,8 @@ struct ActionsView: View {
                     providerKind: settings.translateConfig.providerKind,
                     placeholder: "Model",
                     settings: settings,
-                    keychain: keychain
+                    keychain: keychain,
+                    adoptsCommittedModel: true
                 )
             }
 
@@ -923,7 +930,8 @@ struct ActionsView: View {
                 providerKind: config.wrappedValue.providerKind,
                 placeholder: "Model",
                 settings: settings,
-                keychain: keychain
+                keychain: keychain,
+                adoptsCommittedModel: true
             )
 
             // Tone picker — steers the output register (Shorten only; Proofread
@@ -1035,7 +1043,8 @@ struct ActionsView: View {
                     placeholder: "Model",
                     settings: settings,
                     keychain: keychain,
-                    libraryPresetID: settings.customActions.first(where: { $0.id == id })?.libraryPresetID
+                    libraryPresetID: settings.customActions.first(where: { $0.id == id })?.libraryPresetID,
+                    adoptsCommittedModel: true
                 )
 
                 // System prompt field (required for AI)
@@ -1085,7 +1094,8 @@ struct ActionsView: View {
                         providerKind: translationProvider,
                         placeholder: "Model",
                         settings: settings,
-                        keychain: keychain
+                        keychain: keychain,
+                        adoptsCommittedModel: true
                     )
                 }
 

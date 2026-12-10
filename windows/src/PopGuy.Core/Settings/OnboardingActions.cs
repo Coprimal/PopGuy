@@ -6,7 +6,7 @@ namespace PopGuy.Core.Settings;
 /// Where the wizard points the actions (macOS pointAIActionsAtLocalModel and pointActionsAtCloudProvider): the user's
 /// explicit choice takes the built-ins wherever they are, so the last choice wins; custom actions and an explicit
 /// Follow-up provider follow only when not set up (<see cref="ProviderAdoption.Adopt"/>). Each action keeps its custom
-/// prompt and tone; a change is saved only when it differs. Unlike macOS, an AI provider also takes Translate when
+/// prompt and tone; a change is saved only when it differs. As on macOS, an AI provider also takes Translate when
 /// Translate uses a model; a translation service (DeepL, Google Translate) keeps it.
 /// </summary>
 public static class OnboardingActions

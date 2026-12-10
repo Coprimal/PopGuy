@@ -161,7 +161,8 @@ struct FollowUpSettingsView: View {
                         providerKind: providerBinding.wrappedValue,
                         placeholder: "Model",
                         settings: settings,
-                        keychain: keychain
+                        keychain: keychain,
+                        adoptsCommittedModel: true
                     )
                 }
                 .labeledContentStyle(.automatic)

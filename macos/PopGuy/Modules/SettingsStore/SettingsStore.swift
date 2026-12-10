@@ -38,6 +38,7 @@
 
 import Foundation
 import Combine
+import os
 
 // MARK: - ResultFontSize
 
@@ -252,6 +253,7 @@ final class SettingsStore: ObservableObject {
         static let labeledActionIDs           = "settings.labeledActionIDs"
         static let completedLocalModelIDs     = "settings.completedLocalModelIDs"
         static let localModelIdleSeconds      = "settings.localModelIdleSeconds"
+        static let providerAdoptionDone       = "settings.providerAdoptionDone"
     }
 
     // MARK: - Storage
@@ -272,6 +274,11 @@ final class SettingsStore: ObservableObject {
     /// Capability flag injected at init so tests can exercise all branches without
     /// depending on actual hardware. Production passes `MLXCapability.isSupported`.
     private let isMLXSupported: Bool
+
+    /// Builds the provider-adoption readiness snapshot from the Custom base URL and
+    /// the installed local model ids. Runs off the main actor (it reads the Keychain).
+    /// Defaults to the real Keychain.
+    private let readinessBuilder: @Sendable (_ customBaseURL: String, _ installedLocalModelIDs: Set<String>) -> ProviderReadiness
 
     // MARK: - Local model state
 
@@ -772,16 +779,22 @@ final class SettingsStore: ObservableObject {
     ///     Defaults to `.downloads`. Pass a stub in tests.
     ///   - isMLXSupported: Whether MLX is supported on this Mac.
     ///     Defaults to `MLXCapability.isSupported`. Pass a fixed value in tests.
+    ///   - readinessBuilder: Builds the provider-adoption readiness snapshot.
+    ///     Defaults to reading the real Keychain.
     init(
         defaults: UserDefaults = .standard,
         mlxHelper: MLXHelperManager = .shared,
         downloadHelper: MLXHelperManager = .downloads,
-        isMLXSupported: Bool = MLXCapability.isSupported
+        isMLXSupported: Bool = MLXCapability.isSupported,
+        readinessBuilder: @escaping @Sendable (_ customBaseURL: String, _ installedLocalModelIDs: Set<String>) -> ProviderReadiness = {
+            ProviderAdoption.readiness(keychain: KeychainManager(), customBaseURL: $0, installedLocalModelIDs: $1)
+        }
     ) {
         self.defaults = defaults
         self.mlxHelper = mlxHelper
         self.downloadHelper = downloadHelper
         self.isMLXSupported = isMLXSupported
+        self.readinessBuilder = readinessBuilder
         completedLocalModelIDs = Self.load(Set<String>.self, key: Keys.completedLocalModelIDs, from: defaults) ?? []
         localModelIdleSeconds = defaults.object(forKey: Keys.localModelIdleSeconds) as? Int ?? 300
 
@@ -1506,25 +1519,13 @@ final class SettingsStore: ObservableObject {
         pendingOnboardingLocalMapID = nil
     }
 
-    /// Point Improve / Shorten / Proofread / Prompt at `.mlxLocal` + `modelID`.
-    /// Preserves `customPrompt` and `tone`. Does not touch Translate.
-    func pointAIActionsAtLocalModel(_ modelID: String) {
-        for kind in [ActionKind.improve, .shorten, .proofread, .prompt] {
-            let current = config(for: kind)
-            if current.providerKind == .mlxLocal, current.model == modelID {
-                continue
-            }
-            setConfig(
-                ActionConfig(
-                    id: kind,
-                    providerKind: .mlxLocal,
-                    model: modelID,
-                    customPrompt: current.customPrompt,
-                    tone: current.tone
-                ),
-                for: kind
-            )
-        }
+    /// Onboarding's local choice: point the actions at `.mlxLocal` + `modelID` by the
+    /// wizard rule (`adoptProviderFromOnboarding`): Improve / Shorten / Proofread /
+    /// Prompt, and Translate when it uses a model, keeping `customPrompt` and `tone`;
+    /// custom actions and an explicit Follow-up provider follow when not set up.
+    /// `stillChosen` is checked at the write, so a newer wizard choice wins.
+    func pointAIActionsAtLocalModel(_ modelID: String, stillChosen: @escaping @MainActor () -> Bool) {
+        Task { await adoptProviderFromOnboarding(.mlxLocal, model: modelID, stillChosen: stillChosen) }
     }
 
     /// Download the model with the given catalog id.
@@ -1606,18 +1607,29 @@ final class SettingsStore: ObservableObject {
             }
             guard myToken == downloadToken else { return }
             // Record the model as installed only on a verified successful completion.
+            let onboardingWantsIt = pendingOnboardingLocalMapID == id
             if completedSuccessfully {
                 completedLocalModelIDs.insert(id)
-                if pendingOnboardingLocalMapID == id {
-                    pointAIActionsAtLocalModel(id)
-                    clearPendingOnboardingLocalMap()
-                }
-            } else if pendingOnboardingLocalMapID == id {
+            } else if onboardingWantsIt {
                 clearPendingOnboardingLocalMap()
             }
             localModelDownloadProgress.removeValue(forKey: id)
             activeLocalModelDownloadID = nil
             await refreshInstalledLocalModels()
+            // The new model takes the actions: onboarding's by the wizard rule, else
+            // only the ones not set up. A model dedicated to one preset takes none.
+            if completedSuccessfully {
+                if onboardingWantsIt {
+                    // Still pending at the write: a Cloud choice meanwhile clears it and wins.
+                    await adoptProviderFromOnboarding(
+                        .mlxLocal, model: id, stillChosen: { self.pendingOnboardingLocalMapID == id })
+                    if pendingOnboardingLocalMapID == id {
+                        clearPendingOnboardingLocalMap()
+                    }
+                } else if !ProviderAdoption.isDedicatedLocalModel(id) {
+                    await adoptProvider(.mlxLocal, model: id)
+                }
+            }
         }
     }
 
@@ -1645,6 +1657,123 @@ final class SettingsStore: ObservableObject {
         completedLocalModelIDs.remove(id)
         await mlxHelper.delete(modelID: id)
         await refreshInstalledLocalModels()
+    }
+
+    // MARK: - Provider adoption (GitHub issue #17)
+
+    private static let adoptionLog = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "PopGuy", category: "provider-adoption")
+
+    /// Adoption never runs in the unit-test host, so no test reads the user's Keychain.
+    private static let isAdoptionDisabled = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+
+    /// A provider was just set up: the actions still on an unconfigured provider move to
+    /// `kind` (`ProviderAdoption.adopt`). `model`: nil for key and CLI kinds (their
+    /// default model); the installed model for `.mlxLocal`; the committed model for
+    /// Ollama and Custom. Writes only what changes.
+    func adoptProvider(_ kind: ProviderKind, model: String? = nil) async {
+        guard let model = Self.adoptionModel(kind, model) else { return }
+        await adopt(trigger: "setup") {
+            ProviderAdoption.adopt($0, newKind: kind, newModel: model, readiness: $1)
+        }
+    }
+
+    /// The onboarding wizard's explicit choice (`ProviderAdoption.adoptWizardChoice`):
+    /// the built-ins move to `kind` wherever they are; custom actions and an explicit
+    /// Follow-up provider follow only when not set up. `model` as in `adoptProvider`.
+    /// Writes nothing unless `stillChosen()` holds at the write (the wizard's last
+    /// choice wins over a stale one) and `kind` is ready in the snapshot.
+    func adoptProviderFromOnboarding(
+        _ kind: ProviderKind, model: String? = nil, stillChosen: () -> Bool
+    ) async {
+        guard let model = Self.adoptionModel(kind, model) else { return }
+        await adopt(trigger: "onboarding") { actions, readiness in
+            guard stillChosen(), readiness.isReady(kind, model: model) else { return actions }
+            return ProviderAdoption.adoptWizardChoice(actions, kind: kind, model: model, readiness: readiness)
+        }
+    }
+
+    /// The one-time launch pass for existing installs (`ProviderAdoption.adoptOnLaunch`):
+    /// runs once, flagged in UserDefaults whether or not anything moved.
+    func adoptProviderOnLaunchIfNeeded() async {
+        guard !Self.isAdoptionDisabled, !defaults.bool(forKey: Keys.providerAdoptionDone) else { return }
+        defaults.set(true, forKey: Keys.providerAdoptionDone)
+        await adopt(trigger: "launch") {
+            ProviderAdoption.adoptOnLaunch($0, done: false, readiness: $1)
+        }
+    }
+
+    /// The target model, or nil when a kind that uses a model has none.
+    private static func adoptionModel(_ kind: ProviderKind, _ model: String?) -> String? {
+        let model = (model ?? kind.defaultModel ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return kind.usesModel && model.isEmpty ? nil : model
+    }
+
+    /// Takes the readiness snapshot off the main actor, then reads the current actions,
+    /// computes and applies the change in one main-actor turn (no await between them).
+    private func adopt(
+        trigger: String,
+        _ change: (AdoptableActions, ProviderReadiness) -> AdoptableActions
+    ) async {
+        guard !Self.isAdoptionDisabled else { return }
+        // Installed models from disk, never the cache alone (empty until refreshed).
+        await refreshInstalledLocalModels()
+        let customBaseURL = customBaseURL
+        let installed = installedLocalModels
+        let build = readinessBuilder
+        let readiness = await Task.detached(priority: .userInitiated) {
+            build(customBaseURL, installed)
+        }.value
+
+        let before = adoptableActions
+        let moved = apply(change(before, readiness), over: before)
+        Self.adoptionLog.info(
+            "provider adoption (\(trigger, privacy: .public)): \(moved, privacy: .public) action(s) moved")
+    }
+
+    private var adoptableActions: AdoptableActions {
+        AdoptableActions(
+            improve: improveConfig,
+            shorten: shortenConfig,
+            proofread: proofreadConfig,
+            prompt: promptConfig,
+            translate: translateConfig,
+            customActions: customActions,
+            followUpProviderKind: followUpProviderKind,
+            followUpModel: followUpModel
+        )
+    }
+
+    /// Assigns only what differs (each property persists on set). Returns how many actions moved.
+    private func apply(_ after: AdoptableActions, over before: AdoptableActions) -> Int {
+        var moved = 0
+        for kind in ActionKind.allCases {
+            let new = Self.config(kind, in: after)
+            if new != Self.config(kind, in: before) {
+                setConfig(new, for: kind)
+                moved += 1
+            }
+        }
+        if after.customActions != before.customActions {
+            moved += zip(after.customActions, before.customActions).filter { $0 != $1 }.count
+            customActions = after.customActions
+        }
+        if after.followUpProviderKind != before.followUpProviderKind || after.followUpModel != before.followUpModel {
+            followUpProviderKind = after.followUpProviderKind
+            followUpModel = after.followUpModel
+            moved += 1
+        }
+        return moved
+    }
+
+    private static func config(_ kind: ActionKind, in actions: AdoptableActions) -> ActionConfig {
+        switch kind {
+        case .improve:   return actions.improve
+        case .shorten:   return actions.shorten
+        case .proofread: return actions.proofread
+        case .translate: return actions.translate
+        case .prompt:    return actions.prompt
+        }
     }
 
     // MARK: - Private helpers

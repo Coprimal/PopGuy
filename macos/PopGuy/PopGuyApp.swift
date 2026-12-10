@@ -231,6 +231,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // Show first-launch onboarding once.
         if !settingsStore.hasOnboarded {
             presentOnboarding()
+        } else if !isTestHost {
+            // One-time pass for existing installs (GitHub issue #17): the actions on a
+            // provider that is not set up take the one that is. Not while first-run
+            // onboarding is pending: the wizard points the actions itself, and a later
+            // launch runs the pass (its flag stays unset until then).
+            let store = settingsStore
+            Task { await store.adoptProviderOnLaunchIfNeeded() }
         }
 
         // DEBUG-only QA hook: `--open-settings [--settings-section=<rawValue>]
