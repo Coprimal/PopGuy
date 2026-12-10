@@ -23,10 +23,12 @@ internal enum ProviderMode { Local, Cloud }
 /// The wizard's Set Up a Provider step (macOS OnboardingProviderPage.swift). Local AI downloads the first catalog model
 /// through <see cref="LocalModels"/> (the download outlives the wizard); once it is on disk, the built-ins run it
 /// (OnboardingActions.WithAiActionsOn; first launch only, see <see cref="PointAiActionsAtLocalIfReady"/>, and after a
-/// download started here through <see cref="LocalModels.PendingOnboardingMapId"/>). Cloud API key checks the typed key
-/// with the provider, stores it in Credential Manager (never in the field or the logs; the field shows only a masked
-/// preview of a saved key), then points the matching actions at that provider; a key saved before does the same when
-/// Next leaves the step (<see cref="CommitSavedKey"/>). Lives as long as the wizard: <see cref="Detach"/> when it
+/// download started here, see <see cref="DownloadAsync"/>). Cloud API key checks the typed key with the provider,
+/// stores it in Credential Manager (never in the field or the logs; the field shows only a masked preview of a saved
+/// key), then points the built-ins at that provider; a key saved before does the same when Next leaves the step
+/// (<see cref="CommitSavedKey"/>). The last choice wins for the built-ins; the other actions follow only when not set
+/// up. Which actions are set up is read off the UI thread
+/// (<see cref="ProviderReadinessSnapshot"/>). Lives as long as the wizard: <see cref="Detach"/> when it
 /// closes. UI thread only.
 /// </summary>
 public sealed partial class OnboardingProviderPage : UserControl
@@ -46,6 +48,16 @@ public sealed partial class OnboardingProviderPage : UserControl
     private readonly GgufModel _model = GgufCatalog.All[0];
     private ProviderMode _mode = ProviderMode.Local;
     private bool _detached;
+
+    /// <summary>A <see cref="PointAiActionsAtLocalOnFirstLaunchAsync"/> is under way.</summary>
+    private bool _pointingAtLocal;
+
+    /// <summary>
+    /// The wizard's Local AI download (macOS pendingOnboardingLocalMapID): once that model is on disk, the built-ins run
+    /// it (<see cref="DownloadAsync"/>), even when the wizard closed meanwhile. Shared by every wizard opened, so a Cloud
+    /// API key choice in a later one clears it. In memory only; UI thread.
+    /// </summary>
+    private static string? _pendingLocalMapId;
 
     private readonly (Button Button, Border Card, FontIcon Check) _localChoice;
     private readonly (Button Button, Border Card, FontIcon Check) _cloudChoice;
@@ -211,10 +223,9 @@ public sealed partial class OnboardingProviderPage : UserControl
     {
         if (_mode == mode) return;
         _mode = mode;
-        var models = _services.LocalModels;
         if (mode == ProviderMode.Cloud)
         {
-            models.PendingOnboardingMapId = null;
+            _pendingLocalMapId = null;
         }
         else
         {
@@ -225,7 +236,7 @@ public sealed partial class OnboardingProviderPage : UserControl
             _keyBox.Password = "";
             _keyBox.IsEnabled = true;
             _verifyingPanel.Visibility = Visibility.Collapsed;
-            if (models.ActiveDownloadId == _model.Id) models.PendingOnboardingMapId = _model.Id;
+            if (_services.LocalModels.ActiveDownloadId == _model.Id) _pendingLocalMapId = _model.Id;
         }
         ShowMode();
         PointAiActionsAtLocalIfReady();
@@ -335,13 +346,21 @@ public sealed partial class OnboardingProviderPage : UserControl
         SetNote(_localError, models.Error);
     }
 
+    /// <summary>
+    /// A download started here: once the model is on disk, the built-ins run it (on a replayed guide too) while it is
+    /// still <see cref="_pendingLocalMapId"/>, i.e. no Cloud API key was chosen since.
+    /// </summary>
     private async Task DownloadAsync()
     {
         var models = _services.LocalModels;
+        var id = _model.Id;
         var download = models.DownloadAsync(_model);
         // Set once it started (DownloadAsync does nothing while another download runs).
-        if (models.ActiveDownloadId == _model.Id) models.PendingOnboardingMapId = _model.Id;
+        if (models.ActiveDownloadId == id) _pendingLocalMapId = id;
         await download;
+        if (_pendingLocalMapId != id) return;
+        await PointAiActionsAtLocalAsync(_ => _pendingLocalMapId == id);
+        if (_pendingLocalMapId == id) _pendingLocalMapId = null;
     }
 
     /// <summary>
@@ -352,9 +371,46 @@ public sealed partial class OnboardingProviderPage : UserControl
     {
         var models = _services.LocalModels;
         if (_detached || _mode != ProviderMode.Local || _services.Settings.Current.HasOnboarded) return;
-        if (models.FileState(_model) != LocalModelFile.Installed) return;
-        OnboardingActions.Save(_services.Settings, _services.Log.Write, s => OnboardingActions.WithAiActionsOn(s, ProviderKind.MlxLocal, _model.Id));
+        if (_pointingAtLocal || models.FileState(_model) != LocalModelFile.Installed) return;
+        _ = PointAiActionsAtLocalOnFirstLaunchAsync();
     }
+
+    /// <summary>One at a time: every local models change calls <see cref="PointAiActionsAtLocalIfReady"/>.</summary>
+    private async Task PointAiActionsAtLocalOnFirstLaunchAsync()
+    {
+        _pointingAtLocal = true;
+        try
+        {
+            await PointAiActionsAtLocalAsync(s => !_detached && _mode == ProviderMode.Local && !s.HasOnboarded);
+        }
+        finally
+        {
+            _pointingAtLocal = false;
+        }
+    }
+
+    /// <summary>
+    /// The built-ins run the local model (OnboardingActions.WithAiActionsOn) when <paramref name="chosen"/> still holds
+    /// at the write.
+    /// </summary>
+    private Task PointAiActionsAtLocalAsync(Func<AppSettings, bool> chosen)
+    {
+        var id = _model.Id;
+        return ProviderReadinessSnapshot.AdoptAsync(
+            _services.Settings, _services.Credentials, _services.LocalModels.Downloader, _services.Log.Write,
+            "onboarding local model", ProviderKind.MlxLocal, id,
+            (s, readiness) => chosen(s) ? OnboardingActions.WithAiActionsOn(s, ProviderKind.MlxLocal, id, readiness) : s);
+    }
+
+    /// <summary>
+    /// The built-ins move to <paramref name="kind"/> (OnboardingActions.WithCloudProvider), after its key is in
+    /// Credential Manager, unless Local AI was chosen meanwhile.
+    /// </summary>
+    private Task PointActionsAtCloudAsync(ProviderKind kind, string source) =>
+        ProviderReadinessSnapshot.AdoptAsync(
+            _services.Settings, _services.Credentials, _services.LocalModels.Downloader, _services.Log.Write, source,
+            kind, kind.DefaultModel() ?? "",
+            (s, readiness) => _mode == ProviderMode.Cloud ? OnboardingActions.WithCloudProvider(s, kind, readiness) : s);
 
     // Cloud API key.
 
@@ -418,8 +474,7 @@ public sealed partial class OnboardingProviderPage : UserControl
     internal void CommitSavedKey()
     {
         if (_mode != ProviderMode.Cloud || _verify is not null || _savedHint.Visibility != Visibility.Visible) return;
-        var kind = CloudProvider;
-        OnboardingActions.Save(_services.Settings, _services.Log.Write, s => OnboardingActions.WithCloudProvider(s, kind));
+        _ = PointActionsAtCloudAsync(CloudProvider, "onboarding saved key");
     }
 
     /// <summary>
@@ -468,8 +523,8 @@ public sealed partial class OnboardingProviderPage : UserControl
             _keyPreview.Text = ProviderFeedback.MaskedPreview(key) ?? "";
             _savedHint.Visibility = Visibility.Collapsed;
             _savedLabel.Visibility = Visibility.Visible;
-            _services.LocalModels.PendingOnboardingMapId = null;
-            OnboardingActions.Save(_services.Settings, _services.Log.Write, s => OnboardingActions.WithCloudProvider(s, kind));
+            _pendingLocalMapId = null;
+            _ = PointActionsAtCloudAsync(kind, "onboarding verified key");
         }
         SetNote(_cloudError, error);
         RefreshSaveButton();

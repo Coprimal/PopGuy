@@ -71,7 +71,7 @@ internal sealed class AppServices : IDisposable
             ModelDownloader.DefaultFolder(paths), new HttpClient { Timeout = Timeout.InfiniteTimeSpan });
         var local = new LlamaProvider(model => downloader.ResolvePath(model, Settings.Current.DefaultLocalModelId));
         Providers.Register(ProviderKind.MlxLocal, _ => local);
-        LocalModels = new LocalModels(downloader, local, Settings, log.Write);
+        LocalModels = new LocalModels(downloader, local, Settings, Credentials, log.Write);
         Updates = new UpdateService(Settings, dispatcher, log.Write);
         var engine = new ActionEngine(Providers, ApiKey);
         // Script shells go in their own job, which what a script opens leaves (it outlives PopGuy, as on macOS).

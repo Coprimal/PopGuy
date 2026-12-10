@@ -87,7 +87,17 @@ public partial class App : Application
         }
 
         if (!_services.Settings.Current.HasOnboarded) ShowOnboarding();
+        else if (!_services.Settings.Current.ProviderAdoptionDone) _ = AdoptProviderOnLaunchAsync(_services);
     }
+
+    /// <summary>
+    /// The one-time launch pass of an existing install (GitHub issue #17): the actions on a provider that is not set up
+    /// take the one that is. Not while the first-launch wizard is pending: it points the actions itself, and a later
+    /// launch sets the flag. UI thread.
+    /// </summary>
+    private static Task AdoptProviderOnLaunchAsync(AppServices services) =>
+        ProviderReadinessSnapshot.AdoptOnLaunchAsync(
+            services.Settings, services.Credentials, services.LocalModels.Downloader, services.Log.Write);
 
     /// <summary>A later launch redirected here (any thread, see Program): Settings comes to the front.</summary>
     internal void OnRelaunched()

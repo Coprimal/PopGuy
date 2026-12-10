@@ -60,7 +60,8 @@ public sealed partial class FollowUpPage : Page
         base.OnNavigatedTo(e);
         _services = e.Parameter as AppServices;
         if (_services is null) return;
-        _model = new ActionsViewModel(_services.Settings, _services.Credentials, _services.Providers, _services.Log.Write);
+        _model = new ActionsViewModel(
+            _services.Settings, _services.Credentials, _services.Providers, _services.LocalModels.Downloader, _services.Log.Write);
         ModelBox.Attach(_model, key => (Style)Resources[key]);
     }
 

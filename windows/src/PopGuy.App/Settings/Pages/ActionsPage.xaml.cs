@@ -52,7 +52,7 @@ public sealed partial class ActionsPage : Page
     public ActionsPage()
     {
         InitializeComponent();
-        AddButton.Click += (_, _) => OpenEditor(new CustomAction { Title = "", SystemPrompt = "" });
+        AddButton.Click += (_, _) => OpenNewActionEditor();
         HoverTooltip.SetText(AddButton, "Add action");
         ExportButton.Click += (_, _) => Transfer(ExportAsync);
         HoverTooltip.SetText(ExportButton, "Export custom actions");
@@ -84,8 +84,8 @@ public sealed partial class ActionsPage : Page
         _services = e.Parameter as AppServices;
         if (_services is null || _model is not null) return;
         _model = new ActionsViewModel(
-            _services.Settings, _services.Credentials, _services.Providers, _services.Log.Write,
-            _services.SystemVoices, () => _services.SpeakPreview);
+            _services.Settings, _services.Credentials, _services.Providers, _services.LocalModels.Downloader,
+            _services.Log.Write, _services.SystemVoices, () => _services.SpeakPreview);
         LayoutEditor.Initialize(_model, _services);
     }
 
@@ -187,6 +187,17 @@ public sealed partial class ActionsPage : Page
     private void OnEditRequested(ActionIdentifier id)
     {
         if (_model is not null && ActionsViewModel.Custom(_model.Current, id) is { } action) OpenEditor(action);
+    }
+
+    /// <summary>
+    /// Add action: a bare AI action on Improve's current provider and model (as a Library install), not the static
+    /// default, so it starts on a provider that is set up.
+    /// </summary>
+    private void OpenNewActionEditor()
+    {
+        if (_model is null) return;
+        var improve = _model.Current.ImproveConfig;
+        OpenEditor(new CustomAction { Title = "", SystemPrompt = "", ProviderKind = improve.ProviderKind, Model = improve.Model });
     }
 
     /// <summary>

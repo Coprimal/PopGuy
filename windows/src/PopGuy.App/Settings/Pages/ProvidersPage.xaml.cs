@@ -59,7 +59,8 @@ public sealed partial class ProvidersPage : Page
         base.OnNavigatedTo(e);
         _services = e.Parameter as AppServices;
         if (_services is null || _model is not null) return;
-        _model = new ProvidersViewModel(_services.Settings, _services.Credentials, _services.Providers, _services.Log.Write);
+        _model = new ProvidersViewModel(
+            _services.Settings, _services.Credentials, _services.Providers, _services.LocalModels.Downloader, _services.Log.Write);
         BuildCards(_model);
         BuildLocalCards(_services.LocalModels);
     }
@@ -690,6 +691,7 @@ public sealed partial class ProvidersPage : Page
 
     /// <summary>
     /// Runs the CLI once with the path in the box (an empty one is looked up on the PATH). Cancelled when the page goes.
+    /// A working CLI takes the actions whose provider is not set up.
     /// </summary>
     private async Task VerifyCliAsync(CliCard cli)
     {
@@ -714,6 +716,7 @@ public sealed partial class ProvidersPage : Page
             ShowCliRunning(cli, false);
         }
         ShowCliOutcome(cli, outcome);
+        if (outcome.Kind == CliValidationOutcomeKind.Working) _ = _model.AdoptAsync(cli.Kind, "CLI verified");
     }
 
     private void ShowCliRunning(CliCard cli, bool running)

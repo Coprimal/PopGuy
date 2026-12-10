@@ -7,6 +7,8 @@ using PopGuy.Core.Providers;
 using PopGuy.Core.Secrets;
 using PopGuy.Core.Settings;
 using PopGuy.Core.Speak;
+using PopGuy.LocalLLM;
+using PopGuy.Services;
 
 namespace PopGuy.Settings.ViewModels;
 
@@ -56,21 +58,24 @@ internal sealed class ActionsViewModel
     private readonly SettingsStore _settings;
     private readonly ISecretStore _secrets;
     private readonly ProviderFactory _providers;
+    private readonly ModelDownloader _localModels;
     private readonly Action<string> _log;
     private readonly Func<IReadOnlyList<SystemVoice>>? _systemVoices;
     private readonly Func<SpeakCoordinator>? _speakPreview;
     private Task<IReadOnlyList<SystemVoice>>? _voicesLoad;
     private SpeakCoordinator? _preview;
 
+    /// <param name="localModels">The local model files, read to tell whether an action on a local model is set up.</param>
     /// <param name="systemVoices">The installed system voices (any thread); none when null.</param>
     /// <param name="speakPreview">The Speak card's preview coordinator; no preview when null.</param>
     public ActionsViewModel(
-        SettingsStore settings, ISecretStore secrets, ProviderFactory providers, Action<string> log,
-        Func<IReadOnlyList<SystemVoice>>? systemVoices = null, Func<SpeakCoordinator>? speakPreview = null)
+        SettingsStore settings, ISecretStore secrets, ProviderFactory providers, ModelDownloader localModels,
+        Action<string> log, Func<IReadOnlyList<SystemVoice>>? systemVoices = null, Func<SpeakCoordinator>? speakPreview = null)
     {
         _settings = settings;
         _secrets = secrets;
         _providers = providers;
+        _localModels = localModels;
         _log = log;
         _systemVoices = systemVoices;
         _speakPreview = speakPreview;
@@ -91,6 +96,18 @@ internal sealed class ActionsViewModel
             _log($"settings: {key} not saved, {e.GetType().Name}");
             return false;
         }
+    }
+
+    /// <summary>
+    /// A Model field's Enter, focus loss or loaded-model pick on Ollama or Custom (<c>ModelField</c>):
+    /// that model counts as set up, so the actions whose provider is not set up move to it (GitHub issue #17). Other
+    /// providers, an empty model and Custom without a base URL do nothing. Never throws.
+    /// </summary>
+    public Task AdoptModelAsync(ProviderKind kind, string model)
+    {
+        model = model.Trim();
+        if (kind is not (ProviderKind.Ollama or ProviderKind.Custom) || model.Length == 0) return Task.CompletedTask;
+        return ProviderReadinessSnapshot.AdoptAsync(_settings, _secrets, _localModels, _log, "model set", kind, model);
     }
 
     /// <summary>
