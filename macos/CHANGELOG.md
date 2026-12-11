@@ -15,6 +15,13 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+## [1.5.2] - 2026-12-11
+
+### Fixed
+- PopGuy no longer freezes when the app you were just using is slow or hung (for example Mail with a large message). The menu bar icon, Cmd+; emoji picker and floating toolbar stay responsive: all selection reads through Accessibility now run off the main thread with a time limit.
+- Selecting text in Mail and similar apps no longer stalls PopGuy while it searches the app's accessibility tree; the search is bounded and only runs when you drag-select or double-click.
+- When an app does not answer in time, PopGuy no longer falls back to a simulated Cmd+C, so your clipboard is never touched in that case.
+
 ## [1.5.1] - 2026-12-10
 
 ### Added
