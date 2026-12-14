@@ -1194,9 +1194,9 @@ private struct APIKeysTab: View {
         guard !trimmed.isEmpty else { return nil }
         do {
             try await TTSProviderValidator.validate(kind: kind, apiKey: trimmed, config: settings.ttsConfig(for: kind))
-            keychain.setKey(trimmed, account: kind.keychainAccount)
+            let saved = keychain.setKey(trimmed, account: kind.keychainAccount)
             refreshSavedIndicators()
-            return nil
+            return saved ? nil : "Could not save the API key. Please try again."
         } catch {
             return Self.validationMessage(for: error)
         }
@@ -1212,9 +1212,10 @@ private struct APIKeysTab: View {
             try await ProviderKeyValidator.validate(kind: provider, apiKey: trimmed)
             let saved = keychain.setKey(trimmed, for: provider)
             refreshSavedIndicators()
+            guard saved else { return "Could not save the API key. Please try again." }
             // The actions on a provider that is not set up take this one (GitHub
             // issue #17). Key kinds only: Custom adopts on a model commit instead.
-            if saved, ProviderAdoption.keyKinds.contains(provider) {
+            if ProviderAdoption.keyKinds.contains(provider) {
                 let settings = self.settings
                 Task { await settings.adoptProvider(provider) }
             }

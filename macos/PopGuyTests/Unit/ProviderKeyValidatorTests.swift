@@ -68,33 +68,6 @@ struct ValidatorRequestBuilderTests {
         #expect(req.url?.path.hasSuffix("/models") == true)
     }
 
-    // MARK: - OpenRouter validation request
-
-    @Test("OpenRouter validation request uses Authorization Bearer header")
-    func openRouterValidationRequestUsesBearerAuth() throws {
-        let orBase = try #require(ProviderKind.openRouter.defaultBaseURL)
-        let req = try OpenAIProvider.makeValidationRequest(apiKey: "or-key-xyz", baseURL: orBase)
-        let authHeader = try #require(req.value(forHTTPHeaderField: "Authorization"))
-        #expect(authHeader.hasPrefix("Bearer "))
-        #expect(authHeader.contains("or-key-xyz"))
-    }
-
-    @Test("OpenRouter validation request targets openrouter.ai, NOT api.openai.com")
-    func openRouterValidationRequestTargetsOpenRouter() throws {
-        let orBase = try #require(ProviderKind.openRouter.defaultBaseURL)
-        let req = try OpenAIProvider.makeValidationRequest(apiKey: "or-key", baseURL: orBase)
-        #expect(req.url?.host == "openrouter.ai")
-        #expect(req.url?.host != "api.openai.com")
-    }
-
-    @Test("OpenRouter validation request is GET /models endpoint")
-    func openRouterValidationRequestIsGetModels() throws {
-        let orBase = try #require(ProviderKind.openRouter.defaultBaseURL)
-        let req = try OpenAIProvider.makeValidationRequest(apiKey: "or-key", baseURL: orBase)
-        #expect(req.httpMethod == "GET")
-        #expect(req.url?.path.hasSuffix("/models") == true)
-    }
-
     // MARK: - Custom provider validation request
 
     @Test("Custom provider validation request uses Authorization Bearer header")
@@ -127,5 +100,95 @@ struct ValidatorRequestBuilderTests {
         let customBase = try #require(URL(string: "https://my-llm.example.com/v1/"))
         let req = try OpenAIProvider.makeValidationRequest(apiKey: "custom-key", baseURL: customBase)
         #expect(req.url?.path == "/v1/models")
+    }
+}
+
+// MARK: - OpenRouterKeyValidationTests
+
+/// OpenRouter's GET /models is public (200 for any key), so the key check must
+/// hit the auth-protected GET /key (GitHub issue #19). Driven through `validate`
+/// with MockURLProtocol so the routing is asserted on the real request.
+@Suite("OpenRouterKeyValidation", .serialized)
+struct OpenRouterKeyValidationTests {
+
+    /// Lock-protected capture of the last request the mock received.
+    final class RequestBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _request: URLRequest?
+        var request: URLRequest? {
+            get { lock.withLock { _request } }
+            set { lock.withLock { _request = newValue } }
+        }
+    }
+
+    private static func mockSession() -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        return URLSession(configuration: config)
+    }
+
+    private static func register(host: String, status: Int, box: RequestBox? = nil) {
+        MockURLProtocol.register(host: host) { req in
+            box?.request = req
+            return (MockHTTPResponse(statusCode: status, headers: ["Content-Type": "application/json"]),
+                    Data("{}".utf8))
+        }
+    }
+
+    @Test("OpenRouter key check is GET {base}/key with Bearer auth, default and overridden base")
+    func openRouterValidationHitsKeyEndpoint() async throws {
+        let box = RequestBox()
+        Self.register(host: "openrouter.ai", status: 200, box: box)
+        Self.register(host: "or-override.test", status: 200, box: box)
+        defer {
+            MockHandlerRegistry.shared.unregister(host: "openrouter.ai")
+            MockHandlerRegistry.shared.unregister(host: "or-override.test")
+        }
+
+        try await ProviderKeyValidator.validate(kind: .openRouter, apiKey: "or-key-xyz", session: Self.mockSession())
+        let req = try #require(box.request)
+        #expect(req.httpMethod == "GET")
+        #expect(req.url?.absoluteString == "https://openrouter.ai/api/v1/key")
+        #expect(req.value(forHTTPHeaderField: "Authorization") == "Bearer or-key-xyz")
+
+        try await ProviderKeyValidator.validate(
+            kind: .openRouter, apiKey: "or-key-xyz",
+            baseURL: URL(string: "https://or-override.test/api/v1/"), session: Self.mockSession())
+        #expect(box.request?.url?.absoluteString == "https://or-override.test/api/v1/key")
+    }
+
+    @Test("OpenRouter 402 (no credit) counts as a valid key; 401 still throws")
+    func openRouter402IsValidAnd401Throws() async throws {
+        let host = "or-credit.test"
+        let base = URL(string: "https://\(host)/api/v1")
+        defer { MockHandlerRegistry.shared.unregister(host: host) }
+
+        Self.register(host: host, status: 402)
+        try await ProviderKeyValidator.validate(
+            kind: .openRouter, apiKey: "or-key", baseURL: base, session: Self.mockSession())
+
+        Self.register(host: host, status: 401)
+        await #expect {
+            try await ProviderKeyValidator.validate(
+                kind: .openRouter, apiKey: "or-key", baseURL: base, session: Self.mockSession())
+        } throws: { error in
+            if case ProviderError.httpError(statusCode: 401, _) = error { return true }
+            return false
+        }
+    }
+}
+
+// MARK: - ProviderErrorDescriptionTests
+
+@Suite("ProviderErrorDescription")
+struct ProviderErrorDescriptionTests {
+
+    @Test("HTTP 402 and 429 carry guidance; other statuses stay raw")
+    func httpErrorGuidance() {
+        #expect(ProviderError.httpError(statusCode: 402, body: "{\"error\":\"no credits\"}").errorDescription
+            == "HTTP 402: Out of credits. Add credits to your provider account, or pick a free model (on OpenRouter, a model id that ends in \":free\"). Details: {\"error\":\"no credits\"}")
+        #expect(ProviderError.httpError(statusCode: 429, body: nil).errorDescription
+            == "HTTP 429: Rate limit or quota reached. Wait a moment and try again, or pick a model your plan includes (free tiers often leave out the larger models). Details: (no body)")
+        #expect(ProviderError.httpError(statusCode: 500, body: "boom").errorDescription == "HTTP 500: boom")
     }
 }

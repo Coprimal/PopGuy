@@ -64,6 +64,19 @@ public sealed class ProviderStreamTests
         Assert.DoesNotContain("other-secret-token", error.ToString());
     }
 
+    // ProviderError.httpError's errorDescription (ProviderKeyValidatorTests.swift): 402 and 429 carry guidance.
+    [Fact]
+    public void Http402And429CarryGuidance()
+    {
+        Assert.Equal(
+            "HTTP 402: Out of credits. Add credits to your provider account, or pick a free model (on OpenRouter, a model id that ends in \":free\"). Details: {\"error\":\"no credits\"}",
+            ProviderError.Http(402, "{\"error\":\"no credits\"}").Message);
+        Assert.Equal(
+            "HTTP 429: Rate limit or quota reached. Wait a moment and try again, or pick a model your plan includes (free tiers often leave out the larger models). Details: (no body)",
+            ProviderError.Http(429, null).Message);
+        Assert.Equal("HTTP 500: boom", ProviderError.Http(500, "boom").Message);
+    }
+
     // A redirect would forward the key headers and, for 307/308, the selected text to wherever it points.
     [Fact]
     public async Task RedirectIsNotFollowed()

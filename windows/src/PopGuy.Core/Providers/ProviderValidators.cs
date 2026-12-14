@@ -11,9 +11,9 @@ namespace PopGuy.Core.Providers;
 
 /// <summary>
 /// Checks that an API key authenticates with its provider before it is saved. Each request hits an auth-only endpoint
-/// (model list, usage, language list): no generation or translation tokens are spent.
+/// (model list, usage, language list, OpenRouter's key info): no generation or translation tokens are spent.
 /// <para>
-/// Outcome: returns when the key authenticates (2xx); throws <see cref="ProviderError"/> Http 400/401/403 for an invalid
+/// Outcome: returns when the key authenticates (2xx; for OpenRouter also 402, an authenticated key with no credit); throws <see cref="ProviderError"/> Http 400/401/403 for an invalid
 /// key, Http with another status when the provider is reachable but the key cannot be verified, Transport on
 /// a network failure (not "invalid").
 /// </para>
@@ -42,7 +42,14 @@ public static class ProviderKeyValidator
         if (ValidationRequest(kind, apiKey, baseUrl) is not { } request)
             return;
         // SendAsync throws on a non-2xx response or a network failure; a return means the key authenticated.
-        await (http ?? ProviderHttp.Shared).SendAsync(request, apiKey, ct);
+        try
+        {
+            await (http ?? ProviderHttp.Shared).SendAsync(request, apiKey, ct);
+        }
+        catch (ProviderError error) when (kind == ProviderKind.OpenRouter && error is { Kind: ProviderErrorKind.Http, StatusCode: 402 })
+        {
+            // 402: the key authenticated but the account has no credit left.
+        }
     }
 
     /// <summary>The request that verifies the key, or null when <paramref name="kind"/> has nothing to verify.</summary>
@@ -53,11 +60,16 @@ public static class ProviderKeyValidator
         {
             case ProviderKind.OpenAi:
                 return ModelsRequest(OpenAiBase, apiKey);
-            case ProviderKind.Glm or ProviderKind.OpenRouter:
-                // The OpenAI wire format: GET /models with Bearer auth, at the caller's URL or the fixed endpoint.
-                return ModelsRequest(
-                    baseUrl?.AbsoluteUri ?? (kind == ProviderKind.Glm ? ProviderFactory.GlmBaseUrl : ProviderFactory.OpenRouterBaseUrl),
-                    apiKey);
+            case ProviderKind.Glm:
+                // The OpenAI wire format: GET /models (auth-protected on GLM) with Bearer auth, at the caller's URL or
+                // the fixed endpoint.
+                return ModelsRequest(baseUrl?.AbsoluteUri ?? ProviderFactory.GlmBaseUrl, apiKey);
+            case ProviderKind.OpenRouter:
+                // OpenRouter's GET /models is public (200 for any key): GET /key needs a valid one (issue #19).
+                var root = (baseUrl?.AbsoluteUri ?? ProviderFactory.OpenRouterBaseUrl).TrimEnd('/');
+                request = new HttpRequestMessage(HttpMethod.Get, ProviderValidation.HttpUrl($"{root}/key", root));
+                request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {apiKey}");
+                return request;
             case ProviderKind.Custom:
                 // No fixed URL: only the user-configured endpoint can be verified.
                 return baseUrl is null ? null : ModelsRequest(baseUrl.AbsoluteUri, apiKey);

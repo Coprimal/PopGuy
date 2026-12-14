@@ -131,7 +131,7 @@ extension ProviderKind {
         switch self {
         case .openAI:          return "gpt-6.1-terra"
         case .anthropic:       return "claude-sonnet-5-5"
-        case .gemini:          return "gemini-4-argon"
+        case .gemini:          return "gemini-3.8-flash"
         case .glm:             return "glm-5.3"
         case .openRouter:      return "openai/gpt-6.1-sol"
         case .claudeCLI, .codexCLI, .geminiCLI:
@@ -349,7 +349,14 @@ public nonisolated enum ProviderError: Error, Sendable, LocalizedError {
             return "Transport error: \(msg)"
         case .httpError(let code, let body):
             let snippet = body.map { String($0.prefix(200)) } ?? "(no body)"
-            return "HTTP \(code): \(snippet)"
+            switch code {
+            case 402:
+                return "HTTP 402: Out of credits. Add credits to your provider account, or pick a free model (on OpenRouter, a model id that ends in \":free\"). Details: \(snippet)"
+            case 429:
+                return "HTTP 429: Rate limit or quota reached. Wait a moment and try again, or pick a model your plan includes (free tiers often leave out the larger models). Details: \(snippet)"
+            default:
+                return "HTTP \(code): \(snippet)"
+            }
         case .decodingFailed(let msg):
             return "Decoding failed: \(msg)"
         case .missingOption(let msg):

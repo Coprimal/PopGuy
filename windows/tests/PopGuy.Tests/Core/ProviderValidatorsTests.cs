@@ -60,7 +60,6 @@ public sealed class ProviderValidatorsTests : IDisposable
     [Theory]
     [InlineData(ProviderKind.OpenAi, null, "https://api.openai.com/v1/models")]
     [InlineData(ProviderKind.Glm, null, "https://api.z.ai/api/paas/v4/models")]
-    [InlineData(ProviderKind.OpenRouter, null, "https://openrouter.ai/api/v1/models")]
     [InlineData(ProviderKind.Glm, "https://custom.glm.host/v4", "https://custom.glm.host/v4/models")]
     [InlineData(ProviderKind.Custom, "https://my-llm.example.com/v1", "https://my-llm.example.com/v1/models")]
     [InlineData(ProviderKind.Custom, "https://my-llm.example.com/v1/", "https://my-llm.example.com/v1/models")]
@@ -71,6 +70,32 @@ public sealed class ProviderValidatorsTests : IDisposable
         Assert.Equal(HttpMethod.Get, request.Method);
         Assert.Equal(expected, request.RequestUri!.AbsoluteUri);
         Assert.Equal($"Bearer {Key}", request.Headers.GetValues("Authorization").Single());
+    }
+
+    // OpenRouter's GET /models is public (200 for any key): its key check is the auth-protected GET /key (issue #19).
+    [Theory]
+    [InlineData(null, "https://openrouter.ai/api/v1/key")]
+    [InlineData("https://or-override.test/api/v1/", "https://or-override.test/api/v1/key")]
+    public void OpenRouterKeyCheckIsGetKeyWithBearer(string? baseUrl, string expected)
+    {
+        using var request = ProviderKeyValidator.ValidationRequest(
+            ProviderKind.OpenRouter, Key, baseUrl is null ? null : new Uri(baseUrl))!;
+
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal(expected, request.RequestUri!.AbsoluteUri);
+        Assert.Equal($"Bearer {Key}", request.Headers.GetValues("Authorization").Single());
+    }
+
+    [Fact]
+    public async Task OpenRouterNoCreditIsAValidKey()
+    {
+        // 402: the key authenticated but the account has no credit.
+        var handler = new FakeHttpHandler(HttpStatusCode.PaymentRequired, """{"error":{"code":402}}""");
+
+        await ProviderKeyValidator.ValidateAsync(
+            ProviderKind.OpenRouter, Key, http: new ProviderHttp(handler), ct: TestContext.Current.CancellationToken);
+
+        Assert.Single(handler.Requests);
     }
 
     [Fact]

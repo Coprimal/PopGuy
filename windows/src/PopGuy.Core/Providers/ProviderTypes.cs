@@ -82,7 +82,14 @@ public sealed class ProviderError : Exception
     public static ProviderError Http(int statusCode, string? body)
     {
         var snippet = string.IsNullOrEmpty(body) ? "(no body)" : Prefix(body, HttpBodySnippetLength);
-        return new(ProviderErrorKind.Http, $"HTTP {statusCode}: {snippet}", statusCode);
+        // 402 and 429 are HTTP statuses (a CLI exit code is not expected to be either).
+        var message = statusCode switch
+        {
+            402 => $"HTTP 402: Out of credits. Add credits to your provider account, or pick a free model (on OpenRouter, a model id that ends in \":free\"). Details: {snippet}",
+            429 => $"HTTP 429: Rate limit or quota reached. Wait a moment and try again, or pick a model your plan includes (free tiers often leave out the larger models). Details: {snippet}",
+            _ => $"HTTP {statusCode}: {snippet}",
+        };
+        return new(ProviderErrorKind.Http, message, statusCode);
     }
 
     public static ProviderError DecodingFailed(string message) =>

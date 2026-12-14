@@ -3,11 +3,12 @@
 //
 // Verifies an API key against its provider before it is saved to the Keychain.
 // Each provider exposes a lightweight `makeValidationRequest` that hits an
-// auth-only endpoint (model list / usage / language list) — no generation or
-// translation tokens are consumed.
+// auth-only endpoint (model list / usage / language list / OpenRouter's key
+// info) — no generation or translation tokens are consumed.
 //
 // Outcome contract:
-//   • returns normally  → the key authenticates (HTTP 2xx)
+//   • returns normally  → the key authenticates (HTTP 2xx; for OpenRouter also
+//                         402, an authenticated key with no credit)
 //   • throws ProviderError.httpError(401/403) → the key is invalid
 //   • throws ProviderError.httpError(other)   → reachable but not verifiable
 //   • throws ProviderError.transport          → network failure (not "invalid")
@@ -66,17 +67,40 @@ nonisolated enum ProviderKeyValidator {
             // Delegate to GeminiProvider which knows the correct endpoint and auth.
             // A caller-supplied baseURL is intentionally ignored here.
             request = try GeminiProvider.makeValidationRequest(apiKey: apiKey)
-        case .glm, .openRouter:
-            // OpenAI-wire-compatible providers: validate by hitting GET /models with
-            // Bearer auth. Prefer an explicit caller-supplied baseURL; fall back to
-            // the provider's known fixed endpoint.
+        case .glm:
+            // OpenAI-wire-compatible: GLM's GET /models is auth-protected, so it
+            // verifies the key. Prefer an explicit caller-supplied baseURL; fall
+            // back to the provider's known fixed endpoint.
             guard let endpoint = baseURL ?? kind.defaultBaseURL else { return }
             request = try OpenAIProvider.makeValidationRequest(apiKey: apiKey, baseURL: endpoint)
+        case .openRouter:
+            // OpenRouter's GET /models is public (200 for any key), so verify with
+            // GET /key, which needs a valid key (GitHub issue #19).
+            guard let endpoint = baseURL ?? kind.defaultBaseURL else { return }
+            request = try makeOpenRouterKeyRequest(apiKey: apiKey, baseURL: endpoint)
         }
 
         let client = HTTPClient(session: session)
         // rawData throws ProviderError.httpError on non-2xx and .transport on
         // a non-HTTP response; a 2xx return value means the key authenticated.
-        _ = try await client.rawData(for: request)
+        do {
+            _ = try await client.rawData(for: request)
+        } catch ProviderError.httpError(statusCode: 402, _) where kind == .openRouter {
+            // 402: the key authenticated but the account has no credit left.
+            return
+        }
+    }
+
+    /// GET {base}/key with Bearer auth (base trailing slashes stripped, as for /models).
+    private static func makeOpenRouterKeyRequest(apiKey: String, baseURL: URL) throws -> URLRequest {
+        var base = baseURL.absoluteString
+        while base.hasSuffix("/") { base.removeLast() }
+        guard let url = URL(string: "\(base)/key") else {
+            throw ProviderError.transport("Invalid base URL: \(base)")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        return req
     }
 }

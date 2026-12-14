@@ -139,7 +139,7 @@ public static class ProviderKindExtensions
     {
         ProviderKind.OpenAi => "gpt-6.1-terra",
         ProviderKind.Anthropic => "claude-sonnet-5-5",
-        ProviderKind.Gemini => "gemini-4-argon",
+        ProviderKind.Gemini => "gemini-3.8-flash",
         ProviderKind.Glm => "glm-5.3",
         ProviderKind.OpenRouter => "openai/gpt-6.1-sol",
         ProviderKind.ClaudeCli or ProviderKind.CodexCli or ProviderKind.GeminiCli => kind.CuratedModels()[0],
