@@ -159,6 +159,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // the preview host. The env var is only set while previewing.
         if ProcessInfo.processInfo.environment["XCODE_RUNNING_FOR_PREVIEWS"] == "1" { return }
 
+        let isTestHost = Self.isUnitTestHost
+        // First, so any later launch failure lands after the launch line.
+        if !isTestHost { beginDiagnosticsSession() }
+
         // Apply the app theme before any window or panel is shown, and on every
         // change. The DEBUG `--appearance=` QA flag (below) takes priority.
         if !Self.hasDebugAppearanceOverride {
@@ -174,7 +178,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         // (stat + meta read per dictionary) once every dictionary is converted.
         // Skipped when the app is the unit-test host so tests never rewrite the
         // user's real index files.
-        let isTestHost = ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
         let babylonDictionaries = isTestHost ? [] : settingsStore.babylonDictionaries
         Task(priority: .utility) {
             for dictionary in babylonDictionaries {
@@ -296,9 +299,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         #endif
     }
 
+    /// True when the app runs as the XCTest host; tests must not write the
+    /// diagnostics log, the session marker or other user files.
+    private static var isUnitTestHost: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    /// True once `beginDiagnosticsSession` ran, so termination writes the exit
+    /// line and removes the marker only for a session that wrote them (never
+    /// for the unit-test host or a SwiftUI Preview).
+    private var diagnosticsSessionBegun = false
+
+    /// Writes the session marker and the launch line, plus a line when the
+    /// previous run left its marker behind. Synchronous, no Task hop.
+    private func beginDiagnosticsSession() {
+        diagnosticsSessionBegun = true
+        let previousStart = SessionMarker().begin(now: Date())
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "unknown"
+        let build = info?["CFBundleVersion"] as? String ?? "unknown"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        // Current trusted state only: never asks for the Accessibility prompt.
+        let accessibility = axPermission.isTrusted ? "granted" : "missing"
+        DiagnosticsLog.shared.log(
+            "app",
+            "launch v\(version) (\(build)), macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion), "
+                + "\(DiagnosticsSnapshot.processArch), accessibility \(accessibility)"
+        )
+        if let previousStart {
+            // `.distantPast`: the marker was left behind but its start time is unknown.
+            let started = previousStart == .distantPast
+                ? "start time unknown"
+                : "started \(DiagnosticsFormat.iso8601(previousStart))"
+            DiagnosticsLog.shared.log("app", "previous run did not exit cleanly (\(started))")
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         composerController?.applicationWillTerminate()
         followUpPanelController?.closeAll()
+        // Synchronous (no Task hop): the process exits right after this returns.
+        if diagnosticsSessionBegun {
+            DiagnosticsLog.shared.log("app", "exit")
+            SessionMarker().end()
+        }
     }
 
     // MARK: - Onboarding
@@ -1032,7 +1076,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let view = SettingsView(settings: settingsStore, keychain: keychainManager, history: historyStore, navigator: settingsNavigator, updater: updater, screenRecordingPermission: screenRecordingPermission, onReplayOnboarding: { [weak self] in self?.presentOnboarding() })
+            let view = SettingsView(settings: settingsStore, keychain: keychainManager, history: historyStore, navigator: settingsNavigator, updater: updater, screenRecordingPermission: screenRecordingPermission, accessibilityPermission: axPermission, onReplayOnboarding: { [weak self] in self?.presentOnboarding() })
             let hosting = NSHostingController(rootView: view)
             let window = NSWindow(contentViewController: hosting)
             window.title = "PopGuy Settings"

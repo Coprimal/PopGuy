@@ -101,6 +101,7 @@ struct SettingsView: View {
     @ObservedObject var navigator: SettingsNavigator
     @ObservedObject var updater: UpdaterController
     @ObservedObject var screenRecordingPermission: ScreenRecordingPermission
+    let accessibilityPermission: AccessibilityPermission
     let onReplayOnboarding: () -> Void
 
     /// When non-nil, the Add/Edit Action modal covers the whole window. Lifted
@@ -455,7 +456,7 @@ struct SettingsView: View {
                         TerminalComposerView(settings: settings, shellSetupConfirmation: $shellSetupConfirmation)
                     case .emojiPicker:
                         EmojiPickerSettingsView(settings: settings)
-                    case .about:      AboutView(updater: updater)
+                    case .about:      AboutView(updater: updater, settings: settings, accessibilityPermission: accessibilityPermission, screenRecordingPermission: screenRecordingPermission)
                     case .general, .providers, .actions, .history, .triggers, .appearance, .ignoredApps:
                         EmptyView() // built above
                     }
@@ -3013,6 +3014,7 @@ private struct KeyEntryRow: View {
         navigator: SettingsNavigator(),
         updater: UpdaterController(),
         screenRecordingPermission: ScreenRecordingPermission(),
+        accessibilityPermission: AccessibilityPermission(),
         onReplayOnboarding: {}
     )
     .frame(width: 740, height: 480)
