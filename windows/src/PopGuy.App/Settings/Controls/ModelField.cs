@@ -2,6 +2,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using PopGuy.Controls;
 using PopGuy.Core.Actions;
 using PopGuy.Core.Providers;
@@ -17,7 +18,8 @@ namespace PopGuy.Settings.Controls;
 /// outcome shows for 1 s, and a notice with a one-click replacement when the text is a deprecated id
 /// (<see cref="ModelDeprecations"/>). Providers with a list endpoint (<see cref="ProviderKindExtensions.ListsModels"/>)
 /// get "Load models" instead of suggestions: the loaded ids sit in <see cref="ModelListCache.Shared"/>, shared by every
-/// field of the provider, and show in an "N models" menu; a caption under the row keeps the load's error or note until
+/// field of the provider, and show in an "N models" flyout with a search box (fuzzy, ranked by <see cref="ModelSearch"/>;
+/// Up/Down move the selection, Enter picks it, the top match by default); a caption under the row keeps the load's error or note until
 /// the next load or a provider change. The text is handed to <see cref="Committed"/> 500 ms after the last keystroke, on
 /// Enter, when a suggestion is picked and when the box loses focus. Enter, a focus loss after typing and a loaded-model
 /// pick also mark an Ollama or Custom model as chosen (<see cref="ModelChosen"/>, not the keystroke debounce). Styles come from the
@@ -33,6 +35,17 @@ public sealed partial class ModelField : UserControl
     private readonly Button _suggestions = new() { Padding = new Thickness(8, 6, 8, 6) };
     private readonly TextBlock _suggestionsTitle = new() { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly MenuFlyout _suggestionMenu = new();
+    private readonly Flyout _loadedFlyout = new() { Placement = FlyoutPlacementMode.Bottom };
+    private readonly TextBox _loadedSearch = new() { PlaceholderText = "Search models…", Width = 340 };
+    private readonly ListView _loadedList = new()
+    {
+        Width = 340, IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.Single,
+    };
+    private readonly TextBlock _loadedNone = new()
+    {
+        Text = "No matching models", HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+    };
     private readonly Button _load = new() { Visibility = Visibility.Collapsed };
     private readonly TextBlock _loadTitle = new() { Text = "Load models" };
     private readonly ProgressRing _loadRing = new() { Width = 16, Height = 16, IsActive = false, Visibility = Visibility.Collapsed };
@@ -60,6 +73,9 @@ public sealed partial class ModelField : UserControl
     private Func<string, Style>? _style;
     private ProviderKind _kind;
     private IReadOnlyList<string> _shownSuggestions = [];
+
+    /// <summary>The loaded ids the open flyout filters (taken when it opens).</summary>
+    private IReadOnlyList<string> _loadedModels = [];
     private DispatcherQueueTimer? _saveTimer;
     private DispatcherQueueTimer? _dismissTimer;
     private CancellationTokenSource? _checkRun;
@@ -69,9 +85,6 @@ public sealed partial class ModelField : UserControl
 
     /// <summary>Subscribed to <see cref="ModelListCache.Changed"/> (from Loaded until Unloaded or Release).</summary>
     private bool _listening;
-
-    /// <summary>The menu holds loaded ids (built on its Opening), not the suggestions of <see cref="_shownSuggestions"/>.</summary>
-    private bool _menuHoldsLoadedModels;
 
     /// <summary>The box is being set from the settings: its change events are not the user's.</summary>
     private bool _syncing;
@@ -91,7 +104,7 @@ public sealed partial class ModelField : UserControl
         suggestionsContent.Children.Add(new FontIcon { FontSize = 12, Glyph = "\uE70D", VerticalAlignment = VerticalAlignment.Center });
         _suggestions.Content = suggestionsContent;
         _suggestions.Flyout = _suggestionMenu;
-        _suggestionMenu.Opening += (_, _) => FillLoadedModelsMenu();
+        BuildLoadedFlyout();
         ShowSuggestionsIdentity(loadable: false);
 
         // The title keeps the button's width while the ring shows over it.
@@ -221,9 +234,8 @@ public sealed partial class ModelField : UserControl
     {
         // The local model's ids come from its catalog, which Core cannot see.
         var suggestions = kind == ProviderKind.MlxLocal ? LocalModelIds : kind.CuratedModels();
-        if (_menuHoldsLoadedModels || !suggestions.SequenceEqual(_shownSuggestions))
+        if (!suggestions.SequenceEqual(_shownSuggestions))
         {
-            _menuHoldsLoadedModels = false;
             _shownSuggestions = suggestions;
             _suggestionMenu.Items.Clear();
             foreach (var id in suggestions)
@@ -381,10 +393,14 @@ public sealed partial class ModelField : UserControl
 
     // Load models (macOS ModelField.loadModels).
 
-    /// <summary>The menu button: a chevron with "Suggested models", or "N models" with "Loaded models" for a loadable provider.</summary>
+    /// <summary>
+    /// The menu button: a chevron with "Suggested models" (the suggestion menu), or "N models" with "Loaded models" (the
+    /// searchable flyout) for a loadable provider.
+    /// </summary>
     private void ShowSuggestionsIdentity(bool loadable)
     {
         var name = loadable ? "Loaded models" : "Suggested models";
+        _suggestions.Flyout = loadable ? _loadedFlyout : _suggestionMenu;
         _suggestionsTitle.Visibility = loadable ? Visibility.Visible : Visibility.Collapsed;
         AutomationProperties.SetName(_suggestions, name);
         HoverTooltip.SetText(_suggestions, name);
@@ -399,25 +415,88 @@ public sealed partial class ModelField : UserControl
         _suggestions.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    /// <summary>The loaded ids, built when the menu opens (lists can hold 2000 ids); the current id is checked.</summary>
-    private void FillLoadedModelsMenu()
+    /// <summary>The search box above the list of loaded ids; the list is virtualized (lists can hold 2000 ids).</summary>
+    private void BuildLoadedFlyout()
     {
-        if (!_kind.ListsModels()) return;
-        var models = _model?.LoadedModels(_kind) ?? [];
-        var current = _box.Text.Trim();
-        _suggestionMenu.Items.Clear();
-        _menuHoldsLoadedModels = true;
-        foreach (var id in models)
+        AutomationProperties.SetName(_loadedSearch, "Search models");
+        AutomationProperties.SetName(_loadedList, "Loaded models");
+        var listArea = new Grid();
+        listArea.Children.Add(_loadedList);
+        listArea.Children.Add(_loadedNone);
+        var content = new StackPanel { Spacing = 8 };
+        content.Children.Add(_loadedSearch);
+        content.Children.Add(listArea);
+        _loadedFlyout.Content = content;
+
+        _loadedFlyout.Opening += (_, _) => FillLoadedModels();
+        _loadedFlyout.Opened += (_, _) =>
         {
-            var item = new MenuFlyoutItem { Text = id };
-            if (id == current) item.Icon = new FontIcon { Glyph = "\uE73E" };
-            item.Click += (_, _) =>
+            _loadedSearch.Focus(FocusState.Programmatic);
+            // Laid out now: Opening's scroll may have run before the list had a size.
+            if (_loadedList.SelectedItem is { } selected) _loadedList.ScrollIntoView(selected);
+        };
+        // A blank search (also the reset on opening) selects the current id, a query its top match.
+        _loadedSearch.TextChanged += (_, _) => FilterLoadedModels(selectTop: _loadedSearch.Text.Trim().Length > 0);
+        _loadedSearch.PreviewKeyDown += (_, e) =>
+        {
+            switch (e.Key)
             {
-                SetAndCommit(id);
-                ModelChosen();
-            };
-            _suggestionMenu.Items.Add(item);
-        }
+                case VirtualKey.Down:
+                    MoveLoadedSelection(1);
+                    break;
+                case VirtualKey.Up:
+                    MoveLoadedSelection(-1);
+                    break;
+                case VirtualKey.Enter:
+                    if (_loadedList.SelectedItem is string id) PickLoadedModel(id);
+                    break;
+                default:
+                    return;
+            }
+            e.Handled = true;
+        };
+        _loadedList.ItemClick += (_, e) =>
+        {
+            if (e.ClickedItem is string id) PickLoadedModel(id);
+        };
+    }
+
+    /// <summary>Opening: the shared list, the search cleared, the current id selected and in view.</summary>
+    private void FillLoadedModels()
+    {
+        _loadedModels = _model?.LoadedModels(_kind) ?? [];
+        // Sized for the whole list, so the flyout keeps its height while filtering.
+        _loadedList.Height = Math.Min(_loadedModels.Count * 40, 320);
+        _loadedNone.Height = _loadedList.Height;
+        _loadedSearch.Text = "";
+        FilterLoadedModels(selectTop: false);
+    }
+
+    /// <summary>The ids matching the search; <paramref name="selectTop"/> selects the top match, else the current id.</summary>
+    private void FilterLoadedModels(bool selectTop)
+    {
+        var matches = ModelSearch.Filter(_loadedModels, _loadedSearch.Text);
+        _loadedList.ItemsSource = matches;
+        _loadedNone.Visibility = matches.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (matches.Count == 0) return;
+        var current = _box.Text.Trim();
+        _loadedList.SelectedIndex = selectTop || !matches.Contains(current) ? 0 : matches.ToList().IndexOf(current);
+        _loadedList.ScrollIntoView(_loadedList.SelectedItem);
+    }
+
+    private void MoveLoadedSelection(int step)
+    {
+        var count = _loadedList.Items.Count;
+        if (count == 0) return;
+        _loadedList.SelectedIndex = Math.Clamp(_loadedList.SelectedIndex + step, 0, count - 1);
+        _loadedList.ScrollIntoView(_loadedList.SelectedItem);
+    }
+
+    private void PickLoadedModel(string id)
+    {
+        _loadedFlyout.Hide();
+        SetAndCommit(id);
+        ModelChosen();
     }
 
     private void StartListening()

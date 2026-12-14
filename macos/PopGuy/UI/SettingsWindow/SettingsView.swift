@@ -2003,6 +2003,9 @@ struct ModelField: View {
     /// Caption under the row after a load; stays until the next load or a provider change.
     @State private var loadCaption: LoadCaption? = nil
 
+    /// The searchable "N models" popover is open.
+    @State private var showsLoadedModels: Bool = false
+
     private enum LoadCaption: Equatable {
         case error(String)
         case note(String)
@@ -2082,6 +2085,7 @@ struct ModelField: View {
             cancelModelLoad()
             loadCaption = nil
             typedSinceFocusLoss = false
+            showsLoadedModels = false
         }
         .onDisappear { cancelModelLoad() }
         .onChange(of: model) { _ in
@@ -2290,27 +2294,25 @@ struct ModelField: View {
         }
     }
 
-    /// Capsule menu of the loaded ids; a plain Menu (not a Picker) so a typed
-    /// id outside the list needs no tag.
+    /// Capsule trigger of the loaded ids, drawn like the Settings menus; opens a
+    /// searchable popover (a Menu cannot hold a search field, and lists run to
+    /// hundreds of ids). A typed id outside the list stays valid.
     private func loadedModelsMenu(_ models: [String]) -> some View {
         let title = models.count == 1 ? "1 model" : "\(models.count) models"
-        return Menu {
-            ForEach(models, id: \.self) { id in
-                Button {
-                    model = id
-                    adoptCommittedModel(id)
-                } label: {
-                    if id == model {
-                        Label(id, systemImage: "checkmark")
-                    } else {
-                        Text(id)
-                    }
-                }
-            }
+        return Button {
+            showsLoadedModels.toggle()
         } label: {
             SettingsInlineMenuLabel(title: title)
         }
-        .settingsMenuCapsule(height: 24, horizontalPadding: 12, outlined: false)
+        .buttonStyle(BottomBarButtonStyle(height: 24, horizontalPadding: 12, menu: true))
+        .fixedSize()
+        .popover(isPresented: $showsLoadedModels, arrowEdge: .bottom) {
+            LoadedModelsPopover(models: models, current: model) { id in
+                showsLoadedModels = false
+                model = id
+                adoptCommittedModel(id)
+            }
+        }
         .accessibilityLabel("Loaded models")
         .accessibilityValue(title)
     }
