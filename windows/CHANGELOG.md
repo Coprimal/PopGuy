@@ -9,6 +9,16 @@ Before 1.4.0 Windows had its own versions (0.1.0).
 
 ## [Unreleased]
 
+## [1.5.3] - 2026-12-14
+
+### Added
+- Diagnostics log: PopGuy now keeps a local log of errors (failed AI requests, text capture problems, hotkey and clipboard issues, cloud speech failures). About has a new section to view it and export it for a bug report. The log stays on your PC and is never sent anywhere.
+- Settings: the model field now has fuzzy search over the loaded models list, so you can find a model by typing part of its name.
+
+### Fixed
+- OpenRouter API keys are now verified against the key endpoint, so valid keys are no longer rejected.
+- Gemini now defaults to a free-tier model.
+
 ## [1.5.2] - 2026-12-11
 
 ### Changed

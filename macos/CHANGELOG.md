@@ -15,6 +15,16 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+## [1.5.3] - 2026-12-14
+
+### Added
+- Diagnostics log: PopGuy now keeps a local log of errors (failed AI requests, text capture problems, permission issues, update and speech failures). About has a new card to view it and export it for a bug report. The log stays on your Mac and is never sent anywhere.
+- Settings: the loaded models list now has fuzzy search, so you can find a model by typing part of its name.
+
+### Fixed
+- OpenRouter API keys are now verified against the key endpoint, so valid keys are no longer rejected.
+- Gemini now defaults to a free-tier model.
+
 ## [1.5.2] - 2026-12-11
 
 ### Fixed
