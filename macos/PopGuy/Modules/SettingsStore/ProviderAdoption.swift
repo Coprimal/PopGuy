@@ -178,6 +178,16 @@ nonisolated enum ProviderAdoption {
 
     // MARK: Onboarding wizard
 
+    /// The model a wizard commit uses: `verifiedModel` (the key verified on this step)
+    /// when known; else, for a key saved earlier, the model Improve already has on
+    /// `kind`, so a free-tier OpenRouter key stays on the free router (GitHub issue
+    /// #19); else nil (the kind's default).
+    static func wizardModel(_ actions: AdoptableActions, kind: ProviderKind, verifiedModel: String?) -> String? {
+        if let verifiedModel { return verifiedModel }
+        let improve = actions.improve
+        return improve.providerKind == kind && !improve.model.isEmpty ? improve.model : nil
+    }
+
     /// The wizard's explicit choice, so the last choice wins: an AI provider takes
     /// Improve, Shorten, Proofread, Prompt, and Translate when Translate uses a model,
     /// wherever they are; DeepL and Google Translate take Translate (keeping its model).

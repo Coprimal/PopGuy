@@ -1210,15 +1210,16 @@ private struct APIKeysTab: View {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         do {
-            try await ProviderKeyValidator.validate(kind: provider, apiKey: trimmed)
+            let tier = try await ProviderKeyValidator.validate(kind: provider, apiKey: trimmed)
             let saved = keychain.setKey(trimmed, for: provider)
             refreshSavedIndicators()
             guard saved else { return "Could not save the API key. Please try again." }
             // The actions on a provider that is not set up take this one (GitHub
             // issue #17). Key kinds only: Custom adopts on a model commit instead.
+            // A free-tier OpenRouter key starts on a free model (issue #19).
             if ProviderAdoption.keyKinds.contains(provider) {
                 let settings = self.settings
-                Task { await settings.adoptProvider(provider) }
+                Task { await settings.adoptProvider(provider, model: tier.adoptionModel(for: provider)) }
             }
             return nil
         } catch {

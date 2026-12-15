@@ -131,6 +131,9 @@ public static class ProviderKindExtensions
         _ => [],
     };
 
+    /// <summary>OpenRouter's router to a free model: where a free-tier account's new key starts (issue #19).</summary>
+    public const string OpenRouterFreeModel = "openrouter/free";
+
     /// <summary>
     /// ProviderKind.defaultModel: the model used for fresh installs, onboarding, Follow-up and the Model field's
     /// placeholder. Null for the kinds without one (Ollama, Custom, translation services, local).

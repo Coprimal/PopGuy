@@ -216,6 +216,22 @@ struct AXReadWorkerTests {
         #expect(text == "hello")
     }
 
+    /// AppKit answers AX calls to PopGuy's own process on the calling thread
+    /// and may call @MainActor delegates (the status menu's menuNeedsUpdate),
+    /// so a read of PopGuy's own pid must run on the main thread (GitHub issue #19).
+    @Test("a read of PopGuy's own pid runs its job on the main thread")
+    func ownPidReadRunsOnMainThread() async {
+        let worker = AXReadWorker()
+        let result = await worker.read(pid: ProcessInfo.processInfo.processIdentifier, deadline: .seconds(1)) {
+            Thread.isMainThread
+        }
+        guard case .value(let ranOnMain) = result else {
+            Issue.record("expected .value, got \(result)")
+            return
+        }
+        #expect(ranOnMain)
+    }
+
     // MARK: - Helpers
 
     /// Polls `condition` on the main actor until it holds (1 s cap).

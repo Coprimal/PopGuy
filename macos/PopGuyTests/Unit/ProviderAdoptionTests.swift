@@ -156,4 +156,18 @@ struct ProviderAdoptionTests {
         movedKeyless.model = "claude-sonnet-5-5"
         #expect(after.customActions == [movedKeyless, onCLI])
     }
+
+    /// A saved key committed again (leaving the step, re-choosing Cloud) with no
+    /// verified tier keeps the model the built-ins already have on that provider,
+    /// so a free-tier OpenRouter key stays on the free router (GitHub issue #19).
+    @Test("saved-key wizard model: verified model, else Improve's model on the same kind, else nil")
+    func savedKeyWizardModel() {
+        var onFree = Self.defaults()
+        onFree.improve = Self.config(.improve, .openRouter, "openrouter/free")
+
+        #expect(ProviderAdoption.wizardModel(onFree, kind: .openRouter, verifiedModel: nil) == "openrouter/free")
+        #expect(ProviderAdoption.wizardModel(onFree, kind: .openRouter, verifiedModel: "x/y") == "x/y")
+        #expect(ProviderAdoption.wizardModel(onFree, kind: .anthropic, verifiedModel: nil) == nil)
+        #expect(ProviderAdoption.wizardModel(Self.defaults(), kind: .openRouter, verifiedModel: nil) == nil)
+    }
 }

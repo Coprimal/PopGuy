@@ -67,9 +67,14 @@ nonisolated enum AXReadPriority: Int, Sendable, Comparable {
 ///   actor (no locks); job results hop back to the main actor.
 ///
 /// The main thread never waits synchronously on the queue (no sync dispatch,
-/// no semaphores). A job may read PopGuy's own Accessibility tree, which is
-/// answered on the main thread: waiting on main for such a job would
-/// deadlock.
+/// no semaphores).
+///
+/// A job for PopGuy's own pid (its Settings or Composer window in front) runs
+/// at once on the main actor, never on the queue: AppKit answers AX calls to
+/// its own process in-process, on the calling thread, and may call @MainActor
+/// code there (reading the status menu's children runs its delegate's
+/// menuNeedsUpdate), which traps off the main thread (GitHub issue #19).
+/// That read is no IPC, so it cannot hang on another app.
 @MainActor
 final class AXReadWorker {
     static let shared = AXReadWorker()
@@ -108,7 +113,8 @@ final class AXReadWorker {
 
     init() {}
 
-    /// Runs `job` on the worker queue and returns its result, unless the
+    /// Runs `job` on the worker queue (PopGuy's own pid: at once on the main
+    /// actor, see the type's doc) and returns its result, unless the
     /// deadline passes first (`.timedOut`), a newer request for the same pid
     /// replaces this one while it waits (`.superseded`), or the calling Task
     /// is cancelled (`.superseded`).
@@ -124,6 +130,7 @@ final class AXReadWorker {
         _ job: @escaping @Sendable () -> T
     ) async -> AXRead<T> {
         if Task.isCancelled { return .superseded }
+        if pid == ProcessInfo.processInfo.processIdentifier { return .value(job()) }
         let id = nextID
         nextID &+= 1
         let due = ContinuousClock.now.advanced(by: deadline)

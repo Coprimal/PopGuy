@@ -1680,15 +1680,18 @@ final class SettingsStore: ObservableObject {
 
     /// The onboarding wizard's explicit choice (`ProviderAdoption.adoptWizardChoice`):
     /// the built-ins move to `kind` wherever they are; custom actions and an explicit
-    /// Follow-up provider follow only when not set up. `model` as in `adoptProvider`.
+    /// Follow-up provider follow only when not set up. `model` as in `adoptProvider`;
+    /// nil keeps the model the built-ins already have on `kind` (`ProviderAdoption.wizardModel`).
     /// Writes nothing unless `stillChosen()` holds at the write (the wizard's last
     /// choice wins over a stale one) and `kind` is ready in the snapshot.
     func adoptProviderFromOnboarding(
         _ kind: ProviderKind, model: String? = nil, stillChosen: () -> Bool
     ) async {
-        guard let model = Self.adoptionModel(kind, model) else { return }
+        guard Self.adoptionModel(kind, model) != nil else { return }
         await adopt(trigger: "onboarding") { actions, readiness in
-            guard stillChosen(), readiness.isReady(kind, model: model) else { return actions }
+            let wizardModel = ProviderAdoption.wizardModel(actions, kind: kind, verifiedModel: model)
+            guard let model = Self.adoptionModel(kind, wizardModel),
+                  stillChosen(), readiness.isReady(kind, model: model) else { return actions }
             return ProviderAdoption.adoptWizardChoice(actions, kind: kind, model: model, readiness: readiness)
         }
     }

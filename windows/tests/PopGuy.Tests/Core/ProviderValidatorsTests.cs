@@ -98,6 +98,31 @@ public sealed class ProviderValidatorsTests : IDisposable
         Assert.Single(handler.Requests);
     }
 
+    // A free-tier OpenRouter account (never bought credits, or none left: 402) starts on the free router (issue #19).
+    [Theory]
+    [InlineData(HttpStatusCode.OK, """{"data":{"is_free_tier":true}}""", ProviderKeyTier.OpenRouterFree)]
+    [InlineData(HttpStatusCode.PaymentRequired, "{}", ProviderKeyTier.OpenRouterFree)]
+    [InlineData(HttpStatusCode.OK, """{"data":{"is_free_tier":false}}""", ProviderKeyTier.Standard)]
+    [InlineData(HttpStatusCode.OK, "{}", ProviderKeyTier.Standard)]
+    [InlineData(HttpStatusCode.OK, "not json", ProviderKeyTier.Standard)]
+    public async Task OpenRouterKeyTierFollowsIsFreeTier(HttpStatusCode status, string body, ProviderKeyTier expected)
+    {
+        var handler = new FakeHttpHandler(status, body);
+
+        var tier = await ProviderKeyValidator.ValidateAsync(
+            ProviderKind.OpenRouter, Key, http: new ProviderHttp(handler), ct: TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, tier);
+    }
+
+    [Fact]
+    public void KeyTierAdoptionModel()
+    {
+        Assert.Equal("openrouter/free", ProviderKeyTier.OpenRouterFree.AdoptionModel(ProviderKind.OpenRouter));
+        Assert.Equal(ProviderKind.OpenRouter.DefaultModel(), ProviderKeyTier.Standard.AdoptionModel(ProviderKind.OpenRouter));
+        Assert.Equal(ProviderKind.OpenAi.DefaultModel(), ProviderKeyTier.Standard.AdoptionModel(ProviderKind.OpenAi));
+    }
+
     [Fact]
     public void GeminiKeyCheckUsesGoogApiKeyOnTheNativeHost()
     {

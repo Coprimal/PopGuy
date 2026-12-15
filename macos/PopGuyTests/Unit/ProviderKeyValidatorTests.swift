@@ -176,6 +176,35 @@ struct OpenRouterKeyValidationTests {
             return false
         }
     }
+
+    /// A free-tier OpenRouter account (never bought credits, or no credit left:
+    /// 402) starts on the free router; any other answer keeps the paid default.
+    @Test("OpenRouter key tier: is_free_tier or 402 is free; paid or unreadable is standard")
+    func openRouterKeyTier() async throws {
+        let host = "or-tier.test"
+        let base = URL(string: "https://\(host)/api/v1")
+        defer { MockHandlerRegistry.shared.unregister(host: host) }
+
+        func tier(status: Int, body: String) async throws -> ProviderKeyTier {
+            MockURLProtocol.register(host: host) { _ in
+                (MockHTTPResponse(statusCode: status, headers: ["Content-Type": "application/json"]), Data(body.utf8))
+            }
+            return try await ProviderKeyValidator.validate(
+                kind: .openRouter, apiKey: "or-key", baseURL: base, session: Self.mockSession())
+        }
+
+        #expect(try await tier(status: 200, body: #"{"data":{"is_free_tier":true}}"#) == .openRouterFree)
+        #expect(try await tier(status: 402, body: "{}") == .openRouterFree)
+        #expect(try await tier(status: 200, body: #"{"data":{"is_free_tier":false}}"#) == .standard)
+        #expect(try await tier(status: 200, body: "{}") == .standard)
+        #expect(try await tier(status: 200, body: "not json") == .standard)
+
+        // A verified key always names its model, so the onboarding page can tell it
+        // from a key saved earlier (nil there keeps the built-ins' model).
+        #expect(ProviderKeyTier.openRouterFree.adoptionModel(for: .openRouter) == "openrouter/free")
+        #expect(ProviderKeyTier.standard.adoptionModel(for: .openRouter) == ProviderKind.openRouter.defaultModel)
+        #expect(ProviderKeyTier.standard.adoptionModel(for: .anthropic) == ProviderKind.anthropic.defaultModel)
+    }
 }
 
 // MARK: - ProviderErrorDescriptionTests

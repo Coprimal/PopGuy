@@ -127,9 +127,9 @@ internal sealed class ProvidersViewModel
     /// A working CLI or a saved key of <paramref name="kind"/>: the actions not set up move to its default model. Never
     /// throws.
     /// </summary>
-    public Task AdoptAsync(ProviderKind kind, string source) =>
+    public Task AdoptAsync(ProviderKind kind, string source, string? model = null) =>
         ProviderReadinessSnapshot.AdoptAsync(
-            _settings, _secrets, _localModels, _log, source, kind, kind.DefaultModel() ?? "");
+            _settings, _secrets, _localModels, _log, source, kind, model ?? kind.DefaultModel() ?? "");
 
     private static string CliName(ProviderKind kind) => kind switch
     {
@@ -147,16 +147,18 @@ internal sealed class ProvidersViewModel
     private async Task<string?> SaveProviderKeyAsync(ProviderKind kind, string key)
     {
         var baseUrl = kind == ProviderKind.Custom ? CustomEndpoint() : null;
+        ProviderKeyTier tier;
         try
         {
-            await Task.Run(() => ProviderKeyValidator.ValidateAsync(kind, key, baseUrl));
+            tier = await Task.Run(() => ProviderKeyValidator.ValidateAsync(kind, key, baseUrl));
         }
         catch (Exception e)
         {
             return ProviderFeedback.ValidationMessage(e);
         }
         var error = await StoreAsync(SecretIds.Provider(kind), key);
-        if (error is null && ProviderReadinessSnapshot.IsKeyKind(kind)) _ = AdoptAsync(kind, "key saved");
+        // A free-tier OpenRouter key starts on a free model (issue #19).
+        if (error is null && ProviderReadinessSnapshot.IsKeyKind(kind)) _ = AdoptAsync(kind, "key saved", tier.AdoptionModel(kind));
         return error;
     }
 

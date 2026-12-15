@@ -423,6 +423,54 @@ struct ProviderModelValidatorTests {
         #expect(!tracker.wasCalled, "geminiCLI: factory must not be called (no subprocess spawn)")
     }
 
+    // MARK: - OpenRouter model check carries the provider kind (GitHub issue #19)
+
+    /// Lock-protected capture of the request body's `max_tokens`.
+    final class MaxTokensBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value: Int?
+        var value: Int? {
+            get { lock.withLock { _value } }
+            set { lock.withLock { _value = newValue } }
+        }
+    }
+
+    @Test("OpenRouter model check sends max_tokens 16 (the OpenRouter floor), not an uncapped request")
+    func openRouterModelCheckSendsMaxTokensFloor() async throws {
+        let host = "or-model-check.test"
+        let box = MaxTokensBox()
+        MockURLProtocol.register(host: host) { req in
+            // URLProtocol hands the body over as a stream.
+            var data = req.httpBody ?? Data()
+            if data.isEmpty, let stream = req.httpBodyStream {
+                stream.open()
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                while stream.hasBytesAvailable {
+                    let n = stream.read(&buffer, maxLength: buffer.count)
+                    if n <= 0 { break }
+                    data.append(buffer, count: n)
+                }
+                stream.close()
+            }
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            box.value = body?["max_tokens"] as? Int
+            return (MockHTTPResponse(statusCode: 200, headers: ["Content-Type": "text/event-stream"]),
+                    Data("data: {\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n".utf8))
+        }
+        defer { MockHandlerRegistry.shared.unregister(host: host) }
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+
+        try await ProviderModelValidator.validate(
+            kind: .openRouter,
+            apiKey: "or-key",
+            baseURL: URL(string: "https://\(host)/api/v1"),
+            model: "openai/gpt-6.1-sol",
+            session: URLSession(configuration: config)
+        )
+        #expect(box.value == 16)
+    }
+
     // MARK: - (b) Session injection: Gemini production path via MockURLProtocol
 
     @Test("Gemini production adapter: successful SSE response → validate returns normally")

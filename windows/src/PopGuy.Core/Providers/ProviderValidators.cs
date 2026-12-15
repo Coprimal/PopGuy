@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using PopGuy.Core.Actions;
 using PopGuy.Core.Providers.Cli;
@@ -9,11 +10,28 @@ namespace PopGuy.Core.Providers;
 // the saved one from Credential Manager, onboarding passes the typed one before saving it); keys are never logged, and
 // every surfaced error comes from ProviderHttp, which redacts them.
 
+/// <summary>What a verified key says about its account, for the model a new key starts on (macOS ProviderKeyTier).</summary>
+public enum ProviderKeyTier
+{
+    /// <summary>Any key with nothing to tell (every kind but OpenRouter, or a paid account).</summary>
+    Standard,
+
+    /// <summary>An OpenRouter key whose account never bought credits or has none left: paid models answer 402 (issue #19).</summary>
+    OpenRouterFree,
+}
+
+/// <summary>ProviderKeyTier.adoptionModel: the model adoption starts a new key's actions on.</summary>
+public static class ProviderKeyTierExtensions
+{
+    public static string AdoptionModel(this ProviderKeyTier tier, ProviderKind kind) =>
+        tier == ProviderKeyTier.OpenRouterFree ? ProviderKindExtensions.OpenRouterFreeModel : kind.DefaultModel() ?? "";
+}
+
 /// <summary>
 /// Checks that an API key authenticates with its provider before it is saved. Each request hits an auth-only endpoint
 /// (model list, usage, language list, OpenRouter's key info): no generation or translation tokens are spent.
 /// <para>
-/// Outcome: returns when the key authenticates (2xx; for OpenRouter also 402, an authenticated key with no credit); throws <see cref="ProviderError"/> Http 400/401/403 for an invalid
+/// Outcome: returns a <see cref="ProviderKeyTier"/> when the key authenticates (2xx; for OpenRouter also 402, an authenticated key with no credit); throws <see cref="ProviderError"/> Http 400/401/403 for an invalid
 /// key, Http with another status when the provider is reachable but the key cannot be verified, Transport on
 /// a network failure (not "invalid").
 /// </para>
@@ -36,19 +54,42 @@ public static class ProviderKeyValidator
     /// <param name="baseUrl">The endpoint for Custom (no fixed host), and an override for GLM and OpenRouter (else
     /// their fixed endpoint). Ignored for every other kind: Gemini always uses its native API.</param>
     /// <param name="http">Tests inject a fake handler; the app uses <see cref="ProviderHttp.Shared"/>.</param>
-    public static async Task ValidateAsync(
+    /// <returns><see cref="ProviderKeyTier.OpenRouterFree"/> for an OpenRouter key on a free-tier account (GET /key
+    /// reports <c>is_free_tier</c>, or answers 402); <see cref="ProviderKeyTier.Standard"/> otherwise.</returns>
+    public static async Task<ProviderKeyTier> ValidateAsync(
         ProviderKind kind, string apiKey, Uri? baseUrl = null, ProviderHttp? http = null, CancellationToken ct = default)
     {
         if (ValidationRequest(kind, apiKey, baseUrl) is not { } request)
-            return;
+            return ProviderKeyTier.Standard;
         // SendAsync throws on a non-2xx response or a network failure; a return means the key authenticated.
+        string body;
         try
         {
-            await (http ?? ProviderHttp.Shared).SendAsync(request, apiKey, ct);
+            body = await (http ?? ProviderHttp.Shared).SendAsync(request, apiKey, ct);
         }
         catch (ProviderError error) when (kind == ProviderKind.OpenRouter && error is { Kind: ProviderErrorKind.Http, StatusCode: 402 })
         {
             // 402: the key authenticated but the account has no credit left.
+            return ProviderKeyTier.OpenRouterFree;
+        }
+        return kind == ProviderKind.OpenRouter && IsOpenRouterFreeTier(body) ? ProviderKeyTier.OpenRouterFree : ProviderKeyTier.Standard;
+    }
+
+    /// <summary>GET /key's <c>data.is_free_tier</c> (true while the account never bought credits); missing or unreadable is not free.</summary>
+    private static bool IsOpenRouterFreeTier(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("data", out var data)
+                && data.ValueKind == JsonValueKind.Object
+                && data.TryGetProperty("is_free_tier", out var free)
+                && free.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

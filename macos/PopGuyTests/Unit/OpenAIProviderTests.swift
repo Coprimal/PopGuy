@@ -147,6 +147,24 @@ struct OpenAIProviderTests {
         let reasoning = body["reasoning"] as? [String: Any]
         #expect(reasoning?["enabled"] as? Bool == false)
         #expect(body["thinking"] == nil)
+        // Without a cap OpenRouter reserves credit for the model's whole output
+        // window and answers 402 on a low balance (GitHub issue #19).
+        #expect(body["max_tokens"] as? Int == ProviderOptions().maxTokens)
+    }
+
+    @Test("OpenRouter max_tokens never goes below 16, even for the 1-token model check")
+    func openRouterMaxTokensFloor() throws {
+        let req = try OpenAIProvider.makeRequest(
+            apiKey: "k",
+            baseURL: URL(string: "https://openrouter.ai/api/v1"),
+            model: "openai/gpt-4o",
+            systemPrompt: nil,
+            input: "hi",
+            options: ProviderOptions(maxTokens: 1),
+            providerKind: .openRouter
+        )
+        let body = try JSONSerialization.jsonObject(with: req.httpBody!) as! [String: Any]
+        #expect(body["max_tokens"] as? Int == 16)
     }
 
     @Test("plain OpenAI / nil / custom kinds omit thinking and reasoning fields")
@@ -167,6 +185,7 @@ struct OpenAIProviderTests {
             let body = try JSONSerialization.jsonObject(with: req.httpBody!) as! [String: Any]
             #expect(body["thinking"] == nil, "thinking must be absent for \(String(describing: kind))")
             #expect(body["reasoning"] == nil, "reasoning must be absent for \(String(describing: kind))")
+            #expect(body["max_tokens"] == nil, "max_tokens must be absent for \(String(describing: kind))")
         }
     }
 

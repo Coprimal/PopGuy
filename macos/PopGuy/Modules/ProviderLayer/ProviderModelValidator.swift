@@ -148,8 +148,10 @@ nonisolated enum ProviderModelValidator {
             // Inject session so callers can stub network in tests.
             return GeminiProvider(apiKey: apiKey, session: session)
         case .glm, .openRouter, .custom:
-            // OpenAI-wire-compatible; inject session for test stubbing.
-            return OpenAIProvider(apiKey: apiKey, session: session)
+            // OpenAI-wire-compatible; inject session for test stubbing. The kind adds
+            // its body fields, as in ActionEngine (OpenRouter's max_tokens floor:
+            // an uncapped check answers 402 on a low balance, GitHub issue #19).
+            return OpenAIProvider(apiKey: apiKey, providerKind: kind, session: session)
         case .claudeCLI:
             // Unreachable: CLI kinds (.claudeCLI, .codexCLI, .geminiCLI) early-return
             // in validate() before makeAdapter is ever called.

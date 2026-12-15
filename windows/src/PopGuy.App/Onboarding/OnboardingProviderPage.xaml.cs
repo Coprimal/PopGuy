@@ -59,6 +59,13 @@ public sealed partial class OnboardingProviderPage : UserControl
     /// </summary>
     private static string? _pendingLocalMapId;
 
+    /// <summary>
+    /// The model the key verified here starts on (<see cref="ProviderKeyTierExtensions.AdoptionModel"/>): a free-tier
+    /// OpenRouter key's free router or the provider's default. Null = no key verified here (one saved earlier keeps the
+    /// built-ins' model; issue #19).
+    /// </summary>
+    private string? _verifiedModel;
+
     private readonly (Button Button, Border Card, FontIcon Check) _localChoice;
     private readonly (Button Button, Border Card, FontIcon Check) _cloudChoice;
     private readonly ContentControl _branch;
@@ -406,11 +413,11 @@ public sealed partial class OnboardingProviderPage : UserControl
     /// The built-ins move to <paramref name="kind"/> (OnboardingActions.WithCloudProvider), after its key is in
     /// Credential Manager, unless Local AI was chosen meanwhile.
     /// </summary>
-    private Task PointActionsAtCloudAsync(ProviderKind kind, string source) =>
+    private Task PointActionsAtCloudAsync(ProviderKind kind, string source, string? model = null) =>
         ProviderReadinessSnapshot.AdoptAsync(
             _services.Settings, _services.Credentials, _services.LocalModels.Downloader, _services.Log.Write, source,
-            kind, kind.DefaultModel() ?? "",
-            (s, readiness) => _mode == ProviderMode.Cloud ? OnboardingActions.WithCloudProvider(s, kind, readiness) : s);
+            kind, model ?? kind.DefaultModel() ?? "",
+            (s, readiness) => _mode == ProviderMode.Cloud ? OnboardingActions.WithCloudProvider(s, kind, readiness, model) : s);
 
     // Cloud API key.
 
@@ -425,6 +432,7 @@ public sealed partial class OnboardingProviderPage : UserControl
     /// <summary>A new provider: no draft, no result; the saved key's preview is looked up again.</summary>
     private void ResetCloud()
     {
+        _verifiedModel = null;
         _keyBox.Password = "";
         _keyBox.IsEnabled = true;
         SetNote(_cloudError, null);
@@ -476,7 +484,7 @@ public sealed partial class OnboardingProviderPage : UserControl
     {
         if (_mode != ProviderMode.Cloud || _verify is not null || _services.Settings.Current.HasOnboarded) return;
         if (_savedHint.Visibility != Visibility.Visible && _savedLabel.Visibility != Visibility.Visible) return;
-        _ = PointActionsAtCloudAsync(CloudProvider, "onboarding saved key");
+        _ = PointActionsAtCloudAsync(CloudProvider, "onboarding saved key", _verifiedModel);
     }
 
     /// <summary>
@@ -496,9 +504,10 @@ public sealed partial class OnboardingProviderPage : UserControl
         RefreshSaveButton();
 
         string? error;
+        var tier = ProviderKeyTier.Standard;
         try
         {
-            await Task.Run(() => ProviderKeyValidator.ValidateAsync(kind, key, ct: run.Token), run.Token);
+            tier = await Task.Run(() => ProviderKeyValidator.ValidateAsync(kind, key, ct: run.Token), run.Token);
             error = run.IsCancellationRequested ? null : await StoreAsync(kind, key);
         }
         catch (OperationCanceledException) when (run.IsCancellationRequested)
@@ -526,7 +535,9 @@ public sealed partial class OnboardingProviderPage : UserControl
             _savedHint.Visibility = Visibility.Collapsed;
             _savedLabel.Visibility = Visibility.Visible;
             _pendingLocalMapId = null;
-            _ = PointActionsAtCloudAsync(kind, "onboarding verified key");
+            // A free-tier OpenRouter key starts on a free model (issue #19).
+            _verifiedModel = tier.AdoptionModel(kind);
+            _ = PointActionsAtCloudAsync(kind, "onboarding verified key", _verifiedModel);
         }
         SetNote(_cloudError, error);
         RefreshSaveButton();

@@ -48,6 +48,10 @@ struct OnboardingProviderPage: View {
     @State private var cloudIsVerifying = false
     @State private var cloudVerifyError: String?
     @State private var cloudDidSave = false
+    /// The model the key verified here starts on (`ProviderKeyTier.adoptionModel`):
+    /// a free-tier OpenRouter key's free router or the provider's default. Nil = no key
+    /// verified here (one saved earlier keeps the built-ins' model; GitHub issue #19).
+    @State private var cloudVerifiedModel: String?
     @State private var cloudHasSavedKey = false
     @State private var cloudKeyPreview: String?
     @State private var cloudVerifyTask: Task<Void, Never>?
@@ -442,6 +446,7 @@ struct OnboardingProviderPage: View {
             cloudIsVerifying = false
             cloudVerifyError = nil
             cloudDidSave = false
+            cloudVerifiedModel = nil
             refreshCloudKeyState()
         }
     }
@@ -453,12 +458,14 @@ struct OnboardingProviderPage: View {
     private func commitSavedCloudKey() {
         guard mode == .cloud, !cloudIsVerifying, !settings.hasOnboarded else { return }
         let kind = cloudProvider
+        let model = cloudVerifiedModel
         let chosenMode = $mode
         let chosenProvider = $cloudProvider
         let settings = self.settings
         Task {
             await settings.adoptProviderFromOnboarding(
                 kind,
+                model: model,
                 stillChosen: { chosenMode.wrappedValue == .cloud && chosenProvider.wrappedValue == kind })
         }
     }
@@ -485,7 +492,7 @@ struct OnboardingProviderPage: View {
 
         cloudVerifyTask = Task { @MainActor in
             do {
-                try await ProviderKeyValidator.validate(kind: kind, apiKey: trimmed)
+                let tier = try await ProviderKeyValidator.validate(kind: kind, apiKey: trimmed)
                 guard !Task.isCancelled else { return }
                 guard mode == .cloud else {
                     cloudIsVerifying = false
@@ -497,14 +504,17 @@ struct OnboardingProviderPage: View {
                     cloudHasSavedKey = true
                     cloudKeyPreview = maskedKeyPreview(trimmed)
                     cloudDidSave = true
+                    cloudVerifiedModel = tier.adoptionModel(for: kind)
                     settings.clearPendingOnboardingLocalMap()
                     // The wizard's choice: the built-ins move to `kind` (last choice
                     // wins), the other actions only when not set up. Its own task, so
                     // the Verifying state ends now; Cloud must still be chosen at the write.
+                    // A free-tier OpenRouter key starts on a free model (issue #19).
                     let chosenMode = $mode
+                    let model = tier.adoptionModel(for: kind)
                     Task {
                         await settings.adoptProviderFromOnboarding(
-                            kind, stillChosen: { chosenMode.wrappedValue == .cloud })
+                            kind, model: model, stillChosen: { chosenMode.wrappedValue == .cloud })
                     }
                 } else {
                     cloudVerifyError = "Could not save the API key. Please try again."

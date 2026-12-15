@@ -141,6 +141,10 @@ extension ProviderKind {
         }
     }
 
+    /// OpenRouter's router to a free model: where a free-tier account's new key
+    /// starts, since `defaultModel` is paid there (GitHub issue #19).
+    public nonisolated static let openRouterFreeModel = "openrouter/free"
+
     /// Guidance shown in the Model field's (i) tooltip, telling the user which
     /// model identifier this provider expects and where to find valid values.
     public nonisolated var modelHint: String {

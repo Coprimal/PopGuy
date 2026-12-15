@@ -40,6 +40,33 @@ public sealed class OnboardingActionsTests
     }
 
     [Fact]
+    public void AFreeTierOpenRouterKeyPutsTheBuiltinsOnTheFreeRouter()
+    {
+        var after = OnboardingActions.WithCloudProvider(
+            new AppSettings(), ProviderKind.OpenRouter, Readiness(ProviderKind.OpenRouter), ProviderKindExtensions.OpenRouterFreeModel);
+
+        Assert.All(
+            new[] { after.ImproveConfig, after.ShortenConfig, after.ProofreadConfig, after.PromptConfig },
+            c => Assert.Equal((ProviderKind.OpenRouter, "openrouter/free"), (c.ProviderKind, c.Model)));
+    }
+
+    [Fact]
+    public void ASavedKeyCommitKeepsTheModelTheBuiltinsHaveOnThatProvider()
+    {
+        // Leaving the step again with no verified tier keeps a free-tier OpenRouter key on the free router (issue #19).
+        var before = new AppSettings
+        {
+            ImproveConfig = ActionConfig.Default(ActionKind.Improve) with { ProviderKind = ProviderKind.OpenRouter, Model = "openrouter/free" },
+        };
+
+        var after = OnboardingActions.WithCloudProvider(before, ProviderKind.OpenRouter, Readiness(ProviderKind.OpenRouter));
+
+        Assert.All(
+            new[] { after.ImproveConfig, after.ShortenConfig, after.ProofreadConfig, after.PromptConfig },
+            c => Assert.Equal((ProviderKind.OpenRouter, "openrouter/free"), (c.ProviderKind, c.Model)));
+    }
+
+    [Fact]
     public void AnAiProviderLeavesTranslateOnATranslationService()
     {
         var before = new AppSettings

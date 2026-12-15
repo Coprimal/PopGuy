@@ -10,8 +10,9 @@ namespace PopGuy.Core.Providers;
 /// <list type="bullet">
 /// <item><c>POST {base}/chat/completions</c>, base trailing slashes stripped; <c>Authorization: Bearer &lt;key&gt;</c>
 /// is sent for every kind, even with an empty key.</item>
-/// <item>Body <c>{model, messages: [system?, user], stream: true}</c>; no max_tokens or temperature. GLM adds
-/// <c>thinking: {type: "disabled"}</c>, OpenRouter <c>reasoning: {enabled: false}</c>; plain OpenAI and Custom add
+/// <item>Body <c>{model, messages: [system?, user], stream: true}</c>; no temperature. GLM adds
+/// <c>thinking: {type: "disabled"}</c>, OpenRouter <c>reasoning: {enabled: false}</c> and <c>max_tokens</c> (at least
+/// 16); plain OpenAI and Custom add
 /// nothing (OpenAI's non-reasoning models reject reasoning fields).</item>
 /// <item>Yields each non-empty <c>choices[0].delta.content</c>.</item>
 /// </list>
@@ -19,6 +20,9 @@ namespace PopGuy.Core.Providers;
 public sealed class OpenAIProvider(string apiKey, ProviderKind? providerKind = null, ProviderHttp? http = null) : IProvider
 {
     private const string DefaultBase = "https://api.openai.com/v1";
+
+    /// <summary>The smallest <c>max_tokens</c> sent to OpenRouter (some upstream models refuse less).</summary>
+    internal const int OpenRouterMinMaxTokens = 16;
 
     private readonly ProviderHttp _http = http ?? ProviderHttp.Shared;
 
@@ -34,6 +38,9 @@ public sealed class OpenAIProvider(string apiKey, ProviderKind? providerKind = n
                 break;
             case ProviderKind.OpenRouter:
                 body["reasoning"] = new JsonObject { ["enabled"] = false };
+                // Without a cap OpenRouter reserves credit for the model's whole output window and answers 402 on a
+                // low balance (issue #19). Floor 16: some upstream models refuse a smaller cap (the 1-token model check).
+                body["max_tokens"] = Math.Max(options.MaxTokens, OpenRouterMinMaxTokens);
                 break;
         }
 

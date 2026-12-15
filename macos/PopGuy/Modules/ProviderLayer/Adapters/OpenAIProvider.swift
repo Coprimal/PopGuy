@@ -30,6 +30,8 @@ nonisolated struct OpenAIProvider: Provider {
 
     /// Default base URL (overridable for tests; Ollama uses its own adapter).
     private static let defaultBase = "https://api.openai.com/v1"
+    /// The smallest `max_tokens` sent to OpenRouter (some upstream models refuse less).
+    static let openRouterMinMaxTokens = 16
 
     init(
         apiKey: String,
@@ -106,6 +108,10 @@ nonisolated struct OpenAIProvider: Provider {
             // OpenRouter unified reasoning control; {enabled:false} disables reasoning and
             // is normalized/ignored for models that don't support it.
             body["reasoning"] = ["enabled": false]
+            // Without a cap OpenRouter reserves credit for the model's whole output
+            // window and answers 402 on a low balance (GitHub issue #19). Floor 16:
+            // some upstream models refuse a smaller cap (the 1-token model check).
+            body["max_tokens"] = max(options.maxTokens, Self.openRouterMinMaxTokens)
         default:
             break
         }

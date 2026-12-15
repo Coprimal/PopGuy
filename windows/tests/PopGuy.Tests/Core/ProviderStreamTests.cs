@@ -106,6 +106,18 @@ public sealed class ProviderStreamTests
         return (texts, Assert.Single(handler.Requests));
     }
 
+    [Fact]
+    public async Task OpenRouterMaxTokensNeverGoesBelow16()
+    {
+        // The model check streams with MaxTokens = 1; some upstream models refuse a cap below 16.
+        var options = new ProviderOptions { BaseUrl = new Uri("https://openrouter.ai/api/v1"), MaxTokens = 1 };
+
+        var (_, request) = await Run(
+            http => new ProviderFactory(http).Create(ProviderKind.OpenRouter, Key), ChatCompletionsSse, "sys", "gpt-x", options);
+
+        Assert.Equal(16, Body(request).GetProperty("max_tokens").GetInt32());
+    }
+
     private static JsonElement Body(RecordedRequest request) => JsonDocument.Parse(request.Body!).RootElement;
 
     private const string ChatCompletionsSse =
@@ -118,7 +130,7 @@ public sealed class ProviderStreamTests
     [InlineData(ProviderKind.Glm, "https://api.z.ai/api/paas/v4/", "https://api.z.ai/api/paas/v4/chat/completions",
         """{"thinking":{"type":"disabled"}}""")]
     [InlineData(ProviderKind.OpenRouter, "https://openrouter.ai/api/v1", "https://openrouter.ai/api/v1/chat/completions",
-        """{"reasoning":{"enabled":false}}""")]
+        """{"reasoning":{"enabled":false},"max_tokens":4096}""")]
     [InlineData(ProviderKind.Custom, "http://localhost:8080/v1//", "http://localhost:8080/v1/chat/completions", null)]
     public async Task OpenAiWireFormat(ProviderKind kind, string? baseUrl, string expectedUrl, string? extraField)
     {
@@ -137,13 +149,15 @@ public sealed class ProviderStreamTests
         Assert.True(body.GetProperty("stream").GetBoolean());
         Assert.Equal("""[{"role":"system","content":"sys"},{"role":"user","content":"hello"}]""",
             body.GetProperty("messages").GetRawText());
-        Assert.False(body.TryGetProperty("max_tokens", out _));
         var expectedKeys = new List<string> { "model", "messages", "stream" };
         if (extraField is not null)
         {
-            var extra = JsonDocument.Parse(extraField).RootElement.EnumerateObject().Single();
-            Assert.Equal(extra.Value.GetRawText(), body.GetProperty(extra.Name).GetRawText());
-            expectedKeys.Add(extra.Name);
+            // OpenRouter also caps max_tokens: without it a low balance answers 402 (issue #19).
+            foreach (var extra in JsonDocument.Parse(extraField).RootElement.EnumerateObject())
+            {
+                Assert.Equal(extra.Value.GetRawText(), body.GetProperty(extra.Name).GetRawText());
+                expectedKeys.Add(extra.Name);
+            }
         }
         Assert.Equal(expectedKeys.Order(), body.EnumerateObject().Select(p => p.Name).Order());
     }

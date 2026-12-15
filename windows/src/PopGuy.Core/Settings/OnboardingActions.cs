@@ -19,10 +19,14 @@ public static class OnboardingActions
         ProviderAdoption.Adopt(BuiltinsOn(s, kind, model), kind, model, readiness);
 
     /// <summary>
-    /// A verified cloud key: an AI provider takes the built-ins (<see cref="WithAiActionsOn"/>) with its default model;
-    /// DeepL and Google Translate take Translate (keeping its model, they use none). The other actions not set up follow.
+    /// A verified cloud key: an AI provider takes the built-ins (<see cref="WithAiActionsOn"/>) with
+    /// <paramref name="model"/> (the key verified on this step); else, for a key saved earlier, the model Improve already
+    /// has on <paramref name="kind"/>, so a free-tier OpenRouter key stays on the free router (issue #19); else its
+    /// default model. DeepL and Google Translate take Translate (keeping its model, they use none). The other actions
+    /// not set up follow.
     /// </summary>
-    public static AppSettings WithCloudProvider(AppSettings s, ProviderKind kind, ProviderReadiness readiness) => kind switch
+    public static AppSettings WithCloudProvider(
+        AppSettings s, ProviderKind kind, ProviderReadiness readiness, string? model = null) => kind switch
     {
         ProviderKind.DeepL or ProviderKind.GoogleTranslate => ProviderAdoption.Adopt(
             s with
@@ -34,8 +38,11 @@ public static class OnboardingActions
                 },
             },
             kind, kind.DefaultModel() ?? "", readiness),
-        _ => WithAiActionsOn(s, kind, kind.DefaultModel() ?? "", readiness),
+        _ => WithAiActionsOn(s, kind, model ?? ModelOn(s.ImproveConfig, kind) ?? kind.DefaultModel() ?? "", readiness),
     };
+
+    private static string? ModelOn(ActionConfig config, ProviderKind kind) =>
+        config.ProviderKind == kind && config.Model.Length > 0 ? config.Model : null;
 
     /// <summary>The built-ins on <paramref name="kind"/>'s <paramref name="model"/>, Translate only when it uses a model.</summary>
     private static AppSettings BuiltinsOn(AppSettings s, ProviderKind kind, string model) => s with
