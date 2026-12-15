@@ -94,7 +94,10 @@ internal sealed class AppServices : IDisposable
 #if DEBUG
         playback = new PopGuy.Debug.SpeakProbe(playback, () => Settings.Current.SpeakSettings.SelectedEngine);
 #endif
-        _speak = new SpeakCoordinator(_systemTts, playback, kind => _ttsProviders.GetValueOrDefault(kind), TtsKey);
+        _speak = new SpeakCoordinator(_systemTts, playback, kind => _ttsProviders.GetValueOrDefault(kind), TtsKey)
+        {
+            Log = log.Write,
+        };
 #if DEBUG
         ((PopGuy.Debug.SpeakProbe)playback).Watch(_speak);
 #endif
