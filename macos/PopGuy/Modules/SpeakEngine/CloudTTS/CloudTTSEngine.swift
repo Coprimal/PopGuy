@@ -123,6 +123,7 @@ final class CloudTTSEngine: NSObject, CloudSpeaking {
                 apiKey: apiKey
             )
         } catch {
+            logFailure(provider: provider.kind, error: error)
             return false
         }
 
@@ -136,12 +137,13 @@ final class CloudTTSEngine: NSObject, CloudSpeaking {
             guard !Task.isCancelled else { return false }
             audio = try provider.decodeAudio(from: raw)
         } catch {
+            if !Task.isCancelled { logFailure(provider: provider.kind, error: error) }
             return false
         }
 
         // Init the player and start playback. Cache the bytes only once playback
         // actually started, so a bad/undecodable buffer never becomes a cache.
-        guard startPlayer(with: audio) else { return false }
+        guard startPlayer(with: audio, provider: provider.kind) else { return false }
         cachedAudio = audio
         return true
     }
@@ -158,7 +160,7 @@ final class CloudTTSEngine: NSObject, CloudSpeaking {
     /// Returns `false` when there is no cached audio or the player can't init.
     func replayCached() -> Bool {
         guard let audio = cachedAudio else { return false }
-        return startPlayer(with: audio)
+        return startPlayer(with: audio, provider: nil)
     }
 
     /// Discard the cached audio.
@@ -170,12 +172,13 @@ final class CloudTTSEngine: NSObject, CloudSpeaking {
 
     /// Build an `AVAudioPlayer` from `data`, start it, and flip speaking state.
     /// Returns `false` if the player can't be created. Shared by `speak(...)`
-    /// (fresh fetch) and `replayCached()` (cached bytes).
-    private func startPlayer(with data: Data) -> Bool {
+    /// (fresh fetch) and `replayCached()` (cached bytes, `provider` nil).
+    private func startPlayer(with data: Data, provider: TTSProviderKind?) -> Bool {
         let p: AVAudioPlayer
         do {
             p = try AVAudioPlayer(data: data)
         } catch {
+            logFailure(provider: provider, error: error)
             return false
         }
         player = p
@@ -183,6 +186,16 @@ final class CloudTTSEngine: NSObject, CloudSpeaking {
         p.play()
         setSpeaking(true)
         return true
+    }
+
+    /// One `tts:` line in the diagnostics file log: the provider kind and the
+    /// error summary (domain + code or case), never the error description or
+    /// the request URL (Google Cloud TTS sends the API key in the URL).
+    /// Cancellations are skipped. A nil provider is a replay of cached audio.
+    private func logFailure(provider: TTSProviderKind?, error: Error) {
+        guard !DiagnosticsFormat.isCancellation(error) else { return }
+        let name = provider?.rawValue ?? "replay"
+        DiagnosticsLog.shared.log("tts", "\(name) failed, \(DiagnosticsFormat.errorSummary(error))")
     }
 
     private func setSpeaking(_ value: Bool) {

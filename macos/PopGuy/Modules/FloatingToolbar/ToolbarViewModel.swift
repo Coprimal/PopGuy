@@ -778,6 +778,11 @@ final class ToolbarViewModel: ObservableObject {
                     return
                 } catch {
                     guard !Task.isCancelled else { return }
+                    // Script errors carry script output: errorSummary reduces a
+                    // ScriptActionError to its type name, never its text.
+                    if !DiagnosticsFormat.isCancellation(error) {
+                        DiagnosticsLog.shared.log("action", "script failed, \(DiagnosticsFormat.errorSummary(error))")
+                    }
                     self.actionHandler?.recordScriptAction(
                         actionName: actionTitle,
                         typeLabel: typeLabel,

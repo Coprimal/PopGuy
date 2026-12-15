@@ -43,6 +43,14 @@ nonisolated enum DiagnosticsFormat {
             case .tooLarge: return "tooLarge"
             case .malformed: return "malformed"
             }
+        case let error as DictionaryLookupError:
+            // Case name only: `network` and `decoding` carry free text.
+            switch error {
+            case .notFound: return "DictionaryLookupError notFound"
+            case .network: return "DictionaryLookupError network"
+            case .rateLimited: return "DictionaryLookupError rateLimited"
+            case .decoding: return "DictionaryLookupError decoding"
+            }
         case is CancellationError:
             return "cancelled"
         case let error as any CustomNSError:
@@ -57,6 +65,25 @@ nonisolated enum DiagnosticsFormat {
             }
             return String(describing: type(of: error))
         }
+    }
+
+    /// A user or system cancel (Swift concurrency or URLSession), which hooks
+    /// never log as a failure.
+    static func isCancellation(_ error: Error) -> Bool {
+        error is CancellationError || (error as? URLError)?.code == .cancelled
+    }
+
+    /// A model id for a log line: kept when it is an identifier of 1 to 80
+    /// characters from `A-Z a-z 0-9 . _ : / @ + -`, else `custom` (free text,
+    /// or a name with spaces or `~`); an empty one is `none`. An absolute path
+    /// made only of those characters is kept; the log's scrub still turns the
+    /// home folder into `~`.
+    static func safeModel(_ model: String) -> String {
+        if model.isEmpty { return "none" }
+        let allowed = CharacterSet(charactersIn: asciiAlphanumerics + "._:/@+-")
+        let scalars = model.unicodeScalars
+        guard scalars.count <= 80, scalars.allSatisfy({ allowed.contains($0) }) else { return "custom" }
+        return model
     }
 
     private static func providerSummary(_ error: ProviderError) -> String {
@@ -129,51 +156,76 @@ nonisolated enum DiagnosticsFormat {
     ///    becomes `~`.
     /// Idempotent, so it can run at write time and again at export.
     static func scrub(_ text: String, homePath: String = NSHomeDirectory()) -> String {
-        let separator = #"\\?["']?[ \t]*[:=][ \t]*"#
-        let openQuote = #"(?:\\?["'])?"#
-        let value = #"[^\s&"'\\]+"#
         var result = text
-        result = replace(#"([a-z][a-z0-9+.-]*://)[^\s/?#]+@"#, in: result, with: "$1" + redacted + "@", caseInsensitive: true)
-        result = replace(
-            "(authorization|\(secretNames))(" + separator + ")"
-                + #"(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')"#,
-            in: result, with: "$1$2\"" + redacted + "\"", caseInsensitive: true
-        )
-        result = replace(
-            "(authorization" + separator + openQuote + ")(?:((?:basic|bearer|digest)[ \\t]+)|[a-z][a-z0-9_-]*[ \\t]+)?" + value,
-            in: result, with: "$1$2" + redacted, caseInsensitive: true
-        )
-        result = replace(
-            "((?:\(secretNames))" + separator + openQuote
-                + "(?:(?:bearer|basic|digest|token|deepl-auth-key)[ \\t]+)?)" + value,
-            in: result, with: "$1" + redacted, caseInsensitive: true
-        )
-        result = replace(#"\b((?:Bearer|DeepL-Auth-Key)[ \t]+)[^\s"']+"#, in: result, with: "$1" + redacted, caseInsensitive: true)
-        result = replace(
-            #"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]+|sk-(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{16,}"#,
-            in: result, with: redacted, caseInsensitive: false
-        )
-        result = replace(#"AIza[A-Za-z0-9_-]{30,}"#, in: result, with: redacted, caseInsensitive: false)
+        for rule in scrubRules {
+            result = replace(rule.regex, in: result, with: rule.template)
+        }
 
         let home = homePath.hasSuffix("/") ? String(homePath.dropLast()) : homePath
         if !home.isEmpty {
-            // Only whole path components: "/Users/ann" must not match "/Users/anna".
-            let pattern = NSRegularExpression.escapedPattern(for: home) + #"(?=/|[^A-Za-z0-9._-]|$)"#
-            result = replace(pattern, in: result, with: "~", caseInsensitive: false)
+            let regex = home == defaultHome.path ? defaultHome.regex : homeRegex(home)
+            if let regex {
+                result = replace(regex, in: result, with: "~")
+            }
         }
         return result
     }
 
-    private static func replace(
-        _ pattern: String,
-        in text: String,
-        with template: String,
-        caseInsensitive: Bool
-    ) -> String {
-        guard let regex = try? NSRegularExpression(
-            pattern: pattern,
-            options: caseInsensitive ? [.caseInsensitive] : []
-        ) else { return text }
+    /// Rules 1 to 7, compiled once (an NSRegularExpression is immutable and safe
+    /// to share across threads). A pattern that fails to compile is skipped.
+    private static let scrubRules: [(regex: NSRegularExpression, template: String)] = {
+        let separator = #"\\?["']?[ \t]*[:=][ \t]*"#
+        let openQuote = #"(?:\\?["'])?"#
+        let value = #"[^\s&"'\\]+"#
+        let rules: [(pattern: String, template: String, caseInsensitive: Bool)] = [
+            (#"([a-z][a-z0-9+.-]*://)[^\s/?#]+@"#, "$1" + redacted + "@", true),
+            (
+                "(authorization|\(secretNames))(" + separator + ")"
+                    + #"(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*')"#,
+                "$1$2\"" + redacted + "\"", true
+            ),
+            (
+                "(authorization" + separator + openQuote + ")(?:((?:basic|bearer|digest)[ \\t]+)|[a-z][a-z0-9_-]*[ \\t]+)?" + value,
+                "$1$2" + redacted, true
+            ),
+            (
+                "((?:\(secretNames))" + separator + openQuote
+                    + "(?:(?:bearer|basic|digest|token|deepl-auth-key)[ \\t]+)?)" + value,
+                "$1" + redacted, true
+            ),
+            (#"\b((?:Bearer|DeepL-Auth-Key)[ \t]+)[^\s"']+"#, "$1" + redacted, true),
+            (
+                #"(?<![A-Za-z0-9])sk-[A-Za-z0-9_-]+|sk-(?=[A-Za-z_-]*[0-9])[A-Za-z0-9_-]{16,}"#,
+                redacted, false
+            ),
+            (#"AIza[A-Za-z0-9_-]{30,}"#, redacted, false),
+        ]
+        return rules.compactMap { rule in
+            compile(rule.pattern, caseInsensitive: rule.caseInsensitive).map { ($0, rule.template) }
+        }
+    }()
+
+    /// How many of rules 1 to 7 compiled (all 7 unless a pattern is broken).
+    static var scrubRuleCount: Int { scrubRules.count }
+
+    /// Rule 8 for this user's home folder, compiled once; other homes (tests)
+    /// compile per call.
+    private static let defaultHome: (path: String, regex: NSRegularExpression?) = {
+        let home = NSHomeDirectory()
+        let path = home.hasSuffix("/") ? String(home.dropLast()) : home
+        return (path, path.isEmpty ? nil : homeRegex(path))
+    }()
+
+    private static func homeRegex(_ home: String) -> NSRegularExpression? {
+        // Only whole path components: "/Users/ann" must not match "/Users/anna".
+        compile(NSRegularExpression.escapedPattern(for: home) + #"(?=/|[^A-Za-z0-9._-]|$)"#, caseInsensitive: false)
+    }
+
+    private static func compile(_ pattern: String, caseInsensitive: Bool) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: pattern, options: caseInsensitive ? [.caseInsensitive] : [])
+    }
+
+    private static func replace(_ regex: NSRegularExpression, in text: String, with template: String) -> String {
         let range = NSRange(text.startIndex..., in: text)
         return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
     }
@@ -253,10 +305,20 @@ nonisolated enum DiagnosticsFormat {
 
     /// ISO 8601 in local time with its UTC offset, the same style as log lines.
     static func iso8601(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.timeZone = .current
-        return formatter.string(from: date)
+        iso8601Lock.lock()
+        defer { iso8601Lock.unlock() }
+        // Re-read the zone on every call, so a time zone change shows in the next line.
+        let zone = TimeZone.current
+        if iso8601Formatter.timeZone != zone {
+            iso8601Formatter.timeZone = zone
+        }
+        return iso8601Formatter.string(from: date)
     }
+
+    /// One cached formatter; `iso8601Lock` guards every use, since setting its
+    /// time zone is a mutation.
+    private static let iso8601Lock = NSLock()
+    nonisolated(unsafe) private static let iso8601Formatter = ISO8601DateFormatter()
 
     // MARK: - Issue URL
 

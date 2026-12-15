@@ -19,8 +19,15 @@ import Foundation
 /// the same pattern as `RegexCache` in CustomAction.swift.
 nonisolated final class DiagnosticsLog: @unchecked Sendable {
 
-    static let shared = DiagnosticsLog(directory: defaultDirectory)
+    /// Disabled in the unit-test host, so tests that reach the hooks never write
+    /// the developer's real log; tests use their own `init(directory:)` logs.
+    static let shared = DiagnosticsLog(
+        directory: defaultDirectory,
+        isEnabled: ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    )
 
+    /// False makes `log` a no-op.
+    let isEnabled: Bool
     let folderURL: URL
     let currentLogURL: URL
     let oldLogURL: URL
@@ -36,7 +43,8 @@ nonisolated final class DiagnosticsLog: @unchecked Sendable {
     /// Size of `popguy.log` in bytes while `handle` is open.
     private var bytes = 0
 
-    init(directory: URL, maxBytes: Int = 1_048_576) {
+    init(directory: URL, maxBytes: Int = 1_048_576, isEnabled: Bool = true) {
+        self.isEnabled = isEnabled
         folderURL = directory
         currentLogURL = directory.appendingPathComponent("popguy.log")
         oldLogURL = directory.appendingPathComponent("popguy.old.log")
@@ -59,6 +67,7 @@ nonisolated final class DiagnosticsLog: @unchecked Sendable {
     /// longer than `messageLimit` characters is cut and ends with `…`, and any
     /// category character outside `[a-z0-9_-]` becomes `-`.
     func log(_ category: String, _ message: String) {
+        guard isEnabled else { return }
         // One line first, then scrub: scrub rules never cross a line break, so a
         // secret split across lines is caught once it is joined. Scrub before the
         // final cut, so a secret straddling the cut is redacted whole; the

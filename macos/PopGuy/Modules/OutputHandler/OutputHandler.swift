@@ -72,7 +72,12 @@ final class OutputHandler {
     ///   - text:   The result text to paste.
     ///   - source: The AXUIElement reference pointing to the originating element.
     func pasteBack(_ text: String, to source: SourceElementRef) async {
-        guard !isPasting else { return }
+        guard !isPasting else {
+            var busyPid: pid_t = 0
+            AXUIElementGetPid(source.element, &busyPid)
+            logPasteFailure("busy", pid: busyPid)
+            return
+        }
         isPasting = true
         defer { isPasting = false }
 
@@ -91,6 +96,7 @@ final class OutputHandler {
         guard pid > 0 else {
             // Could not determine PID — restore and bail.
             snapshot.restore(to: pasteboard)
+            logPasteFailure("targetUnavailable", pid: pid)
             return
         }
 
@@ -142,7 +148,10 @@ final class OutputHandler {
     ///   progress (the pasteboard is untouched); `.targetUnavailable` if the app
     ///   is gone or never became frontmost.
     func pasteIntoApp(_ text: String, pid: pid_t) async -> ComposePasteResult {
-        guard !isPasting else { return .busy }
+        guard !isPasting else {
+            logPasteFailure("busy", pid: pid)
+            return .busy
+        }
         isPasting = true
         defer { isPasting = false }
 
@@ -159,6 +168,7 @@ final class OutputHandler {
         // 3. Activate the target and wait until it is frontmost.
         guard await activateAndWait(pid: pid) else {
             restoreIfUnchanged(snapshot, to: pasteboard, expectedChangeCount: ourChangeCount)
+            logPasteFailure("targetUnavailable", pid: pid)
             return .targetUnavailable
         }
 
@@ -211,6 +221,15 @@ final class OutputHandler {
             try? await Task.sleep(nanoseconds: Self.activationPollInterval)
         }
         return NSWorkspace.shared.frontmostApplication?.processIdentifier == pid
+    }
+
+    /// Diagnostics line for a paste that did not happen: the result name and
+    /// the target's bundle id only, never the pasted text.
+    private func logPasteFailure(_ result: String, pid: pid_t) {
+        let app = pid > 0
+            ? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "unknown"
+            : "unknown"
+        DiagnosticsLog.shared.log("output", "paste \(result), app=\(app)")
     }
 
     /// Restore `snapshot` only if the pasteboard still holds what we wrote.

@@ -74,6 +74,37 @@ struct DiagnosticsTests {
         #expect(!api.contains(" error"))
         #expect(!api.contains("?"))
         #expect(!api.contains("="))
+
+        // Dictionary errors keep their case name only, never the associated text.
+        let dictionary = DiagnosticsFormat.errorSummary(
+            DictionaryLookupError.network(underlying: "failed for https://host.test/?key=SECRET")
+        )
+        #expect(dictionary == "DictionaryLookupError network")
+        #expect(!dictionary.contains("SECRET"))
+
+        // A real NSError from another framework reports its own domain + code.
+        let avError: Error = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [
+            NSLocalizedDescriptionKey: "secret",
+        ])
+        #expect(DiagnosticsFormat.errorSummary(avError) == "AVFoundationErrorDomain -11800")
+    }
+
+    @Test("safeModel keeps model ids and reduces anything else to custom")
+    func safeModelKeepsOnlyIdentifiers() {
+        #expect(DiagnosticsFormat.safeModel("gpt-4o-mini") == "gpt-4o-mini")
+        #expect(DiagnosticsFormat.safeModel("llama3.1:8b") == "llama3.1:8b")
+        #expect(DiagnosticsFormat.safeModel("mlx-community/Qwen2.5-1.5B") == "mlx-community/Qwen2.5-1.5B")
+        #expect(DiagnosticsFormat.safeModel("~/x y") == "custom")
+        #expect(DiagnosticsFormat.safeModel("my private model") == "custom")
+        #expect(DiagnosticsFormat.safeModel(String(repeating: "a", count: 200)) == "custom")
+        #expect(DiagnosticsFormat.safeModel("") == "none")
+    }
+
+    @Test("every scrub rule pattern compiles")
+    func scrubRulesAllCompile() {
+        // Rules 1 to 7 of `scrub`: a pattern that fails to compile is skipped
+        // silently, which would weaken scrubbing.
+        #expect(DiagnosticsFormat.scrubRuleCount == 7)
     }
 
     /// One secret format per row: the input, and the secret part that must disappear.
@@ -331,6 +362,19 @@ struct DiagnosticsTests {
         let last = log.contents().current.split(separator: "\n").last.map(String.init) ?? ""
         #expect(!last.contains("AIza"))
         #expect(!last.contains("STRADDLE"))
+    }
+
+    @Test("the shared log is disabled in the unit-test host, and a disabled log writes nothing")
+    func sharedLogDisabledInTestHost() {
+        // Never calls DiagnosticsLog.shared.log: on a build without the guard
+        // that would write the developer's real log file.
+        #expect(DiagnosticsLog.shared.isEnabled == false)
+
+        let directory = Self.makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = DiagnosticsLog(directory: directory, isEnabled: false)
+        log.log("test", "never written")
+        #expect(!FileManager.default.fileExists(atPath: log.currentLogURL.path))
     }
 
     // MARK: - (e) Session marker

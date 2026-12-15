@@ -61,9 +61,15 @@ final class AccessibilityPermission: ObservableObject {
         }
     }
 
-    /// Re-read the current trust state.
+    /// Re-read the current trust state. A change since the last read goes to
+    /// the diagnostics log (the first read, in init, is not logged).
     func refresh() {
-        isTrusted = AXIsProcessTrusted()
+        let trusted = AXIsProcessTrusted()
+        let changed = trusted != isTrusted
+        isTrusted = trusted
+        if changed {
+            DiagnosticsLog.shared.log("permission", "accessibility \(trusted ? "granted" : "revoked")")
+        }
     }
 
     /// Show the system prompt asking for Accessibility permission.

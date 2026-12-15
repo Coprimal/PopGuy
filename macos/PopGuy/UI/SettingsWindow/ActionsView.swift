@@ -180,6 +180,7 @@ struct ActionsView: View {
                         let result = PopClipToPopGuyAdapter.adapt(config)
                         snippetParsedResult = result
                     } catch {
+                        logPluginImportFailure(error)
                         importError = error.localizedDescription
                         showImportError = true
                     }
@@ -347,6 +348,13 @@ struct ActionsView: View {
     private static var initialTypeFilter: ActionTypeFilter { .all }
     #endif
 
+    /// One `plugin:` line in the diagnostics file log for a failed PopClip
+    /// extension read: the error case only, never the file path, the extension
+    /// name or the error description.
+    private func logPluginImportFailure(_ error: Error) {
+        DiagnosticsLog.shared.log("plugin", "import failed, \(DiagnosticsFormat.errorSummary(error))")
+    }
+
     /// Consumes `navigator.pendingPluginImportURL` if set, running the same
     /// dispatch logic as `importPluginFromFile()` but without a panel.
     private func consumePendingImportURL() {
@@ -361,6 +369,7 @@ struct ActionsView: View {
                 let result = PopClipToPopGuyAdapter.adapt(config)
                 presentConsent(for: result)
             } catch {
+                logPluginImportFailure(error)
                 importError = error.localizedDescription
                 showImportError = true
             }
@@ -504,6 +513,7 @@ struct ActionsView: View {
                 let result = PopClipToPopGuyAdapter.adapt(config)
                 presentConsent(for: result)
             } catch {
+                logPluginImportFailure(error)
                 importError = error.localizedDescription
                 showImportError = true
             }

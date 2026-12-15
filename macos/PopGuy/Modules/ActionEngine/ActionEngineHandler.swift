@@ -322,6 +322,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
+                logFailure(action: "improve", provider: config.providerKind.rawValue, model: config.model, error: error)
                 viewModel.failWith(message: error.localizedDescription)
                 recordHistory(actionName: "Improve", providerKind: config.providerKind, model: config.model,
                               input: text, output: "", success: false, errorMessage: error.localizedDescription,
@@ -376,6 +377,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
+                logFailure(action: "shorten", provider: config.providerKind.rawValue, model: config.model, error: error)
                 viewModel.failWith(message: error.localizedDescription)
                 recordHistory(actionName: "Shorten", providerKind: config.providerKind, model: config.model,
                               input: text, output: "", success: false, errorMessage: error.localizedDescription,
@@ -430,6 +432,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
+                logFailure(action: "proofread", provider: config.providerKind.rawValue, model: config.model, error: error)
                 viewModel.failWith(message: error.localizedDescription)
                 recordHistory(actionName: "Proofread", providerKind: config.providerKind, model: config.model,
                               input: text, output: "", success: false, errorMessage: error.localizedDescription,
@@ -527,6 +530,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
+                logFailure(action: "custom", provider: action.providerKind.rawValue, model: action.model, error: error)
                 viewModel.failWith(message: error.localizedDescription)
                 recordHistory(actionName: action.title, providerKind: action.providerKind, model: action.model,
                               input: text, output: "", success: false, errorMessage: error.localizedDescription,
@@ -580,6 +584,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
+                logFailure(action: "prompt", provider: config.providerKind.rawValue, model: config.model, error: error)
                 viewModel.failWith(message: error.localizedDescription)
                 recordHistory(actionName: "Prompt", providerKind: config.providerKind, model: config.model,
                               input: text, output: "", success: false, errorMessage: error.localizedDescription,
@@ -637,6 +642,7 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 attachHistoryRecord(recordID, selection: text, to: viewModel)
             } catch {
                 guard myGen == self.generation else { return }
+                logFailure(action: "translate", provider: config.providerKind.rawValue, model: config.model, error: error)
                 viewModel.failWith(message: error.localizedDescription)
                 recordHistory(actionName: "Translate", providerKind: config.providerKind, model: config.model,
                               input: text, output: "", success: false, errorMessage: error.localizedDescription,
@@ -881,6 +887,9 @@ final class ActionEngineHandler: ToolbarActionHandling {
                 )
             } catch {
                 guard myGen == self.generation else { return }
+                // The provider label is a fixed name; the action name can be a user
+                // title, so the log says "dictionary" only.
+                logFailure(action: "dictionary", provider: missProviderLabel, model: nil, error: error)
                 let message: String
                 if let lookupError = error as? DictionaryLookupError {
                     message = Self.dictionaryErrorMessage(lookupError)
@@ -921,6 +930,20 @@ final class ActionEngineHandler: ToolbarActionHandling {
         entry.lexicalEntries.first?.senses.first?.definition
             ?? entry.rawText
             ?? entry.headword
+    }
+
+    // MARK: - Diagnostics
+
+    /// One `action:` line in the diagnostics file log for a failed run: a fixed
+    /// action kind (never a user title), the provider, the model id and the error
+    /// summary, never the error text. Cancellations are not failures and are skipped.
+    private func logFailure(action: String, provider: String, model: String?, error: Error) {
+        guard !DiagnosticsFormat.isCancellation(error) else { return }
+        let modelField = model.map { " model=\(DiagnosticsFormat.safeModel($0))" } ?? ""
+        DiagnosticsLog.shared.log(
+            "action",
+            "\(action) failed, provider=\(provider)\(modelField), \(DiagnosticsFormat.errorSummary(error))"
+        )
     }
 
     // MARK: - Lifecycle

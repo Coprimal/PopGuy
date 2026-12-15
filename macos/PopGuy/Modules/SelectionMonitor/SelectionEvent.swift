@@ -929,6 +929,7 @@ final class SelectionPipeline {
             #if DEBUG
             timingOutcome = "timedOut"
             #endif
+            logCaptureFailure("timed out (probe)", pid: pid)
             if isKeyboardSelectAll {
                 logSelectAll(browser: isBrowser, probe: probe, ax: "skipped", copy: "no", chars: 0)
             }
@@ -949,7 +950,8 @@ final class SelectionPipeline {
                     grewDownward: grewDownward,
                     isDoubleClick: isDoubleClick,
                     generation: generation,
-                    frontmostAtStart: frontmostAtStart
+                    frontmostAtStart: frontmostAtStart,
+                    logsEmptyResult: false
                 )
                 #if DEBUG
                 timingOutcome = debugClipboardOutcome(generation: generation, fallback: timingOutcome)
@@ -1023,6 +1025,7 @@ final class SelectionPipeline {
             #if DEBUG
             timingOutcome = "timedOut"
             #endif
+            logCaptureFailure("timed out (read)", pid: pid)
             if isKeyboardSelectAll {
                 logSelectAll(browser: isBrowser, probe: probe, ax: "timedOut", copy: "no", chars: 0)
             }
@@ -1207,6 +1210,13 @@ final class SelectionPipeline {
     }
     #endif
 
+    /// Diagnostics line for a capture that failed: what failed and the source
+    /// app's bundle id only, never the selected text.
+    private func logCaptureFailure(_ failure: String, pid: pid_t) {
+        let app = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? "unknown"
+        DiagnosticsLog.shared.log("capture", "\(failure), app=\(app)")
+    }
+
     /// One line per keyboard select-all capture: which branch ran and how many
     /// characters came back — never the text itself.
     private func logSelectAll(browser: Bool, probe: String, ax: String, copy: String, chars: Int) {
@@ -1249,6 +1259,10 @@ final class SelectionPipeline {
     /// PopGuy's read, keeps the user's copy (no restore; `shouldKeepUserCopy`).
     ///
     /// `selectionProbeConfirmed`: this capture's probe returned `.present`.
+    ///
+    /// `logsEmptyResult`: an empty copy is logged as a failed capture. False
+    /// when the probe already reported no selection (a Monaco drag), where an
+    /// empty copy is the expected result.
     /// Returns the captured text's character count (0 when nothing was copied)
     /// and the select-all log value: ran, busy (refused: another ⌘C capture
     /// was running), kept (restore skipped for the user's copy), stale (not
@@ -1263,7 +1277,8 @@ final class SelectionPipeline {
         generation: Int,
         frontmostAtStart: pid_t?,
         selectAllCopyKeyMark: Int? = nil,
-        selectionProbeConfirmed: Bool = false
+        selectionProbeConfirmed: Bool = false,
+        logsEmptyResult: Bool = true
     ) async -> (chars: Int, copy: String) {
         // Never post ⌘C once the user switched apps during the AX awaits.
         guard isFrontmostAppUnchanged(since: frontmostAtStart) else {
@@ -1290,7 +1305,12 @@ final class SelectionPipeline {
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             // Nothing useful copied (scroll-drag with no selection, or the
-            // pasteboard did not change). No toolbar.
+            // pasteboard did not change). No toolbar. A refused (busy) or
+            // cancelled capture is not a failed copy, nor is an empty copy
+            // after a probe that found no selection.
+            if logsEmptyResult, !refusedBusy, !Task.isCancelled {
+                logCaptureFailure("copy fallback failed", pid: pid)
+            }
             return (0, copy)
         }
         if lastEmittedGeneration > generation || !isFrontmostAppUnchanged(since: frontmostAtStart) {

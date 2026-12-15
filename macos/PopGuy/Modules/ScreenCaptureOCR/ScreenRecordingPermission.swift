@@ -51,9 +51,15 @@ final class ScreenRecordingPermission: ObservableObject {
         }
     }
 
-    /// Re-read the current grant state.
+    /// Re-read the current grant state. A change since the last read goes to
+    /// the diagnostics log (the first read, in init, is not logged).
     func refresh() {
-        isGranted = CGPreflightScreenCaptureAccess()
+        let granted = CGPreflightScreenCaptureAccess()
+        let changed = granted != isGranted
+        isGranted = granted
+        if changed {
+            DiagnosticsLog.shared.log("permission", "screen recording \(granted ? "granted" : "revoked")")
+        }
     }
 
     /// Show the system prompt asking for Screen Recording permission.
