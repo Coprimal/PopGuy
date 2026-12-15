@@ -9,6 +9,12 @@ Before 1.4.0 Windows had its own versions (0.1.0).
 
 ## [Unreleased]
 
+## [1.5.4] - 2026-12-15
+
+### Fixed
+- OpenRouter: on an account that has never bought credits (or has none left), a new key now starts on the free model router (`openrouter/free`) instead of a paid model that always failed with "HTTP 402: Out of credits". Existing actions keep their model; set it to `openrouter/free` in Settings → Actions if you already saved a key.
+- OpenRouter requests now ask for at most 4,096 output tokens, so a small credit balance is enough for paid models.
+
 ## [1.5.3] - 2026-12-14
 
 ### Added

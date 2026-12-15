@@ -15,6 +15,13 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+## [1.5.4] - 2026-12-15
+
+### Fixed
+- Crash when selecting text or double-clicking inside PopGuy's own windows (such as Settings) while the toolbar was reading the selection in the background.
+- OpenRouter: on an account that has never bought credits (or has none left), a new key now starts on the free model router (`openrouter/free`) instead of a paid model that always failed with "HTTP 402: Out of credits". Existing actions keep their model; set it to `openrouter/free` in Settings → Actions if you already saved a key.
+- OpenRouter requests now ask for at most 4,096 output tokens, so a small credit balance is enough for paid models.
+
 ## [1.5.3] - 2026-12-14
 
 ### Added
