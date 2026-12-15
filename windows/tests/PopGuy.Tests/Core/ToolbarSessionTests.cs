@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using PopGuy.Core;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Dictionaries;
 using PopGuy.Core.History;
 using PopGuy.Core.Providers;
@@ -89,11 +90,12 @@ public sealed class ToolbarSessionTests : IDisposable
         ScriptSource = "$env:POPGUY_TEXT.ToUpper()",
     };
 
-    private ToolbarSession ScriptSession(FakeScripts scripts, AfterRunBehavior afterRun)
+    private ToolbarSession ScriptSession(FakeScripts scripts, AfterRunBehavior afterRun, Action<string>? log = null)
     {
         var settings = new AppSettings { HistoryEnabled = true, CustomActions = [Script with { AfterRun = afterRun }] };
         return new ToolbarSession(
-            new ActionEngine(new ProviderFactory(), _ => null), _history, () => settings, new FrozenClock(), scripts);
+            new ActionEngine(new ProviderFactory(), _ => null), _history, () => settings, new FrozenClock(), scripts,
+            log: log);
     }
 
     private static readonly ToolbarRun ScriptRun = new(ActionIdentifier.Custom(Script.Id), "  teh fox \n");
@@ -128,6 +130,32 @@ public sealed class ToolbarSessionTests : IDisposable
         var record = Assert.Single(_history.Records);
         Assert.False(record.Success);
         Assert.Equal("HTTP 401: invalid key", record.ErrorMessage);
+    }
+
+    // Diagnostics (macOS ActionEngineHandler.logFailure): a provider failure logs one content-free line (the fixed action
+    // kind, the provider's raw value, the model and the error summary, never the response body); a cancellation logs
+    // nothing.
+    [Fact]
+    public async Task ProviderFailureLogsOneContentFreeLineAndCancellationNone()
+    {
+        var lines = new List<string>();
+        var settings = new AppSettings();
+        ToolbarSession LoggingSession(IProvider provider)
+        {
+            var factory = new ProviderFactory();
+            factory.Register(ProviderKind.OpenAi, _ => provider);
+            return new ToolbarSession(new ActionEngine(factory, _ => "pg-test-key"), _history, () => settings,
+                new FrozenClock(), log: lines.Add);
+        }
+
+        await LoggingSession(new FakeProvider([], ProviderError.Http(401, "invalid key sk-secret"))).RunAsync(Improve);
+        await LoggingSession(new FakeProvider([], new OperationCanceledException())).RunAsync(Improve);
+
+        var line = Assert.Single(lines);
+        Assert.Equal(
+            $"action: improve failed, provider=openai model={DiagnosticsFormat.SafeModel(settings.ImproveConfig.Model)}, httpError 401",
+            line);
+        Assert.Equal(line, DiagnosticsFormat.Scrub(line));
     }
 
     // macOS recordSpeak: one record at trigger time with the selected engine and accent, no output; none for an
@@ -208,7 +236,9 @@ public sealed class ToolbarSessionTests : IDisposable
     [Fact]
     public async Task ScriptFailureShowsItsMessageAndHandsNothingToTheApp()
     {
-        var session = ScriptSession(new FakeScripts(null, new ScriptActionError("Script exited with status 1: boom")), AfterRunBehavior.PasteResult);
+        var lines = new List<string>();
+        var error = new ScriptActionError("Script exited with status 1: boom");
+        var session = ScriptSession(new FakeScripts(null, error), AfterRunBehavior.PasteResult, lines.Add);
         var finished = false;
         session.ScriptFinished += _ => finished = true;
 
@@ -218,6 +248,10 @@ public sealed class ToolbarSessionTests : IDisposable
         Assert.False(finished);
         var record = Assert.Single(_history.Records);
         Assert.False(record.Success);
+        // Diagnostics (macOS ToolbarViewModel): the error summary only, never the script's message.
+        var line = Assert.Single(lines);
+        Assert.Equal($"action: script failed, {DiagnosticsFormat.ErrorSummary(error)}", line);
+        Assert.DoesNotContain("boom", line);
     }
 
     // A stopped script writes nothing when it ends: no state, no history, and no ScriptFinished (the App would copy or

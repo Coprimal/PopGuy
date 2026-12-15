@@ -234,7 +234,9 @@ actor MLXHelperManager {
         teardownProcess()
 
         guard FileManager.default.fileExists(atPath: helperURL.path) else {
-            throw MLXHelperError.helperNotFound(helperURL.path)
+            let failure = MLXHelperError.helperNotFound(helperURL.path)
+            logHelperFailure(failure)
+            throw failure
         }
 
         let proc = Process()
@@ -260,7 +262,9 @@ actor MLXHelperManager {
         do {
             try proc.run()
         } catch {
-            throw MLXHelperError.launchFailed(error.localizedDescription)
+            let failure = MLXHelperError.launchFailed(error.localizedDescription)
+            logHelperFailure(failure)
+            throw failure
         }
 
         process = proc
@@ -393,6 +397,12 @@ actor MLXHelperManager {
     private func handleProcessExit(epoch: Int) {
         guard epoch == processEpoch else { return }
 
+        // Unexpected during startup or a request; an idle exit (watchdog, even
+        // with a status poll in flight) is normal and not logged.
+        if !isIdle || readyWaiter != nil {
+            logHelperFailure(MLXHelperError.processExited, exitedProcess: process)
+        }
+
         readyTimeoutTask?.cancel()
         readyTimeoutTask = nil
         statusTimeoutTask?.cancel()
@@ -415,7 +425,7 @@ actor MLXHelperManager {
             process = nil
             stdinHandle = nil
         } else {
-            failActiveRequest(MLXHelperError.processExited)
+            failActiveRequest(MLXHelperError.processExited, logged: false)
             process = nil
             stdinHandle = nil
         }
@@ -432,6 +442,7 @@ actor MLXHelperManager {
         // Resume the waiter first (correct error), then full teardown
         // (bumps epoch, cancels readerTask, nils process/stdin).
         // teardownProcess() sees readyWaiter == nil and skips its own resume.
+        logHelperFailure(MLXHelperError.startupTimeout)
         waiter.resume(throwing: MLXHelperError.startupTimeout)
         teardownProcess()
     }
@@ -447,13 +458,36 @@ actor MLXHelperManager {
         activeRequest = .none
     }
 
-    private func failActiveRequest(_ error: Error) {
+    /// `logged: false` for an intentional pre-empt, or when the caller already
+    /// logged the failure. Nothing is logged when no request is in flight.
+    private func failActiveRequest(_ error: Error, logged: Bool = true) {
+        if logged, !isIdle { logHelperFailure(error) }
         switch activeRequest {
         case .generate(let cont): cont.finish(throwing: error)
         case .download(let cont): cont.finish(throwing: error)
         case .none: break
         }
         activeRequest = .none
+    }
+
+    private var isIdle: Bool {
+        if case .none = activeRequest { return true }
+        return false
+    }
+
+    // MARK: - Diagnostics
+
+    /// One `local-model:` line in the diagnostics file log: the MLXHelperError
+    /// case only (never its message, which can hold a path or helper output),
+    /// plus the exit status when the helper process has already exited.
+    private func logHelperFailure(_ error: Error, exitedProcess: Process? = nil) {
+        var message = DiagnosticsFormat.errorSummary(error)
+        // Foundation's Process raises an exception when the status of a
+        // still-running process is read: stdout can close just before exit.
+        if let exitedProcess, !exitedProcess.isRunning {
+            message += ", exit status \(exitedProcess.terminationStatus)"
+        }
+        DiagnosticsLog.shared.log("local-model", message)
     }
 
     // MARK: - Send request
@@ -486,7 +520,7 @@ actor MLXHelperManager {
         } else {
             // In-flight: fail the active stream immediately so its consumer
             // sees an error, then tear down (increments epoch) and relaunch.
-            failActiveRequest(MLXHelperError.processExited)
+            failActiveRequest(MLXHelperError.processExited, logged: false)
             teardownProcess()
             try await launchIfNeeded()
         }

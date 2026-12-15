@@ -1,3 +1,4 @@
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Settings;
 using PopGuy.Core.Text;
 using PopGuy.Core.Toolbar;
@@ -172,7 +173,7 @@ public sealed class ChordMonitor
         }
         catch (Exception e)
         {
-            _log?.Invoke($"chord: fire failed, {e.GetType().Name} {e.Message}");
+            _log?.Invoke($"chord: fire failed, {DiagnosticsFormat.ErrorSummary(e)}");
         }
     }
 
@@ -203,7 +204,7 @@ public sealed class ChordMonitor
             }
             catch (Exception e)
             {
-                _log?.Invoke($"chord: a Fired handler threw, {e.GetType().Name} {e.Message}");
+                _log?.Invoke($"chord: a Fired handler threw, {DiagnosticsFormat.ErrorSummary(e)}");
             }
         });
     }

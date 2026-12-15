@@ -1,5 +1,7 @@
 using System.Globalization;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
+using PopGuy.Core.Json;
 using PopGuy.Core.Speak.CloudTts;
 using PopGuy.Core.Toolbar;
 
@@ -68,6 +70,12 @@ public sealed class SpeakCoordinator
         _playbackStartTimeout = playbackStartTimeout ?? DefaultPlaybackStartTimeout;
         _dictionary = dictionary ?? new DictionaryAudioEngine();
     }
+
+    /// <summary>
+    /// The diagnostics log: one <c>tts:</c> line per cloud synthesis failure (macOS CloudTTSEngine), never the error
+    /// message, URL, key or text; cancellations and superseded requests log nothing. Null logs nothing.
+    /// </summary>
+    public Action<string>? Log { get; init; }
 
     /// <summary>Raised after any published state changes, on the thread that changed it.</summary>
     public event Action? Changed;
@@ -310,6 +318,7 @@ public sealed class SpeakCoordinator
             return false;
 
         byte[]? audio = null;
+        Exception? failure = null;
         try
         {
             var language = accent.Bcp47();
@@ -318,12 +327,15 @@ public sealed class SpeakCoordinator
                 SpeakRules.CloudSpeechSpeed(settings.Rate), settings.Pitch, ttsConfig);
             audio = await provider.SynthesizeAsync(synthesis, key, request.Token);
         }
-        catch (Exception)
+        catch (Exception e)
         {
-            // Any failure falls back (macOS parity); the error is not shown.
+            // Any failure falls back (macOS parity); the error is not shown, only logged.
+            failure = e;
         }
         if (!IsCurrent(request))
             return true;
+        if (failure is not null && !DiagnosticsFormat.IsCancellation(failure) && !request.Token.IsCancellationRequested)
+            Log?.Invoke($"tts: {RawValueEnumConverter<TtsProviderKind>.ToRaw(kind)} failed, {DiagnosticsFormat.ErrorSummary(failure)}");
         if (audio is not { Length: > 0 })
             return false;
         return await PlayAsync(request, new MemoryStream(audio), AudioContentTypes.Mp3, ReplaySource.CloudCache, audio);

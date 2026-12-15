@@ -1,6 +1,8 @@
 using System.Text;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.History;
+using PopGuy.Core.Json;
 using PopGuy.Core.Providers;
 using PopGuy.Core.Settings;
 
@@ -158,6 +160,12 @@ public sealed class FollowUpSession
     public event Action? Changed;
 
     public FollowUpSeed Seed { get; }
+
+    /// <summary>
+    /// The diagnostics log: a failed run that was not stopped or replaced writes one content-free line (macOS
+    /// FollowUpRunner); a cancellation none. Null: nothing is logged.
+    /// </summary>
+    public Action<string>? Log { get; init; }
 
     /// <summary>A snapshot of the conversation, oldest first; the seed's result is the first message.</summary>
     public IReadOnlyList<FollowUpMessage> Messages
@@ -436,6 +444,7 @@ public sealed class FollowUpSession
         var lastRaised = startedAt;
         string? output = null;
         string? error = null;
+        Exception? failure = null;
         try
         {
             // Every engine failure surfaces on the first MoveNextAsync, so one try covers the whole enumeration.
@@ -472,6 +481,7 @@ public sealed class FollowUpSession
         catch (Exception e)
         {
             error = e.Message;
+            failure = e;
         }
 
         lock (_gate)
@@ -485,6 +495,11 @@ public sealed class FollowUpSession
             _cts = null;
         }
         Changed?.Invoke();
+
+        // Metadata only: the error's kind or status, never its message.
+        if (failure is not null && Log is { } log && !DiagnosticsFormat.IsCancellation(failure))
+            log($"followup: request failed, provider={RawValueEnumConverter<ProviderKind>.ToRaw(kind)} "
+                + $"model={DiagnosticsFormat.SafeModel(model)}, {DiagnosticsFormat.ErrorSummary(failure)}");
 
         if (s.HistoryEnabled && Seed.HistoryId is { } recordId)
         {

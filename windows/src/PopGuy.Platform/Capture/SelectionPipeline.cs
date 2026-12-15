@@ -1,5 +1,6 @@
 using System.Drawing;
 using System.Threading.Channels;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Settings;
 using PopGuy.Core.Toolbar;
 using PopGuy.Platform.Browser;
@@ -265,7 +266,7 @@ public sealed class SelectionPipeline : IDisposable
         }
         catch (Exception e)
         {
-            _log?.Invoke($"selection: capture failed, {e.GetType().Name} {e.Message}");
+            _log?.Invoke($"selection: capture failed, {DiagnosticsFormat.ErrorSummary(e)}");
         }
     }
 

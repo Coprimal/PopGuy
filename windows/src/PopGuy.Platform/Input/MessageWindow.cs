@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using PopGuy.Core.Diagnostics;
 using Windows.Win32;
 using Windows.Win32.Foundation;
 using Windows.Win32.UI.WindowsAndMessaging;
@@ -222,7 +223,7 @@ internal sealed class MessageWindow : IDisposable
             }
             catch (Exception e)
             {
-                _log?.Invoke($"message window: a posted action threw, {e.GetType().Name} {e.Message}");
+                _log?.Invoke($"message window: a posted action threw, {DiagnosticsFormat.ErrorSummary(e)}");
             }
         }
         return new LRESULT(0);
@@ -270,7 +271,7 @@ internal sealed class MessageWindow : IDisposable
                 }
                 catch (Exception e)
                 {
-                    window._log?.Invoke($"message window: a handler for 0x{message:X4} threw, {e.GetType().Name} {e.Message}");
+                    window._log?.Invoke($"message window: a handler for 0x{message:X4} threw, {DiagnosticsFormat.ErrorSummary(e)}");
                 }
             }
         }

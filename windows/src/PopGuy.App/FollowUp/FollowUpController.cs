@@ -1,5 +1,6 @@
 using Microsoft.UI.Dispatching;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.History;
 using PopGuy.Core.Settings;
 using PopGuy.Core.Toolbar;
@@ -89,6 +90,7 @@ internal sealed class FollowUpController
         }
         var session = new FollowUpSession(seed, _engine, _history, () => _settings.Current)
         {
+            Log = _log,
             // Before the view model reads the session.
             IsPinned = pinned,
             IsInputRevealed = inputRevealed,
@@ -170,7 +172,7 @@ internal sealed class FollowUpController
         }
         catch (Exception e)
         {
-            _log($"follow-up put back: failed, {e.GetType().Name} {e.Message}");
+            _log($"follow-up put back: failed, {DiagnosticsFormat.ErrorSummary(e)}");
             result = new PasteBackResult(PasteBackStatus.Refused, "failed");
         }
         finally

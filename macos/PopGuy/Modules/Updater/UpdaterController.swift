@@ -8,6 +8,8 @@
 // gentle-reminder contract: while the menu bar item exists, scheduled
 // (background) updates badge its icon instead of showing Sparkle's alert;
 // user-initiated updates are handled entirely by Sparkle's standard UI.
+// DiagnosticsUpdaterDelegate only logs aborted update cycles to the
+// diagnostics file log.
 //
 // Strict concurrency:
 //   UpdaterController is @MainActor. SPUStandardUpdaterController is also
@@ -53,13 +55,15 @@ final class UpdaterController: ObservableObject {
 
     private let updaterController: SPUStandardUpdaterController
     private let driverDelegate = GentleUpdaterDriverDelegate()
+    /// Held strongly here: Sparkle keeps its updater delegate weak.
+    private let updaterDelegate = DiagnosticsUpdaterDelegate()
 
     // MARK: - Init
 
     init() {
         updaterController = SPUStandardUpdaterController(
             startingUpdater: false,
-            updaterDelegate: nil,
+            updaterDelegate: updaterDelegate,
             userDriverDelegate: driverDelegate
         )
 
@@ -119,6 +123,27 @@ final class UpdaterController: ObservableObject {
     func clearUpdate() {
         updateAvailable = false
         pendingVersion = nil
+    }
+}
+
+// MARK: - DiagnosticsUpdaterDelegate
+
+/// Sparkle updater delegate that only writes failed update cycles to the
+/// diagnostics log (error domain + code, never the message or the feed URL).
+/// Sparkle's updater delegate protocol is main-actor isolated, hence @MainActor.
+@MainActor
+final class DiagnosticsUpdaterDelegate: NSObject, SPUUpdaterDelegate {
+
+    /// Sparkle reports "no update found" and a user cancel of the install
+    /// authorization through this callback too; neither is a failure.
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        let nsError = error as NSError
+        if nsError.domain == SUSparkleErrorDomain,
+           nsError.code == Int(SUError.noUpdateError.rawValue)
+            || nsError.code == Int(SUError.installationCanceledError.rawValue) {
+            return
+        }
+        DiagnosticsLog.shared.log("update", "check failed, \(DiagnosticsFormat.errorSummary(error))")
     }
 }
 

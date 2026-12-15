@@ -2,7 +2,7 @@
 <!--
     Settings → About (macOS AboutView.swift, spec-3 §5.8): the PopGuy card (logo, name, version, GitHub link), why
     Windows warns about the unsigned app (Windows only), the Updates card (automatic checks, Check for Updates… and the
-    last result) and the Info card (Author, Website, Contact, Discussions, Acknowledgements), as Windows 11 Settings
+    last result), the Diagnostics cards (Export Logs…, Open Log Folder, Report an Issue) and the Info card (Author, Website, Contact, Discussions, Acknowledgements), as Windows 11 Settings
     cards under the macOS card titles. The header is the window's.
 -->
 <Page
@@ -105,6 +105,23 @@
                             Visibility="Collapsed" />
                         <Button x:Name="CheckButton" Content="Check for Updates…" />
                     </StackPanel>
+                </controls:SettingsCard>
+
+                <!-- Diagnostics (macOS AboutView's Diagnostics card): the log and app details, never text or keys. -->
+                <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Diagnostics" />
+                <TextBlock
+                    Margin="1,0,0,4"
+                    Style="{StaticResource CaptionStyle}"
+                    Text="Logs hold errors and app events, never your text or API keys." />
+
+                <controls:SettingsCard Description="Save the log and app details to a text file." Header="Export Logs">
+                    <Button x:Name="ExportLogsButton" Content="Export Logs…" />
+                </controls:SettingsCard>
+                <controls:SettingsCard Description="Show the log file in File Explorer." Header="Log Folder">
+                    <Button x:Name="OpenLogFolderButton" Content="Open Log Folder" />
+                </controls:SettingsCard>
+                <controls:SettingsCard Description="Open a new GitHub issue with your app details filled in." Header="Report an Issue">
+                    <Button x:Name="ReportIssueButton" Content="Report an Issue" />
                 </controls:SettingsCard>
 
                 <TextBlock Style="{StaticResource SectionHeaderStyle}" Text="Info" />

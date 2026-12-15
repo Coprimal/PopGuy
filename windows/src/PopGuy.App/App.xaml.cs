@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Onboarding;
 using PopGuy.Services;
 using PopGuy.Settings;
@@ -31,6 +32,9 @@ public partial class App : Application
     private DispatcherQueue? _dispatcher;
     private bool _shutDown;
 
+    /// <summary>The most stack frames a crash line writes, one log line each (a log line is cut at 2,000 characters).</summary>
+    private const int MaxStackFrames = 40;
+
     public App()
     {
         InitializeComponent();
@@ -55,6 +59,8 @@ public partial class App : Application
         {
             _services = AppServices.Start(_dispatcher);
             UnhandledException += OnUnhandledException;
+            AppDomain.CurrentDomain.UnhandledException += OnFatalException;
+            TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
             _services.SettingsRequested += ShowSettings;
             _services.SetupGuideRequested += ShowOnboarding;
             _services.EmojiSettingsRequested += ShowEmojiPickerSettings;
@@ -65,9 +71,16 @@ public partial class App : Application
         }
         catch (Exception e)
         {
-            // Logged by AppServices. Without the triggers, and with no tray icon or window to quit from, PopGuy exits
-            // rather than linger unseen (a later launch would only be redirected to it).
+            // A failed AppServices.Start logged itself. Without the triggers, and with no tray icon or window to quit
+            // from, PopGuy exits rather than linger unseen (a later launch would only be redirected to it).
             System.Diagnostics.Debug.WriteLine($"PopGuy services did not start: {e.GetType().Name}");
+            if (_services is not null)
+            {
+                // Started, then the wiring here failed: log it, and stop the services (a clean exit, marker removed).
+                _services.Log.Write($"app: start failed, {DiagnosticsFormat.ErrorSummary(e)}");
+                _services.Dispose();
+                _services = null;
+            }
             _dispatcher.TryEnqueue(Exit);
             return;
         }
@@ -215,6 +228,8 @@ public partial class App : Application
             _services.Updates.ExitRequested -= Shutdown;
         }
         UnhandledException -= OnUnhandledException;
+        AppDomain.CurrentDomain.UnhandledException -= OnFatalException;
+        TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
         if (_tray is not null) _tray.SessionEnding -= OnSessionEnding;
         _tray?.Dispose();
         _tray = null;
@@ -234,10 +249,61 @@ public partial class App : Application
         _dispatcher?.TryEnqueue(Shutdown);
     }
 
-    // The framework's message and the stack: an error raised inside the XAML framework names only a parameter.
-    private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e) =>
-        _services?.Log.Write(
-            $"unhandled: {e.Exception.GetType().Name} 0x{e.Exception.HResult:X8} {e.Exception.Message} | {e.Message}\n{e.Exception.StackTrace}");
+    /// <summary>
+    /// The framework's message and the stack: an error raised inside the XAML framework names only a parameter. The log
+    /// scrubs both messages; a provider error's can hold a response body, so it is reduced to its summary. Any thread
+    /// (as the two handlers below): the services may already be gone at exit.
+    /// </summary>
+    private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
+    {
+        var exception = Unwrapped(e.Exception);
+        var detail = exception is PopGuy.Core.Providers.ProviderError
+            ? DiagnosticsFormat.ErrorSummary(exception)
+            : $"{exception.GetType().Name} 0x{exception.HResult:X8} {exception.Message} | {e.Message}";
+        WriteCrash($"app: unhandled: {detail}", exception);
+    }
+
+    /// <summary>
+    /// The process ends after this: the session marker stays, so the next launch logs that this run did not exit
+    /// cleanly.
+    /// </summary>
+    private void OnFatalException(object sender, System.UnhandledExceptionEventArgs e)
+    {
+        if (e.ExceptionObject is Exception exception)
+        {
+            var inner = Unwrapped(exception);
+            WriteCrash($"app: fatal unhandled: {DiagnosticsFormat.ErrorSummary(inner)}", inner);
+        }
+        else
+        {
+            _services?.Log.Write($"app: fatal unhandled: {e.ExceptionObject?.GetType().Name ?? "null"}");
+        }
+    }
+
+    /// <summary>A faulted task nobody awaited, found by the finalizer: logged, never fatal (not observed here).</summary>
+    private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        var inner = Unwrapped(e.Exception);
+        WriteCrash($"app: unobserved task exception (non-fatal): {DiagnosticsFormat.ErrorSummary(inner)}", inner);
+    }
+
+    /// <summary>An <see cref="AggregateException"/>'s first inner exception (flattened), else the exception itself.</summary>
+    private static Exception Unwrapped(Exception exception) =>
+        exception is AggregateException aggregate ? aggregate.Flatten().InnerExceptions.FirstOrDefault() ?? exception : exception;
+
+    /// <summary>
+    /// <paramref name="head"/>, then <paramref name="exception"/>'s stack one frame per line (the log flattens a
+    /// message to one line), at most <see cref="MaxStackFrames"/>.
+    /// </summary>
+    private void WriteCrash(string head, Exception exception)
+    {
+        if (_services?.Log is not { } log) return;
+        log.Write(head);
+        var frames = exception.StackTrace?.Split(
+            '\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? Array.Empty<string>();
+        foreach (var frame in frames.Take(MaxStackFrames)) log.Write($"app: stack {frame}");
+        if (frames.Length > MaxStackFrames) log.Write($"app: stack ({frames.Length - MaxStackFrames} more frames)");
+    }
 
 #if DEBUG
     // Phase 2 gate: the VM reads this file to check the process architecture of the installed build.
@@ -259,7 +325,7 @@ public partial class App : Application
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            System.Diagnostics.Debug.WriteLine($"Launch probe failed: {ex.Message}");
+            System.Diagnostics.Debug.WriteLine($"Launch probe failed: {DiagnosticsFormat.ErrorSummary(ex)}");
         }
     }
 #endif

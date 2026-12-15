@@ -58,6 +58,9 @@ final class OCRCaptureController {
             }
             onText?(trimmed, result.mouseUpPoint, image)
         } catch {
+            if !DiagnosticsFormat.isCancellation(error) {
+                DiagnosticsLog.shared.log("ocr", "capture failed, \(DiagnosticsFormat.errorSummary(error))")
+            }
             showCaptureFailedAlert()
         }
     }
@@ -77,6 +80,7 @@ final class OCRCaptureController {
             return true
         }
 
+        DiagnosticsLog.shared.log("ocr", "screen recording not granted")
         showPermissionAlert()
         return false
     }

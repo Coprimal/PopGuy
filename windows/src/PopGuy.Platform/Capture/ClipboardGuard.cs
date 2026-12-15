@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Text;
 using PopGuy.Platform.Input;
 using Windows.Win32;
@@ -918,7 +919,7 @@ public sealed class ClipboardHistoryCache : IDisposable
             }
             catch (Exception e)
             {
-                _log?.Invoke($"clipboard cache: snapshot {sequenceNumber} failed, {e.GetType().Name} {e.Message}");
+                _log?.Invoke($"clipboard cache: snapshot {sequenceNumber} failed, {DiagnosticsFormat.ErrorSummary(e)}");
             }
         }
     }

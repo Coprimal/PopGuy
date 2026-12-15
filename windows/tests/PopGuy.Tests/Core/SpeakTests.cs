@@ -187,6 +187,40 @@ public sealed class SpeakTests
         await replay;
     }
 
+    // Diagnostics parity with macOS CloudTTSEngine.logFailure: one content-free "tts:" line per cloud failure, never the
+    // error message (it can hold a URL with the key), and nothing for a cancellation. The fallback is unchanged.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CloudFailureLogsOneContentFreeLineAndCancellationLogsNothing(bool cancelled)
+    {
+        Exception error = cancelled
+            ? new OperationCanceledException("key=SECRET")
+            : new InvalidOperationException("https://tts.example/v1?key=SECRET");
+        var lines = new List<string>();
+        var system = new FakeSystemTts();
+        var playback = new FakePlayback();
+        var speak = new SpeakCoordinator(system, playback, _ => new FakeCloud(error), _ => "pg-test-key")
+        {
+            Log = line => { lock (lines) lines.Add(line); },
+        };
+
+        var run = speak.SpeakAsync("Hello", SpeakAccent.UsEnglish, Cloud, new());
+        await WaitUntil(() => speak.Phase == SpeakPhase.Playing);
+
+        Assert.Equal("wav:Hello", Assert.Single(playback.Played).Audio);
+        lock (lines)
+        {
+            if (cancelled)
+                Assert.Empty(lines);
+            else
+                Assert.Equal("tts: openai_tts failed, InvalidOperationException 0x80131509", Assert.Single(lines));
+            Assert.All(lines, line => Assert.DoesNotContain("SECRET", line));
+        }
+        playback.EndCurrent();
+        await run;
+    }
+
     [Fact]
     public async Task ReplayReusesTheCachedCloudAudioWithoutANewRequest()
     {

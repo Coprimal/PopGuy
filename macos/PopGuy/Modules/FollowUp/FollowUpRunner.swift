@@ -131,6 +131,14 @@ final class FollowUpRunner: FollowUpRunning {
                 // (during launch); the token check covers both and tells a
                 // pre-empt from a real helper crash.
                 let preempted = token.map { !mlxBusy.isHeld(by: $0) } ?? false
+                // A pre-empt is a supersede, not a failure: not logged.
+                if !preempted, !DiagnosticsFormat.isCancellation(error) {
+                    DiagnosticsLog.shared.log(
+                        "followup",
+                        "request failed, provider=\(plan.config.providerKind.rawValue) model=\(DiagnosticsFormat.safeModel(plan.config.model)), "
+                            + DiagnosticsFormat.errorSummary(error)
+                    )
+                }
                 let message = preempted ? Self.preemptedMessage : error.localizedDescription
                 Self.record(output: "", errorMessage: message, typed: typed, plan: plan,
                             request: request, handler: handler)

@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Settings;
 
 namespace PopGuy.Platform.Input;
@@ -160,7 +161,7 @@ public sealed class HotkeyService : IDisposable
         }
         catch (Exception e) when (e is Win32Exception or ArgumentOutOfRangeException or InvalidOperationException or TimeoutException)
         {
-            _log?.Invoke($"hotkeys: register failed, {e.GetType().Name} {e.Message}");
+            _log?.Invoke($"hotkeys: register failed, {DiagnosticsFormat.ErrorSummary(e)}");
             return HotkeyStatus.Invalid;
         }
     }
@@ -195,7 +196,7 @@ public sealed class HotkeyService : IDisposable
                 }
                 catch (Exception e)
                 {
-                    _log?.Invoke($"hotkeys: a Fired handler threw, {e.GetType().Name} {e.Message}");
+                    _log?.Invoke($"hotkeys: a Fired handler threw, {DiagnosticsFormat.ErrorSummary(e)}");
                 }
             }
         }
