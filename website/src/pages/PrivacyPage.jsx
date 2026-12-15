@@ -29,6 +29,10 @@ const sections = [
     body: "PopGuy keeps a history of your recent actions (up to 500) in `~/Library/Application Support/PopGuy/history.json`. It never leaves your Mac. You can turn history off, keep only short previews, or clear it at any time in Settings → History."
   },
   {
+    title: "Diagnostics log",
+    body: "PopGuy keeps a local diagnostics log of errors and app events in `~/Library/Logs/PopGuy`, to help fix bugs. It never holds your selected text, prompts, results, or API keys. It never leaves your Mac unless you export it in Settings → About → Export Logs… and attach it to a GitHub issue yourself."
+  },
+  {
     title: "Settings",
     body: "Your preferences and custom actions are saved locally on your Mac. Nothing is synced to a cloud."
   },
