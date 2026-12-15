@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading.Channels;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Toolbar;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -407,7 +408,7 @@ public sealed class GlobalInput : IDisposable
             catch (Exception e)
             {
                 // Never across the native frame (FailFast); the event still goes on.
-                _log?.Invoke($"global input: keyboard hook threw, {e.GetType().Name} {e.Message}");
+                _log?.Invoke($"global input: keyboard hook threw, {DiagnosticsFormat.ErrorSummary(e)}");
             }
         }
         // A swallowed Enter goes no further: neither the next hooks nor the foreground app see it.
@@ -456,7 +457,7 @@ public sealed class GlobalInput : IDisposable
             }
             catch (Exception e)
             {
-                _log?.Invoke($"global input: mouse hook threw, {e.GetType().Name} {e.Message}");
+                _log?.Invoke($"global input: mouse hook threw, {DiagnosticsFormat.ErrorSummary(e)}");
             }
         }
         return PInvoke.CallNextHookEx(_mouseHook, code, wParam, lParam);

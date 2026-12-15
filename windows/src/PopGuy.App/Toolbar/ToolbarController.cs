@@ -3,6 +3,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media.Imaging;
 using PopGuy.Composer;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Dictionaries;
 using PopGuy.Core.Settings;
 using PopGuy.Core.Speak;
@@ -427,7 +428,7 @@ internal sealed class ToolbarController : IDisposable
         }
         catch (Exception e)
         {
-            _log($"chord: capture failed, {e.GetType().Name} {e.Message}");
+            _log($"chord: capture failed, {DiagnosticsFormat.ErrorSummary(e)}");
         }
         finally
         {
@@ -510,7 +511,7 @@ internal sealed class ToolbarController : IDisposable
         if (!IsSource(source)) return;
         if (Interlocked.Exchange(ref _capturing, 1) == 1)
         {
-            _log("hotkey: ignored, a capture is running");
+            _log("shortcut: ignored, a capture is running");
             return;
         }
         Watch(Task.Run(async () =>
@@ -519,7 +520,7 @@ internal sealed class ToolbarController : IDisposable
             {
                 var result = await SelectionCapture.CaptureAsync(CaptureMode.Explicit, source, isUserKeyDown: _input.IsUserKeyDown)
                     .ConfigureAwait(false);
-                _log($"hotkey: capture {result.Status} ({result.Reason}, {result.Method}), {result.Text.Length} chars");
+                _log($"shortcut: capture {result.Status} ({result.Reason}, {result.Method}), {result.Text.Length} chars");
                 CapturedSelection? capture = result.Status switch
                 {
                     SelectionCaptureStatus.Captured => new(result.Text, result.IsEditable, FirstRect(result.SelectionRects), source, Host: ReadHost(source)),
@@ -1279,7 +1280,7 @@ internal sealed class ToolbarController : IDisposable
         }
         catch (Exception e)
         {
-            _log($"paste: failed, {e.GetType().Name} {e.Message}");
+            _log($"paste: failed, {DiagnosticsFormat.ErrorSummary(e)}");
             result = new PasteBackResult(PasteBackStatus.Refused, "failed");
         }
         // Resumes on the UI thread (the dispatcher's synchronization context).
@@ -1379,7 +1380,7 @@ internal sealed class ToolbarController : IDisposable
 
     /// <summary>Logs a background task that failed instead of losing the exception.</summary>
     private void Watch(Task task, string what) => task.ContinueWith(
-        t => _log($"{what}: failed, {t.Exception!.GetBaseException().GetType().Name} {t.Exception.GetBaseException().Message}"),
+        t => _log($"{what}: failed, {DiagnosticsFormat.ErrorSummary(t.Exception!.GetBaseException())}"),
         CancellationToken.None,
         TaskContinuationOptions.OnlyOnFaulted,
         TaskScheduler.Default);

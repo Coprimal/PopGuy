@@ -1,9 +1,9 @@
 using System.ComponentModel;
-using System.Globalization;
 using Microsoft.UI.Dispatching;
 using PopGuy.Composer;
 using PopGuy.Core;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Dictionaries;
 using PopGuy.Core.History;
 using PopGuy.Core.Providers;
@@ -49,14 +49,16 @@ internal sealed class AppServices : IDisposable
     private readonly SystemTts _systemTts = new();
     private readonly Dictionary<TtsProviderKind, ITtsProvider> _ttsProviders;
     private readonly DispatcherQueue _dispatcher;
+    private readonly SessionMarker _marker;
     private SpeakCoordinator? _speakPreview;
     private int _disposed;
 
-    private AppServices(AppLog log, AppPaths paths, DispatcherQueue dispatcher)
+    private AppServices(AppLog log, SessionMarker marker, AppPaths paths, DispatcherQueue dispatcher)
     {
         Log = log;
         Paths = paths;
         _dispatcher = dispatcher;
+        _marker = marker;
         Settings = new SettingsStore(paths);
         // Before any window exists (the toolbar is created below), so each window's theme follows Settings → Appearance.
         ThemeApplier.Initialize(Settings);
@@ -78,7 +80,8 @@ internal sealed class AppServices : IDisposable
         var scripts = new ScriptActionEngine(onStarted: process => ChildProcessJob.Scripts.Assign(process));
         // Babylon takes part in a lookup only while one of the settings' .bgl files is enabled (read at each lookup).
         var dictionary = new DictionaryEngine(DictionaryEngine.DefaultProviders(() => Settings.Current.BabylonDictionaries));
-        var session = new ToolbarSession(engine, History, () => Settings.Current, scripts: scripts, dictionary: dictionary);
+        var session = new ToolbarSession(
+            engine, History, () => Settings.Current, scripts: scripts, dictionary: dictionary, log: log.Write);
         // One cloud adapter per kind, created once; the coordinator reads each key when a request needs it (off the UI
         // thread: it routes on the thread pool), never caching it.
         _ttsProviders = new Dictionary<TtsProviderKind, ITtsProvider>
@@ -205,17 +208,28 @@ internal sealed class AppServices : IDisposable
     public void NewComposer(nint sourceHwnd, bool allowSubmit) => _composer.BeginCompose(sourceHwnd, allowSubmit);
 
     /// <summary>
-    /// Builds every service and starts the triggers. UI thread (the toolbar window is created here). Throws when Windows
-    /// refuses the hooks or the clipboard listener (<see cref="Win32Exception"/>); the log then has the reason.
+    /// Writes the launch line and the session marker (macOS beginDiagnosticsSession), with a line when the previous run
+    /// left its marker behind, then builds every service and starts the triggers. UI thread (the toolbar window is
+    /// created here). Throws when Windows refuses the hooks or the clipboard listener (<see cref="Win32Exception"/>); the
+    /// log then has the reason, and the marker is removed (a failed start is not a crash).
     /// </summary>
     public static AppServices Start(DispatcherQueue dispatcher)
     {
         var paths = AppPaths.Resolve();
         var log = AppLog.Open(paths);
-        log.Write($"start, version {App.Version}");
+        var marker = new SessionMarker(paths);
+        log.Write(DiagnosticsSnapshot.LaunchLine());
+        if (marker.Begin(DateTimeOffset.Now) is { } previousStart)
+        {
+            // MinValue: the marker was left behind but its start time is unknown.
+            var started = previousStart == DateTimeOffset.MinValue
+                ? "start time unknown"
+                : $"started {DiagnosticsFormat.Iso8601(previousStart)}";
+            log.Write($"app: previous run did not exit cleanly ({started})");
+        }
         try
         {
-            var services = new AppServices(log, paths, dispatcher);
+            var services = new AppServices(log, marker, paths, dispatcher);
             services._controller.Start();
             services.SyncComposerServer();
             services.SyncEmojiPicker();
@@ -226,7 +240,8 @@ internal sealed class AppServices : IDisposable
         }
         catch (Exception e)
         {
-            log.Write($"start failed, {e.GetType().Name} {e.Message}");
+            log.Write($"app: start failed, {DiagnosticsFormat.ErrorSummary(e)}");
+            marker.End();
             log.Dispose();
             throw;
         }
@@ -330,8 +345,8 @@ internal sealed class AppServices : IDisposable
 
     /// <summary>
     /// Saves the composer's draft and stops its pipe (while its window is still open), closes the Follow-up windows
-    /// (their runs stop), stops speech, then the triggers, then the input they read, then the toolbar; flushes history
-    /// last. UI thread.
+    /// (their runs stop), stops speech, then the triggers, then the input they read, then the toolbar; flushes history,
+    /// then writes the exit line and removes the session marker (a clean exit). UI thread.
     /// </summary>
     public void Dispose()
     {
@@ -350,64 +365,8 @@ internal sealed class AppServices : IDisposable
         _input.Dispose();
         _toolbar.Close();
         if (!History.FlushAsync().Wait(HistoryFlushTimeout)) Log.Write("history: the last save did not finish");
-        Log.Write("exit");
+        Log.Write("app: exit");
+        _marker.End();
         Log.Dispose();
-    }
-}
-
-/// <summary>
-/// A minimal diagnostics log, <c>popguy.log</c> under <see cref="AppPaths.CacheDirectory"/>: one time-stamped line per
-/// event. Never write selected text, clipboard contents, results or keys to it, only lengths and reasons. At start, a
-/// log over 1 MB moves to <c>popguy.old.log</c> (replacing the older one). Any thread; never throws.
-/// </summary>
-internal sealed class AppLog : IDisposable
-{
-    private const long MaxBytes = 1024 * 1024;
-
-    private readonly Lock _gate = new();
-    private StreamWriter? _writer;
-
-    private AppLog(StreamWriter? writer) => _writer = writer;
-
-    public static AppLog Open(AppPaths paths)
-    {
-        try
-        {
-            Directory.CreateDirectory(paths.CacheDirectory);
-            var path = Path.Combine(paths.CacheDirectory, "popguy.log");
-            var file = new FileInfo(path);
-            if (file.Exists && file.Length > MaxBytes) file.MoveTo(Path.Combine(paths.CacheDirectory, "popguy.old.log"), overwrite: true);
-            return new AppLog(new StreamWriter(path, append: true) { AutoFlush = true });
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            System.Diagnostics.Debug.WriteLine($"PopGuy log not opened: {e.Message}");
-            return new AppLog(null);
-        }
-    }
-
-    public void Write(string message)
-    {
-        var line = $"{DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff zzz", CultureInfo.InvariantCulture)} {message}";
-        lock (_gate)
-        {
-            try
-            {
-                _writer?.WriteLine(line);
-            }
-            catch (Exception e) when (e is IOException or ObjectDisposedException)
-            {
-                System.Diagnostics.Debug.WriteLine($"PopGuy log write failed: {e.Message}");
-            }
-        }
-    }
-
-    public void Dispose()
-    {
-        lock (_gate)
-        {
-            _writer?.Dispose();
-            _writer = null;
-        }
     }
 }

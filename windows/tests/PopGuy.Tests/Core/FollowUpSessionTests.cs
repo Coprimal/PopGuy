@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using PopGuy.Core;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.History;
 using PopGuy.Core.Providers;
 using PopGuy.Core.Settings;
@@ -96,6 +97,33 @@ public sealed class FollowUpSessionTests : IDisposable
         Assert.False(session.IsRunning);
         // The error never becomes the next turn's input.
         Assert.Equal("second result", session.LatestResult);
+    }
+
+    // Diagnostics (macOS FollowUpRunner): a failed request logs one content-free line, never the response body; a
+    // cancellation logs nothing.
+    [Fact]
+    public async Task FailedRequestLogsOneContentFreeLineAndCancellationNone()
+    {
+        var lines = new List<string>();
+        var settings = new AppSettings();
+        var provider = new ScriptedProvider(ProviderError.Http(401, "invalid key sk-secret"), new OperationCanceledException());
+        var factory = new ProviderFactory();
+        factory.Register(ProviderKind.OpenAi, _ => provider);
+        var session = new FollowUpSession(
+            Seed, new ActionEngine(factory, _ => "pg-test-key"), _history, () => settings, new FrozenClock())
+        {
+            Log = lines.Add,
+        };
+
+        await session.RunAsync(Shorten);
+        await session.RunAsync(Shorten);
+
+        Assert.Equal(2, provider.Calls.Count); // the cancelled run did reach the provider
+        var line = Assert.Single(lines);
+        Assert.Equal(
+            $"followup: request failed, provider=openai model={DiagnosticsFormat.SafeModel(settings.ShortenConfig.Model)}, httpError 401",
+            line);
+        Assert.Equal(line, DiagnosticsFormat.Scrub(line));
     }
 
     [Fact]

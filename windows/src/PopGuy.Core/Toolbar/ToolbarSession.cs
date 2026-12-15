@@ -1,5 +1,6 @@
 using System.Text;
 using PopGuy.Core.Actions;
+using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Diff;
 using PopGuy.Core.Dictionaries;
 using PopGuy.Core.History;
@@ -88,11 +89,12 @@ public sealed record SpeakVoice(SpeakAccent Accent, SpeakSettings Settings, TtsP
 /// It also holds the text inputs' state: the prompt input and the editable result. A scriptable
 /// custom action runs through <paramref name="scripts"/> (none: it changes nothing) under the same rules, and so do
 /// Look up and a Dictionary custom action through <paramref name="dictionary"/>: their result is the providers'
-/// entries (<see cref="DictionaryResults"/>), not text.
+/// entries (<see cref="DictionaryResults"/>), not text. A failed provider, dictionary or script run of the current generation
+/// writes one content-free line to <paramref name="log"/> (macOS ActionEngineHandler.logFailure); a cancellation none.
 /// </summary>
 public sealed class ToolbarSession(
     ActionEngine engine, HistoryStore history, Func<AppSettings> settings, TimeProvider? clock = null,
-    IScriptActionRunner? scripts = null, DictionaryEngine? dictionary = null)
+    IScriptActionRunner? scripts = null, DictionaryEngine? dictionary = null, Action<string>? log = null)
 {
     /// <summary>
     /// The minimum time between two progress notifications. macOS appends per token and lets SwiftUI coalesce; WinUI
@@ -508,6 +510,7 @@ public sealed class ToolbarSession(
         var text = run.Text.Trim();
         string? output = null;
         string? error = null;
+        Exception? failure = null;
         try
         {
             output = (await scripts!.RunAsync(action, text, run.Text, ct)).Text;
@@ -519,6 +522,7 @@ public sealed class ToolbarSession(
         catch (Exception e)
         {
             error = e.Message;
+            failure = e;
         }
 
         var shown = error is null && action.AfterRun == AfterRunBehavior.ShowResult && !string.IsNullOrEmpty(output);
@@ -536,6 +540,9 @@ public sealed class ToolbarSession(
             _cts = null;
         }
         Changed?.Invoke();
+        // macOS ToolbarViewModel: the error summary only, never the script's output, stderr or message.
+        if (failure is not null && log is not null && !DiagnosticsFormat.IsCancellation(failure))
+            log($"action: script failed, {DiagnosticsFormat.ErrorSummary(failure)}");
 
         if (s.HistoryEnabled && !run.SkipHistory)
         {
@@ -604,6 +611,7 @@ public sealed class ToolbarSession(
         var term = run.Text.Trim();
         IReadOnlyList<DictionaryProviderResult> results = [];
         string? error = null;
+        Exception? failure = null;
 
         async Task<IReadOnlyList<DictionaryProviderResult>> Fetch()
         {
@@ -629,10 +637,12 @@ public sealed class ToolbarSession(
         catch (DictionaryLookupException e)
         {
             error = e.Message;
+            failure = e;
         }
         catch (Exception e)
         {
             error = DictionaryLookupException.Network(e.Message).Message;
+            failure = e;
         }
 
         var found = error is null && results.Count > 0;
@@ -651,6 +661,9 @@ public sealed class ToolbarSession(
             _cts = null;
         }
         Changed?.Invoke();
+        // The miss label is a fixed provider name; the action name can be a custom action's title, so never logged.
+        if (failure is not null)
+            LogFailure("dictionary", lookup.MissLabel, model: null, failure);
 
         // macOS runDictionary: a miss is a failure, so history never counts "No definition found" as a result.
         if (s.HistoryEnabled && !run.SkipHistory)
@@ -787,6 +800,7 @@ public sealed class ToolbarSession(
         ToolbarState final;
         IReadOnlyList<DiffSegment> diff = [];
         string? error = null;
+        Exception? failure = null;
         try
         {
             // Every engine failure surfaces on the first MoveNextAsync, so one try covers the whole enumeration.
@@ -814,6 +828,7 @@ public sealed class ToolbarSession(
         catch (Exception e)
         {
             error = e.Message;
+            failure = e;
             final = new ToolbarState.Error(error);
         }
 
@@ -832,6 +847,8 @@ public sealed class ToolbarSession(
             _cts = null;
         }
         Changed?.Invoke();
+        if (failure is not null)
+            LogFailure(LogKind(run.Action), RawValueEnumConverter<ProviderKind>.ToRaw(resolved.Kind), resolved.Model, failure);
 
         if (recordId is { } id)
         {
@@ -850,6 +867,27 @@ public sealed class ToolbarSession(
                 Output = final is ToolbarState.Result result ? result.Text : "",
             }, s.HistoryStoreFullText);
         }
+    }
+
+    // A fixed name per action, never a custom action's title (macOS logFailure's action argument).
+    private static string LogKind(ActionIdentifier action) => action switch
+    {
+        { Type: ActionIdentifierType.Custom } => "custom",
+        { BuiltinKind: ActionKind.Improve } => "improve",
+        { BuiltinKind: ActionKind.Shorten } => "shorten",
+        { BuiltinKind: ActionKind.Proofread } => "proofread",
+        { BuiltinKind: ActionKind.Translate } => "translate",
+        { BuiltinKind: ActionKind.Prompt } => "prompt",
+        _ => "action",
+    };
+
+    // macOS logFailure: metadata only (the error's kind or status, never its message); a cancellation is not a failure.
+    private void LogFailure(string action, string provider, string? model, Exception error)
+    {
+        if (log is null || DiagnosticsFormat.IsCancellation(error))
+            return;
+        var modelField = model is null ? "" : $" model={DiagnosticsFormat.SafeModel(model)}";
+        log($"action: {action} failed, provider={provider}{modelField}, {DiagnosticsFormat.ErrorSummary(error)}");
     }
 
     private bool TrySet(int generation, ToolbarState state)
