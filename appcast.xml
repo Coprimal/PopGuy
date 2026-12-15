@@ -3,6 +3,15 @@
     <channel>
         <title>PopGuy</title>
         <item>
+            <title>1.5.4</title>
+            <pubDate>Tue, 15 Dec 2026 06:05:40 -0600</pubDate>
+            <sparkle:fullReleaseNotesLink>https://github.com/Coprimal/PopGuy/releases</sparkle:fullReleaseNotesLink>
+            <sparkle:version>53</sparkle:version>
+            <sparkle:shortVersionString>1.5.4</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+            <enclosure url="https://github.com/Coprimal/PopGuy/releases/download/v1.5.4/PopGuy-1.5.4.zip" length="22799826" type="application/octet-stream" sparkle:edSignature="fqzVQnORhN3huIhTK92OzPFdZpqM//j5idTJw88b6t6Ak/cz6PpbSLNu5G+zccBcG/nt+45o/8QtrOR/aJxaBQ=="/>
+        </item>
+        <item>
             <title>1.5.3</title>
             <pubDate>Mon, 14 Dec 2026 19:36:25 -0600</pubDate>
             <sparkle:fullReleaseNotesLink>https://github.com/Coprimal/PopGuy/releases</sparkle:fullReleaseNotesLink>
