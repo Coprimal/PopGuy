@@ -22,6 +22,12 @@ public sealed class CaptureFallbackPolicyTests
     [InlineData(UiaCaptureStatus.Empty, "Notepad", "notepad", null, false, false, "empty")]
     [InlineData(UiaCaptureStatus.Unavailable, "Notepad", "notepad", null, false, true, "unavailable")]
     [InlineData(UiaCaptureStatus.Empty, ChromiumClass, "Code", "inputarea", false, true, "emptyKnownEditor")]
+    // Issue #20: WeChat's messages never show their selection to UI Automation; a failed read or a password field stays refused.
+    [InlineData(UiaCaptureStatus.Empty, "Qt51517QWindowIcon", "Weixin", null, false, true, "emptyCopyOnlyApp")]
+    [InlineData(UiaCaptureStatus.Empty, "Qt51517QWindowIcon", "WeChat", null, false, true, "emptyCopyOnlyApp")]
+    [InlineData(UiaCaptureStatus.Unavailable, "Qt51517QWindowIcon", "Weixin", null, false, true, "unavailable")]
+    [InlineData(UiaCaptureStatus.Empty, "Qt51517QWindowIcon", "Weixin", null, true, false, "uiaReadFailed")]
+    [InlineData(UiaCaptureStatus.PasswordField, "Qt51517QWindowIcon", "Weixin", null, false, false, "passwordField")]
     public void Decide(
         UiaCaptureStatus status, string? windowClass, string? processName, string? hint, bool readFailed,
         bool allowed, string reason)
@@ -90,6 +96,8 @@ public sealed class CaptureFallbackPolicyTests
     {
         Assert.False(SelectionCapture.CopyIsEditable(CaptureMode.Passive, browserSelectAll: true));
         Assert.True(SelectionCapture.CopyIsEditable(CaptureMode.Passive, browserSelectAll: false));
+        // Issue #20: a WeChat message's copy is read-only.
+        Assert.False(SelectionCapture.CopyIsEditable(CaptureMode.Passive, browserSelectAll: false, copyOnlyApp: true));
     }
 
     // The remote clients and terminals added after review: no synthetic key (copy or paste) ever reaches them.

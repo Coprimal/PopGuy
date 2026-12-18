@@ -36,6 +36,45 @@ struct ClipboardFallbackGateTests {
         ) == false)
     }
 
+    // MARK: - Copy-only apps (WeChat, issue #20)
+
+    @Test("copy-only app: a drag or a double-click copies, a bare click or the keyboard never")
+    func copyOnlySelectionApp() {
+        // Drag.
+        #expect(shouldAttemptClipboardFallback(
+            fromMouseUp: true, mouseReleasePoint: dragPoint, usesClipboardFallback: false,
+            usesCopyOnlySelection: true
+        ) == true)
+        // Double-click (its release point may be nil).
+        #expect(shouldAttemptClipboardFallback(
+            fromMouseUp: true, mouseReleasePoint: nil, usesClipboardFallback: false,
+            isDoubleClick: true, usesCopyOnlySelection: true
+        ) == true)
+        // Bare click.
+        #expect(shouldAttemptClipboardFallback(
+            fromMouseUp: true, mouseReleasePoint: nil, usesClipboardFallback: false,
+            usesCopyOnlySelection: true
+        ) == false)
+        // Passive AX-notification / keyboard path.
+        #expect(shouldAttemptClipboardFallback(
+            fromMouseUp: false, mouseReleasePoint: dragPoint, usesClipboardFallback: false,
+            isDoubleClick: true, usesCopyOnlySelection: true
+        ) == false)
+        // Cancelled.
+        #expect(shouldAttemptClipboardFallback(
+            fromMouseUp: true, mouseReleasePoint: nil, usesClipboardFallback: false,
+            isDoubleClick: true, usesCopyOnlySelection: true, captureCancelled: true
+        ) == false)
+    }
+
+    @Test("Monaco editor: a double-click never copies (an empty selection copies the line)")
+    func monacoDoubleClickNeverCopies() {
+        #expect(shouldAttemptClipboardFallback(
+            fromMouseUp: true, mouseReleasePoint: nil, usesClipboardFallback: true,
+            isDoubleClick: true
+        ) == false)
+    }
+
     // MARK: - Gate fails when any single condition is missing
 
     @Test("not from mouse-up (keyboard/chord path): gate fails")

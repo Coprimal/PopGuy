@@ -44,6 +44,16 @@ public static class SelectionGesture
         "vscodium.exe",
     };
 
+    // Apps whose read-only text never shows its selection to UI Automation, so a copy is the only way to read it: a
+    // drag or a double-click there gets the Ctrl+C too, and the copy is read-only (issue #20: WeChat 4 is Weixin.exe,
+    // WeChat 3 was WeChat.exe). Not the Monaco editors' list: no double-click copy there (an empty selection copies the
+    // line), and a capture here is read-only.
+    private static readonly HashSet<string> CopyOnlySelectionExeNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "weixin.exe",
+        "wechat.exe",
+    };
+
     /// <summary>
     /// Derives the anchor from a snapshot of the last gesture, taken when the capture is scheduled.
     /// </summary>
@@ -117,6 +127,13 @@ public static class SelectionGesture
     /// <summary>Whether the app with this executable file name (e.g. "Code.exe", any case) needs the Ctrl+C fallback.</summary>
     public static bool UsesClipboardFallback(string exeName) => ClipboardFallbackExeNames.Contains(exeName);
 
+    /// <summary>
+    /// Whether the app with this executable file name (e.g. "Weixin.exe", any case) shows its selection only through a
+    /// copy (<see cref="CopyOnlySelectionExeNames"/>): the passive Ctrl+C runs there on a drag or a double-click, like in a
+    /// Monaco editor, and its capture is read-only.
+    /// </summary>
+    public static bool UsesCopyOnlySelection(string exeName) => CopyOnlySelectionExeNames.Contains(exeName);
+
     /// <summary>Whether a key press with these held modifiers selects everything: Ctrl+A, with no other modifier.</summary>
     public static bool IsKeyboardSelectAll(uint virtualKey, ShortcutModifiers modifiers) =>
         virtualKey == 0x41 && modifiers == ShortcutModifiers.Control; // A
@@ -141,8 +158,8 @@ public static class SelectionGesture
     /// <summary>
     /// Whether a key press in the source app (Esc aside) should re-check that the selection is still there, to close
     /// the toolbar when it is gone (macOS <c>shouldCheckSelectionClearedOnKey</c>). A modifier alone never does. In a
-    /// Monaco editor (<paramref name="usesClipboardFallback"/>), whose large selections UI Automation reports as empty, a
-    /// Ctrl shortcut that keeps the selection (Ctrl+C) or a selection key would close a toolbar shown for one: those
+    /// Monaco editor or WeChat (<paramref name="usesClipboardFallback"/>), whose selections UI Automation can report as
+    /// empty, a Ctrl shortcut that keeps the selection (Ctrl+C) or a selection key would close a toolbar shown for one: those
     /// keys are skipped there. <paramref name="virtualKey"/> is 0 for a key the hook does not name (typing).
     /// </summary>
     public static bool ShouldCheckSelectionClearedOnKey(uint virtualKey, ShortcutModifiers modifiers, bool usesClipboardFallback)

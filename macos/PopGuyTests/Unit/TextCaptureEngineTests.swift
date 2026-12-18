@@ -148,6 +148,18 @@ struct TextCaptureEngineTests {
             TextCaptureEngine.clipboardFallbackBundleIDs != TextCaptureEngine.enhancedCaptureBundleIDs
         )
     }
+
+    /// Issue #20: WeChat hides every selection from AX (and refuses the wake
+    /// flags), so it gets the ⌘C fallback without the enhanced path, and never
+    /// the Monaco-only drag set. Exact match: a new copy-only app needs a test.
+    @Test("copyOnlySelectionBundleIDs is exactly WeChat, outside the enhanced and Monaco sets")
+    func copyOnlySelectionIsWeChatOnly() {
+        #expect(TextCaptureEngine.copyOnlySelectionBundleIDs == ["com.tencent.xinWeChat"])
+        #expect(TextCaptureEngine.usesCopyOnlySelection(bundleID: "com.tencent.xinWeChat"))
+        #expect(!TextCaptureEngine.usesCopyOnlySelection(bundleID: "com.microsoft.VSCode"))
+        #expect(TextCaptureEngine.copyOnlySelectionBundleIDs.isDisjoint(with: TextCaptureEngine.enhancedCaptureBundleIDs))
+        #expect(TextCaptureEngine.copyOnlySelectionBundleIDs.isDisjoint(with: TextCaptureEngine.clipboardFallbackBundleIDs))
+    }
 }
 
 // MARK: - assembleSelectedText (descending capture join)

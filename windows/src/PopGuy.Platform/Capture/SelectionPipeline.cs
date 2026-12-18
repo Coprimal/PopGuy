@@ -236,7 +236,8 @@ public sealed class SelectionPipeline : IDisposable
             var selectAll = !fromMouseUp && anchor.IsKeyboardSelectAll;
             if (probe == UiaProbeResult.Absent)
             {
-                var inEditor = app.Exe is { } exe && SelectionGesture.UsesClipboardFallback(exe);
+                var inEditor = app.Exe is { } exe
+                    && (SelectionGesture.UsesClipboardFallback(exe) || SelectionGesture.UsesCopyOnlySelection(exe));
                 if (!SelectionGesture.ShouldAttemptClipboardFallback(fromMouseUp, anchor.MouseReleasePoint, inEditor, selectAll, inBrowser))
                 {
                     // Not for a bare click (no drag, no double-click): that would log every click.

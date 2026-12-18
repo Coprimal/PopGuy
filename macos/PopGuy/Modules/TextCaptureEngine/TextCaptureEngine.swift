@@ -905,6 +905,35 @@ nonisolated struct TextCaptureEngine: Sendable {
         return usesClipboardFallback(bundleID: bundleID)
     }
 
+    /// Bundle IDs of apps whose read-only text never exposes its selection to AX,
+    /// so a synthetic ⌘C is the ONLY way to read it — on a drag AND on a
+    /// double-click (a word). WeChat (Qt): a chat bubble is an AXStaticText whose
+    /// AXSelectedTextRange stays (0,0) and AXSelectedText has no value while text is
+    /// selected, and it refuses both wake flags, so it is NOT an enhanced app. Its
+    /// compose box is AX-readable and never reaches the fallback (issue #20).
+    ///
+    /// Disjoint from `clipboardFallbackBundleIDs`: Monaco editors get no
+    /// double-click ⌘C (an empty selection there copies the whole line). A capture
+    /// made this way is read-only (no Replace, never "editable only").
+    static let copyOnlySelectionBundleIDs: Set<String> = [
+        "com.tencent.xinWeChat",           // WeChat
+    ]
+
+    /// Whether the app with this bundle ID exposes its selection only through ⌘C
+    /// (see `copyOnlySelectionBundleIDs`). Non-private so it can be unit-tested.
+    static func usesCopyOnlySelection(bundleID: String) -> Bool {
+        copyOnlySelectionBundleIDs.contains(bundleID)
+    }
+
+    /// Whether the app with this PID exposes its selection only through ⌘C.
+    /// Returns false when the PID is unknown.
+    static func usesCopyOnlySelection(pid: pid_t) -> Bool {
+        guard let bundleID = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else {
+            return false
+        }
+        return usesCopyOnlySelection(bundleID: bundleID)
+    }
+
     /// Upper bound on AXChildren reads during `touchDescendants` — caps the
     /// cost of waking a large (e.g. VSCode) accessibility tree.
     private static let touchNodeBudget = 200

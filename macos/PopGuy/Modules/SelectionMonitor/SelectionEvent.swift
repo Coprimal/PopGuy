@@ -147,6 +147,10 @@ func shouldAllowDescendingCapture(
 ///     enhanced apps are deliberately excluded: a speculative ⌘C on a non-text
 ///     drag (e.g. moving a Chrome window by its tab bar) makes the host beep with
 ///     nothing to copy.
+///   - isDoubleClick: the triggering gesture was a double-click (a word).
+///   - usesCopyOnlySelection: the source app never exposes its selection to AX
+///     (`copyOnlySelectionBundleIDs`: WeChat), so a drag OR a double-click
+///     there reads it with ⌘C (issue #20).
 ///   - isKeyboardSelectAll: the capture comes from a keyboard Command+A.
 ///   - isBrowser: the source app is a web browser (`BrowserURLReader` list).
 ///   - captureCancelled: the capture's Task was cancelled (a newer selection
@@ -155,19 +159,23 @@ func shouldAllowDescendingCapture(
 ///
 /// Returns `true` only when: the capture is not cancelled, AND either
 /// mouse-up-driven AND a real drag (not a bare click) AND the source app hides
-/// its large selections from AX; or, on the keyboard path, a select-all in a
-/// browser.
+/// its large selections from AX; or mouse-up-driven AND a double-click in an
+/// app that hides every selection from AX; or, on the keyboard path, a
+/// select-all in a browser.
 /// Pure/testable — called by `captureAndEmit`.
 func shouldAttemptClipboardFallback(
     fromMouseUp: Bool,
     mouseReleasePoint: CGPoint?,
     usesClipboardFallback: Bool,
+    isDoubleClick: Bool = false,
+    usesCopyOnlySelection: Bool = false,
     isKeyboardSelectAll: Bool = false,
     isBrowser: Bool = false,
     captureCancelled: Bool = false
 ) -> Bool {
     guard !captureCancelled else { return false }
-    return (fromMouseUp && mouseReleasePoint != nil && usesClipboardFallback)
+    return (fromMouseUp && mouseReleasePoint != nil && (usesClipboardFallback || usesCopyOnlySelection))
+        || (fromMouseUp && isDoubleClick && usesCopyOnlySelection)
         || (!fromMouseUp && isKeyboardSelectAll && isBrowser)
 }
 
@@ -860,6 +868,7 @@ final class SelectionPipeline {
         // Main-actor inputs resolved before the worker hop; the jobs capture only
         // Sendable values (the stateless engine, the pid, the descent flag).
         let usesClipboardFallback = TextCaptureEngine.usesClipboardFallback(pid: pid)
+        let usesCopyOnlySelection = TextCaptureEngine.usesCopyOnlySelection(pid: pid)
         let usesEnhancedCapture = TextCaptureEngine.usesEnhancedCapture(pid: pid)
         // The AX tree descent runs only for a deliberate mouse gesture, never on
         // the passive AX-notification / keyboard path.
@@ -938,10 +947,14 @@ final class SelectionPipeline {
             // Phase 3: before giving up, check whether this is a drag-end in a
             // Monaco editor (VSCode/Cursor) — if so, AX may just be reporting
             // length=0 for a large selection that it cannot expose. Attempt ⌘C capture.
+            // Same for a drag or double-click in WeChat, whose chat text reports
+            // (0,0) for every selection (issue #20).
             if shouldAttemptClipboardFallback(
                 fromMouseUp: fromMouseUp,
                 mouseReleasePoint: mouseReleasePoint,
                 usesClipboardFallback: usesClipboardFallback,
+                isDoubleClick: isDoubleClick,
+                usesCopyOnlySelection: usesCopyOnlySelection,
                 captureCancelled: Task.isCancelled
             ) {
                 await captureAndEmitViaClipboard(
@@ -949,6 +962,7 @@ final class SelectionPipeline {
                     mouseReleasePoint: mouseReleasePoint,
                     grewDownward: grewDownward,
                     isDoubleClick: isDoubleClick,
+                    isEditable: !usesCopyOnlySelection,
                     generation: generation,
                     frontmostAtStart: frontmostAtStart,
                     logsEmptyResult: false
@@ -1080,12 +1094,14 @@ final class SelectionPipeline {
             //      (the "phantom ⌘C" beep).
             //   2. mouseReleasePoint != nil — bare clicks are excluded (no drag, no selection).
             //   3. usesClipboardFallback=true — only Monaco editors (VSCode/Cursor) are
-            //      included. Browsers and other marker-readable enhanced apps are excluded:
+            //      included; or usesCopyOnlySelection=true (WeChat, issue #20),
+            //      where a double-click also passes and the copy is read-only. Browsers and other marker-readable enhanced apps are excluded:
             //      a speculative ⌘C on a non-text drag (e.g. moving a Chrome window by its
             //      tab bar) makes the host beep with nothing to copy.
             //   And the capture is not cancelled: a newer signal replaced it, and a
             //   late synthetic ⌘C could land after the user moved on.
-            // Only a real drag-end in a Monaco editor passes all three — or, on
+            // Only a real drag-end in a Monaco editor passes all three, a drag-end
+            // or a double-click in WeChat (read-only capture) — or, on
             // the keyboard path, a select-all (Command+A) in a browser, which
             // nearly always has page text to copy. Its capture is read-only
             // (see below).
@@ -1098,6 +1114,8 @@ final class SelectionPipeline {
                 fromMouseUp: fromMouseUp,
                 mouseReleasePoint: mouseReleasePoint,
                 usesClipboardFallback: usesClipboardFallback,
+                isDoubleClick: isDoubleClick,
+                usesCopyOnlySelection: usesCopyOnlySelection,
                 isKeyboardSelectAll: isKeyboardSelectAll,
                 isBrowser: isBrowser,
                 captureCancelled: Task.isCancelled
@@ -1113,6 +1131,7 @@ final class SelectionPipeline {
                     mouseReleasePoint: mouseReleasePoint,
                     grewDownward: grewDownward,
                     isDoubleClick: isDoubleClick,
+                    isEditable: !usesCopyOnlySelection,
                     generation: generation,
                     frontmostAtStart: frontmostAtStart,
                     selectionProbeConfirmed: probeConfirmed

@@ -124,6 +124,24 @@ public sealed class TriggerLogicTests
             true, drag.MouseReleasePoint, SelectionGesture.UsesClipboardFallback("chrome.exe")));
     }
 
+    // Issue #20: WeChat's messages show their selection only through a copy, on a drag or a double-click (both have a
+    // release point), never on a bare click or the keyboard path. Not a Monaco editor.
+    [Fact]
+    public void WeChatCopiesOnDragAndDoubleClick()
+    {
+        var doubleClick = SelectionGesture.Anchor(new Point(500, 400), new Point(500, 400), 1000, 2, 1100, 1.0);
+        var bareClick = SelectionGesture.Anchor(new Point(500, 400), new Point(500, 400), 1000, 1, 1100, 1.0);
+        var weixin = SelectionGesture.UsesCopyOnlySelection("Weixin.exe");
+
+        Assert.True(weixin);
+        Assert.True(SelectionGesture.UsesCopyOnlySelection("WeChat.exe"));
+        Assert.False(SelectionGesture.UsesCopyOnlySelection("Code.exe"));
+        Assert.False(SelectionGesture.UsesClipboardFallback("Weixin.exe"));
+        Assert.True(SelectionGesture.ShouldAttemptClipboardFallback(true, doubleClick.MouseReleasePoint, weixin));
+        Assert.False(SelectionGesture.ShouldAttemptClipboardFallback(true, bareClick.MouseReleasePoint, weixin));
+        Assert.False(SelectionGesture.ShouldAttemptClipboardFallback(false, doubleClick.MouseReleasePoint, weixin));
+    }
+
     [Theory]
     [InlineData(0x27, ShortcutModifiers.Shift, true)] // Shift+Right
     [InlineData(0x27, ShortcutModifiers.Control | ShortcutModifiers.Shift, true)] // Ctrl+Shift+Right

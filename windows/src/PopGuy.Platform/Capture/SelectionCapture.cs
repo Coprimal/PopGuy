@@ -152,7 +152,8 @@ public static class SelectionCapture
         var browserSelectAll = mode == CaptureMode.Passive && !fromMouseUp && keyboardSelectAll && inBrowser;
         if (mode == CaptureMode.Passive)
         {
-            var inEditor = app.Exe is { } exe && SelectionGesture.UsesClipboardFallback(exe);
+            var inEditor = app.Exe is { } exe
+                && (SelectionGesture.UsesClipboardFallback(exe) || SelectionGesture.UsesCopyOnlySelection(exe));
             if (!SelectionGesture.ShouldAttemptClipboardFallback(fromMouseUp, mouseReleasePoint, inEditor, keyboardSelectAll, inBrowser))
             {
                 return NotCaptured(uia, "noGesture");
@@ -167,17 +168,20 @@ public static class SelectionCapture
             uia.Status, CaptureFallbackPolicy.ClassNameOf(app.Hwnd), processName, uia.FocusedElementHint, uia.ReadFailed,
             keyboardSelectAll: browserSelectAll, selectAllCopyAllowed);
         if (!decision.Allowed) return NotCaptured(uia, decision.Reason);
-        var isEditable = CopyIsEditable(mode, browserSelectAll);
+        var copyOnlyApp = app.Exe is { } copyExe && SelectionGesture.UsesCopyOnlySelection(copyExe);
+        var isEditable = CopyIsEditable(mode, browserSelectAll, copyOnlyApp);
         return await CopyAsync(app.Hwnd, app.ProcessId, uia, decision.Reason, isEditable, isUserKeyDown).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Whether a paste can replace a copied selection: true after a passive editor drag (it only runs in editors); false
     /// after a browser select-all (web pages are mostly read-only, and UI Automation's verdict is no help there: an
-    /// empty read of a focusable page document counts as editable) and for an explicit capture (any app).
+    /// empty read of a focusable page document counts as editable), in an app whose read-only text only a copy can read
+    /// (<paramref name="copyOnlyApp"/>: a WeChat message; its compose box UI Automation reads), and for an explicit
+    /// capture (any app).
     /// </summary>
-    internal static bool CopyIsEditable(CaptureMode mode, bool browserSelectAll) =>
-        !browserSelectAll && mode == CaptureMode.Passive;
+    internal static bool CopyIsEditable(CaptureMode mode, bool browserSelectAll, bool copyOnlyApp = false) =>
+        !browserSelectAll && !copyOnlyApp && mode == CaptureMode.Passive;
 
     private static async Task<SelectionCaptureResult> CopyAsync(
         nint source, uint sourceProcessId, UiaSelection uia, string allowedReason, bool isEditable, Func<uint, bool>? isUserKeyDown)

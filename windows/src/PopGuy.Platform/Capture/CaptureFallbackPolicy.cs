@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using PopGuy.Core.Toolbar;
 using PopGuy.Platform.Windowing;
 using Windows.Win32;
 using Windows.Win32.Foundation;
@@ -15,7 +16,7 @@ namespace PopGuy.Platform.Capture;
 /// focus), "uiaReadFailed" (the UI Automation read failed outright: nothing is known about the focused element),
 /// "unknownFocusInEditor" (an editor that hosts xterm.js terminals, with no focused-element hint to rule one out),
 /// "unavailable" (allowed: no text pattern), "emptyKnownEditor" (allowed: an editor that hides its selection from UI
-/// Automation), "browserSelectAll" (allowed: a keyboard select-all in a browser that UI Automation read as empty),
+/// Automation), "emptyCopyOnlyApp" (allowed: an app whose read-only text never shows its selection to UI Automation), "browserSelectAll" (allowed: a keyboard select-all in a browser that UI Automation read as empty),
 /// "selectAllUnavailable" (refused: a keyboard select-all in a browser whose focused element has no text pattern),
 /// "copyGated" (refused: a keyboard select-all in a browser where the toolbar could not show it, so no copy),
 /// "empty" (refused: the app has no selection).
@@ -53,7 +54,8 @@ public readonly record struct CaptureFallbackDecision(bool Allowed, string Reaso
 /// focused-element hint: the hint is the only way to tell their terminal pane apart;</item>
 /// <item>on <see cref="UiaCaptureStatus.Unavailable"/> (no text pattern) in any other case;</item>
 /// <item>on <see cref="UiaCaptureStatus.Empty"/> only in those editors, which show UI Automation an empty hidden
-/// textarea: elsewhere an empty selection is just empty.</item>
+/// textarea, and in the apps whose read-only text never shows its selection to UI Automation (Weixin, WeChat: issue
+/// #20): elsewhere an empty selection is just empty.</item>
 /// </list>
 /// Names compare case-insensitively; process names come without ".exe".
 /// </summary>
@@ -139,7 +141,8 @@ public static class CaptureFallbackPolicy
         var isTerminalHostEditor = HostsXtermTerminals(processName);
         if (isTerminalHostEditor && string.IsNullOrEmpty(focusedElementHint)) return new(false, "unknownFocusInEditor");
         if (status == UiaCaptureStatus.Unavailable) return new(true, "unavailable");
-        return isTerminalHostEditor ? new(true, "emptyKnownEditor") : new(false, "empty");
+        if (isTerminalHostEditor) return new(true, "emptyKnownEditor");
+        return HidesSelection(processName) ? new(true, "emptyCopyOnlyApp") : new(false, "empty");
     }
 
     /// <summary>
@@ -167,6 +170,13 @@ public static class CaptureFallbackPolicy
     /// </summary>
     public static bool HostsXtermTerminals(string? processName) =>
         processName is not null && HiddenSelectionEditors.Contains(processName);
+
+    /// <summary>
+    /// The process shows its selection only through a copy (Weixin, WeChat: <see cref="SelectionGesture.UsesCopyOnlySelection"/>),
+    /// so UI Automation's empty read there is no proof of an empty selection.
+    /// </summary>
+    private static bool HidesSelection(string? processName) =>
+        processName is not null && SelectionGesture.UsesCopyOnlySelection(processName + ".exe");
 
     /// <summary>A browser <see cref="Browser.BrowserUrlReader"/> knows (its list), by process name, any case.</summary>
     private static bool IsBrowser(string? processName) =>

@@ -366,7 +366,9 @@ internal sealed class ToolbarController : IDisposable
             _dispatcher.TryEnqueue(RequestDismissKeepingDraft);
             return;
         }
-        var monaco = ForegroundApp.Snapshot().Exe is { } exe && SelectionGesture.UsesClipboardFallback(exe);
+        // UI Automation does not see a Monaco editor's large selection, nor any WeChat message selection (issue #20).
+        var monaco = ForegroundApp.Snapshot().Exe is { } exe
+            && (SelectionGesture.UsesClipboardFallback(exe) || SelectionGesture.UsesCopyOnlySelection(exe));
         if (!SelectionGesture.ShouldCheckSelectionClearedOnKey(key.VirtualKey, _pipeline.HeldModifiers(), monaco)) return;
         var check = Interlocked.Increment(ref _selectionClearedCheck);
         _dispatcher.TryEnqueue(() =>
