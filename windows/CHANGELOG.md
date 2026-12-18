@@ -9,6 +9,11 @@ Before 1.4.0 Windows had its own versions (0.1.0).
 
 ## [Unreleased]
 
+## [1.5.5] - 2026-12-18
+
+### Fixed
+- WeChat: selecting text in a message bubble now shows the toolbar and captures the text, by reading the selection with a synthetic copy (the clipboard is restored afterwards).
+
 ## [1.5.4] - 2026-12-15
 
 ### Fixed

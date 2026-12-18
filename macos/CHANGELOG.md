@@ -15,6 +15,11 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+## [1.5.5] - 2026-12-18
+
+### Fixed
+- WeChat: selecting text in a message bubble now shows the toolbar and captures the text, by reading the selection with a synthetic copy (the clipboard is restored afterwards).
+
 ## [1.5.4] - 2026-12-15
 
 ### Fixed
