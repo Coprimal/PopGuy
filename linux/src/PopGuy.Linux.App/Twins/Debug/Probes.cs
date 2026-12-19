@@ -25,7 +25,13 @@ using PopGuy.Core.Settings;
 using PopGuy.Core.Speak;
 using PopGuy.Core.Toolbar;
 using PopGuy.Linux.Core.Diagnostics;
+using PopGuy.Linux.Core.Session;
+using PopGuy.Platform.Session;
 using PopGuy.Platform.SystemServices;
+using PopGuy.Platform.Windowing;
+using DPoint = System.Drawing.Point;
+using DRect = System.Drawing.Rectangle;
+using DSize = System.Drawing.Size;
 
 namespace PopGuy.Debug
 {
@@ -103,6 +109,26 @@ namespace PopGuy.Debug
         private static void StartResident(string[] args, DispatcherQueue dispatcher, Action exit)
         {
             var dump = args.Contains("--dump-ui-text");
+            if (args.Contains("--selftest-toolbar"))
+            {
+                // The wizard of a fresh profile would take the focus the probe measures.
+                MarkOnboarded();
+                dispatcher.TryEnqueue(DispatcherQueuePriority.Low, async () =>
+                {
+                    try
+                    {
+                        await ToolbarProbe.RunAsync((PopGuy.App)Application.Current, dispatcher);
+                        Environment.ExitCode = 0;
+                    }
+                    catch (Exception e)
+                    {
+                        Write("toolbar", new() { ["event"] = "failed", ["error"] = e.GetType().Name, ["where"] = e.StackTrace?.Split((char)10).FirstOrDefault()?.Trim(), ["message"] = e.Message });
+                        Environment.ExitCode = 1;
+                    }
+                    exit();
+                });
+                return;
+            }
             if (!dump && !args.Contains("--open-settings")) return;
             if (!dump) MarkOnboarded();
             // Runs once OnLaunched has returned: the services, the tray and the first-launch wizard exist by then.
@@ -262,6 +288,240 @@ namespace PopGuy.Debug
             Console.Out.Flush();
             Write(name, new() { ["status"] = line, ["code"] = code });
             return code;
+        }
+    }
+
+    /// <summary>
+    /// <c>--selftest-toolbar</c>: the toolbar window's placement, focus and tooltip popup, to the <c>toolbar</c> probe log
+    /// (never the selected text, a key or a URL). X11: 20 show / hand-back cycles, one line each and a summary line.
+    /// Wayland (no pointer or foreign activation yet): one cycle, placement and tooltip bounds only.
+    /// </summary>
+    internal static class ToolbarProbe
+    {
+        private const int Cycles = 20;
+        private const int SettleMs = 300;
+        private const int HandBackTimeoutMs = 1000;
+
+        public static async Task RunAsync(PopGuy.App app, DispatcherQueue dispatcher)
+        {
+            var session = LinuxSession.Kind;
+            var x11 = session == SessionKind.X11;
+            var cycles = x11 ? Cycles : 1;
+            var popup = new TooltipPopup();
+            double errMax = 0;
+            long handedBackMax = 0;
+            var taken = 0;
+
+            // The toolbar App.OnLaunched showed for the self-test is the first cycle's start: hide it, let the focus settle.
+            await Delay(dispatcher, 800);
+            app.ProbeToolbarWindow()?.Hide();
+            await Delay(dispatcher, SettleMs);
+
+            for (var i = 0; i < cycles; i++)
+            {
+                var record = new Dictionary<string, object?> { ["event"] = "cycle", ["cycle"] = i, ["session"] = session.ToString() };
+                var source = ForegroundApp.Snapshot();
+                var focusBefore = x11 ? ToolbarWindowStyle.ForegroundWindow() : 0;
+                var pointer = ToolbarWindowStyle.CursorPosition();
+                app.ProbeShowCanned(source);
+                await Delay(dispatcher, SettleMs);
+
+                var window = app.ProbeToolbarWindow();
+                if (window is null)
+                {
+                    record["error"] = "noToolbarWindow";
+                    Probes.Write("toolbar", record);
+                    break;
+                }
+                var rect = ToolbarWindowStyle.WindowRect(window.Hwnd);
+                var expected = ExpectedOrigin(rect.Size, pointer);
+                // Without a pointer (Wayland before the shell backend) the placement sits at the screen corner, where the
+                // window manager clamps into the work area: check containment there instead of the exact origin.
+                var err = Math.Max(Math.Abs(rect.X - expected.X), Math.Abs(rect.Y - expected.Y));
+                if (!x11)
+                {
+                    var wa = MonitorInfo.WorkArea(rect.Location);
+                    err = wa.IsEmpty ? err : Math.Max(Math.Max(0, wa.Left - rect.Left), Math.Max(Math.Max(0, wa.Top - rect.Top),
+                        Math.Max(Math.Max(0, rect.Right - wa.Right), Math.Max(0, rect.Bottom - wa.Bottom))));
+                }
+                errMax = Math.Max(errMax, err);
+                record["xid"] = (long)X11Windows.Real(window.Hwnd);
+                record["pointer"] = Point(pointer);
+                record["window"] = Rect(rect);
+                record["sourcePid"] = source.ProcessId; record["sourceExe"] = source.Exe; record["sourceOwn"] = source.IsOwnProcess;
+                record["expected"] = Point(expected);
+                record["errPx"] = err;
+
+                if (x11)
+                {
+                    var focusAfter = ToolbarWindowStyle.ForegroundWindow();
+                    var took = ToolbarWindowStyle.IsToolbarOrOwnedForeground(window.Hwnd);
+                    record["focusBefore"] = (long)focusBefore;
+                    record["focusAfter"] = (long)focusAfter;
+                    record["activation"] = took ? "taken" : "never";
+                    long? handedBackMs = null;
+                    if (took)
+                    {
+                        taken++;
+                        var watch = Stopwatch.StartNew();
+                        ToolbarWindowStyle.HandBackForeground(window.Hwnd, source.Hwnd);
+                        while (source.Hwnd != 0 && ToolbarWindowStyle.ForegroundWindow() != source.Hwnd && watch.ElapsedMilliseconds < HandBackTimeoutMs)
+                            await Delay(dispatcher, 5);
+                        handedBackMs = watch.ElapsedMilliseconds;
+                        handedBackMax = Math.Max(handedBackMax, handedBackMs.Value);
+                    }
+                    record["handedBackMs"] = handedBackMs;
+                }
+                else
+                {
+                    record["focusBefore"] = null;
+                    record["focusAfter"] = null;
+                    record["activation"] = null;
+                    record["handedBackMs"] = null;
+                }
+
+                record["tooltipBounds"] = await popup.ShowAsync(app, window, rect, dispatcher);
+                Probes.Write("toolbar", record);
+                popup.Hide();
+                window.Hide();
+                await Delay(dispatcher, 100);
+            }
+
+            popup.Close();
+            Probes.Write("toolbar", new()
+            {
+                ["event"] = "summary", ["session"] = session.ToString(), ["cycles"] = cycles, ["errPxMax"] = errMax,
+                ["activationTaken"] = x11 ? taken : null, ["handedBackMsMax"] = x11 ? handedBackMax : null,
+            });
+        }
+
+        /// <summary>The origin the shared placement gives a canned toolbar of <paramref name="size"/> at <paramref name="pointer"/> (grew-downward unknown).</summary>
+        private static DPoint ExpectedOrigin(DSize size, DPoint pointer)
+        {
+            var work = MonitorInfo.WorkArea(pointer);
+            if (work.IsEmpty) work = new DRect(0, 0, 1280, 800);
+            return PanelPositioning.PanelOrigin(size, new DRect(pointer, DSize.Empty), work, pointer, null);
+        }
+
+        private static Dictionary<string, object?> Point(DPoint p) => new() { ["x"] = p.X, ["y"] = p.Y };
+
+        internal static Dictionary<string, object?> Rect(DRect r) =>
+            new() { ["x"] = r.X, ["y"] = r.Y, ["w"] = r.Width, ["h"] = r.Height };
+
+        internal static Task Delay(DispatcherQueue dispatcher, int milliseconds)
+        {
+            var done = new TaskCompletionSource();
+            var timer = dispatcher.CreateTimer();
+            timer.IsRepeating = false;
+            timer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+            timer.Tick += (_, _) => done.TrySetResult();
+            timer.Start();
+            return done.Task;
+        }
+    }
+
+    /// <summary>
+    /// One reused tooltip window shown through <see cref="PopupWindows"/> (the popup path the hover tooltip uses): created
+    /// once, styled and registered as owned by the toolbar, placed next to a toolbar button.
+    /// </summary>
+    internal sealed class TooltipPopup
+    {
+        private Window? _window;
+        private nint _xid;
+        private nint _owner;
+
+        public async Task<Dictionary<string, object?>> ShowAsync(PopGuy.App app, PopGuy.Toolbar.ToolbarWindow toolbar, DRect toolbarRect, DispatcherQueue dispatcher)
+        {
+            var result = new Dictionary<string, object?>();
+            try
+            {
+                var scale = MonitorInfo.Scale(new DPoint(toolbarRect.X, toolbarRect.Y));
+                var size = new DSize((int)Math.Round(180 * scale), (int)Math.Round(32 * scale));
+                if (_window is null)
+                {
+                    _window = new Window
+                    {
+                        Content = new Border { Child = new TextBlock { Text = "Tooltip probe", Margin = new Thickness(8) } },
+                    };
+                    _window.AppWindow.Show(false);
+                    await ToolbarProbe.Delay(dispatcher, 300);
+                    PopGuy.Shims.X11Wiring.Register(_window.AppWindow, _window);
+                    _xid = PopGuy.Shims.X11Wiring.Resolve(_window.AppWindow.Id);
+                }
+                else
+                {
+                    PopupWindows.Show(_xid);
+                }
+                if (_xid == 0)
+                {
+                    result["error"] = "noPopupXid";
+                    return result;
+                }
+                if (_owner != toolbar.Hwnd)
+                {
+                    PopupWindows.Prepare(toolbar.Hwnd, _xid);
+                    _owner = toolbar.Hwnd;
+                }
+
+                var anchor = ButtonAnchor(app, toolbarRect, scale);
+                var assumed = X11Windows.FrameExtents(_xid);
+                var bounds = PopupWindows.Place(_xid, anchor, size);
+                await ToolbarProbe.Delay(dispatcher, 150);
+                var settled = PopupWindows.Settle(_xid, anchor, size, bounds, assumed);
+                if (settled.Replaced) await ToolbarProbe.Delay(dispatcher, 100);
+                var actual = ToolbarWindowStyle.WindowRect(_xid);
+                result["actualSize"] = new { w = settled.Client.Width, h = settled.Client.Height, frameExtents = new { l = settled.Extents.Left, r = settled.Extents.Right, t = settled.Extents.Top, b = settled.Extents.Bottom }, replaced = settled.Replaced };
+                var onScreen = !actual.IsEmpty && MonitorInfo.Monitors().Any(m => m.Contains(actual));
+                result["x"] = actual.X;
+                result["y"] = actual.Y;
+                result["w"] = actual.Width;
+                result["h"] = actual.Height;
+                result["requested"] = ToolbarProbe.Rect(bounds);
+                result["onScreen"] = onScreen;
+                result["outsideToolbar"] = !actual.IsEmpty && !actual.IntersectsWith(toolbarRect);
+            }
+            catch (Exception e)
+            {
+                result["error"] = e.GetType().Name;
+                result["message"] = e.Message;
+            }
+            return result;
+        }
+
+        public void Hide()
+        {
+            if (_xid != 0) PopupWindows.Hide(_xid);
+        }
+
+        public void Close()
+        {
+            if (_xid == 0) return;
+            PopupWindows.Close(_xid);
+            _window?.Close();
+            _window = null;
+            _xid = 0;
+        }
+
+        /// <summary>
+        /// The first visible button's horizontal span, over the toolbar's full height, so the tooltip lands below or above
+        /// the whole toolbar and not over its own button. The toolbar's rect when no button is found.
+        /// </summary>
+        private static DRect ButtonAnchor(PopGuy.App app, DRect toolbarRect, double scale)
+        {
+            if (app.ProbeToolbarContent() is not { } content || FindButton(content) is not { } button) return toolbarRect;
+            var left = button.TransformToVisual(content).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
+            var x = toolbarRect.X + (int)Math.Round(left * scale);
+            var width = Math.Max(1, (int)Math.Round(button.ActualWidth * scale));
+            return new DRect(Math.Clamp(x, toolbarRect.Left, Math.Max(toolbarRect.Left, toolbarRect.Right - 1)), toolbarRect.Y, width, toolbarRect.Height);
+        }
+
+        private static Button? FindButton(DependencyObject node)
+        {
+            if (node is Button { Visibility: Visibility.Visible, ActualWidth: > 0 } button) return button;
+            var count = VisualTreeHelper.GetChildrenCount(node);
+            for (var i = 0; i < count; i++)
+                if (FindButton(VisualTreeHelper.GetChild(node, i)) is { } found) return found;
+            return null;
         }
     }
 
@@ -521,6 +781,14 @@ namespace PopGuy
         internal Window? ProbeOnboardingWindow => _onboardingWindow;
 
         internal void ProbeShowSettings() => ShowSettings();
+
+        /// <summary>The toolbar window, read from the services' private field (they are not partial).</summary>
+        internal PopGuy.Toolbar.ToolbarWindow? ProbeToolbarWindow() =>
+            typeof(PopGuy.Services.AppServices).GetField("_toolbar", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?.GetValue(_services) as PopGuy.Toolbar.ToolbarWindow;
+
+        /// <summary>Shows the canned self-test toolbar for <paramref name="source"/> (what <c>--selftest-toolbar</c> shows at launch).</summary>
+        internal void ProbeShowCanned(ForegroundApp source) => _services?.ShowCannedToolbar(PopGuy.Debug.Probes.SelfTestText, source);
 
         internal void ProbeShowSettingsSection(string tag) => ShowSettingsSection(tag, focusOcrSection: false);
 

@@ -606,16 +606,6 @@ namespace PopGuy.Platform.SystemServices
     }
     #endregion
 
-    // LINUX-STUB: 9.2
-    #region ForegroundApp
-    public sealed record ForegroundApp(nint Hwnd, uint ProcessId, string? Exe, string DisplayName, bool IsElevated, bool IsOwnProcess)
-    {
-        public static ForegroundApp Snapshot() => new(0, 0, null, "", IsElevated: false, IsOwnProcess: false);
-
-        public static ForegroundApp Of(nint hwnd) => new(hwnd, 0, null, "", IsElevated: false, IsOwnProcess: false);
-    }
-    #endregion
-
     // LINUX-STUB: 14.1
     #region LaunchAtLogin
     public static class LaunchAtLogin
@@ -672,89 +662,6 @@ namespace PopGuy.Platform.SystemServices
         public void Dispose()
         {
         }
-    }
-    #endregion
-}
-
-namespace PopGuy.Platform.Windowing
-{
-    // LINUX-STUB: 9.2
-    #region ForegroundGuard
-    public static class ForegroundGuard
-    {
-        public static bool IsStill(nint source) => source != 0;
-    }
-    #endregion
-
-    // LINUX-STUB: 9.3
-    #region MonitorInfo
-    public static class MonitorInfo
-    {
-        public static Rectangle WorkArea(Point point) => new(0, 0, 1920, 1080);
-
-        public static uint Dpi(Point point) => 96;
-
-        public static double Scale(Point point) => Dpi(point) / 96.0;
-    }
-    #endregion
-
-    // LINUX-STUB: 9.3
-    #region ToolbarWindowMessage, ToolbarWindowStyle
-    public readonly record struct ToolbarWindowMessage(nint Hwnd, string ClassName, string Message, string Detail);
-
-    public static class ToolbarWindowStyle
-    {
-        public static bool Apply(nint hwnd) => false;
-
-        public static bool SetBounds(nint hwnd, Rectangle bounds) => false;
-
-        public static bool Move(nint hwnd, int x, int y) => false;
-
-        public static bool Resize(nint hwnd, int width, int height) => false;
-
-        public static Rectangle WindowRect(nint hwnd) => Rectangle.Empty;
-
-        public static Size FrameExtent(nint hwnd) => Size.Empty;
-
-        public static bool IsAlive(nint hwnd) => hwnd != 0;
-
-        public static nint ForegroundWindow() => 0;
-
-        public static uint ProcessIdOf(nint hwnd) => 0;
-
-        public static bool IsToolbarOrOwned(nint window, nint toolbar) => window != 0 && window == toolbar;
-
-        public static bool IsToolbarOrOwnedAt(Point point, nint toolbar) => false;
-
-        public static bool IsToolbarOrOwnedForeground(nint toolbar) => false;
-
-        public static nint RememberForeground(nint toolbar) => 0;
-
-        public static bool HandBackForeground(nint toolbar, nint source) => false;
-
-        public static bool SetForeground(nint window) => false;
-
-        public static bool ForceForeground(nint hwnd) => false;
-
-        public static bool AllowForegroundFor(uint processId) => false;
-
-        public static bool AllowActivation(nint hwnd, bool allow) => false;
-
-        public static bool IsActivationAllowed(nint toolbar) => false;
-
-        public static void SetActivationRegion(nint toolbar, Rectangle clientRegion)
-        {
-        }
-
-        public static bool IsPrimaryButtonDown() => false;
-
-        public static int SubclassNoActivate(nint toolbar, Action<ToolbarWindowMessage>? onMessage) => 0;
-
-        public static Point CursorPosition() => Point.Empty;
-
-        public static uint DpiAt(Point point) => MonitorInfo.Dpi(point);
-
-        public static Rectangle MonitorWorkArea(Point point) => MonitorInfo.WorkArea(point);
     }
     #endregion
 }

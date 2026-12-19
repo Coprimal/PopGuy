@@ -14,6 +14,11 @@ namespace PopGuy.Linux
         [STAThread]
         public static void Main(string[] args)
         {
+            // Uno on Xorg repaints only after the next input event unless it repaints in full (spike 2.2, about 18 % of one
+            // core idle). Read when the host starts: set it first, unless the user already chose a value.
+            if (Environment.GetEnvironmentVariable("UNO_FORCE_FULL_REPAINT") is null)
+                Environment.SetEnvironmentVariable("UNO_FORCE_FULL_REPAINT", "1");
+            PopGuy.Shims.X11Wiring.Install();
             var smoke = args.Contains("--smoke");
             var host = UnoPlatformHostBuilder.Create()
                 .App(() => smoke ? new SmokeApp() : new PopGuy.App())

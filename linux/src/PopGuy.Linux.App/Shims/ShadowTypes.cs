@@ -21,7 +21,7 @@ namespace Microsoft.UI
         public static nint GetWindowFromWindowId(WindowId windowId) =>
             XidOf?.Invoke(windowId) ?? unchecked((nint)windowId.Value);
 
-        public static WindowId GetWindowIdFromWindow(nint hwnd) => new() { Value = unchecked((ulong)hwnd) };
+        public static WindowId GetWindowIdFromWindow(nint hwnd) => new() { Value = unchecked((ulong)((long)hwnd & ~PopGuy.Shims.X11Wiring.PseudoBit)) };
     }
 }
 
