@@ -31,132 +31,6 @@ namespace PopGuy.Platform.Browser
 
 namespace PopGuy.Platform.Capture
 {
-    // LINUX-STUB: 10.3
-    #region CaptureFallbackDecision, CaptureFallbackPolicy
-    public readonly record struct CaptureFallbackDecision(bool Allowed, string Reason);
-
-    public static class CaptureFallbackPolicy
-    {
-        public static CaptureFallbackDecision Decide(
-            UiaCaptureStatus status, string? windowClass, string? processName, string? focusedElementHint, bool readFailed,
-            bool keyboardSelectAll = false, Func<bool>? selectAllCopyAllowed = null) => new(false, "linuxStub");
-
-        public static string? UnsafeTargetReason(string? windowClass, string? processName, string? focusedElementHint) => null;
-
-        public static bool HostsXtermTerminals(string? processName) => false;
-
-        public static CaptureFallbackDecision Decide(UiaSelection selection, nint window) => new(false, "linuxStub");
-
-        public static string? ClassNameOf(nint window) => null;
-
-        public static string? ProcessNameOf(nint window) => null;
-    }
-    #endregion
-
-    // LINUX-STUB: 10.2
-    #region ClipboardSnapshot, ClipboardRestoreResult, ClipboardGuard, ClipboardTransaction, ClipboardHistoryCache
-    public sealed class ClipboardSnapshot : IDisposable
-    {
-        public uint SequenceNumber => 0;
-
-        public long TotalBytes => 0;
-
-        public bool IsTooLarge => false;
-
-        public int SkippedFormatCount => 0;
-
-        public bool IsExcludedFromMonitoring => false;
-
-        public bool IsDataOmitted => false;
-
-        public bool IsComplete => !IsTooLarge && SkippedFormatCount == 0 && !IsDataOmitted;
-
-        public int FormatCount => 0;
-
-        public void Dispose()
-        {
-        }
-    }
-
-    public enum ClipboardRestoreResult
-    {
-        Restored,
-        Unchanged,
-        SkippedClipboardChanged,
-        NotRestorable,
-        Failed,
-    }
-
-    public static class ClipboardGuard
-    {
-        public static uint SequenceNumber => 0;
-
-        public static ClipboardSnapshot? Snapshot() => null;
-
-        public static bool Restore(ClipboardSnapshot snapshot) => false;
-
-        public static ClipboardRestoreResult RestoreIfUnchanged(ClipboardSnapshot snapshot, uint expectedSequence) =>
-            ClipboardRestoreResult.NotRestorable;
-
-        public static bool WriteText(string text, bool excludeFromHistory, ClipboardSnapshot? restoreOnFailure = null) => false;
-
-        public static string? ReadText() => null;
-
-        public static bool WaitForChange(uint sequenceBefore, TimeSpan? timeout = null) => false;
-    }
-
-    public sealed class ClipboardTransaction : IDisposable
-    {
-        public uint SequenceBefore => 0;
-
-        public long SavedBytes => 0;
-
-        public static bool TryBegin([NotNullWhen(true)] out ClipboardTransaction? transaction, [NotNullWhen(false)] out string? refusal)
-        {
-            transaction = null;
-            refusal = "linuxStub";
-            return false;
-        }
-
-        public bool WriteText(string text, bool excludeFromHistory) => false;
-
-        public void MarkCurrentAsOwn()
-        {
-        }
-
-        public ClipboardRestoreResult Restore() => ClipboardRestoreResult.NotRestorable;
-
-        public void Dispose()
-        {
-        }
-    }
-
-    public sealed class ClipboardHistoryCache : IDisposable
-    {
-        public ClipboardHistoryCache(Action<string>? log = null)
-        {
-        }
-
-        public void MarkArming(uint sequenceNumber)
-        {
-        }
-
-        public void CompleteArming(uint sequenceNumber)
-        {
-        }
-
-        public bool TryGetBefore(uint sequenceNumber, [NotNullWhen(true)] out ClipboardSnapshot? snapshot)
-        {
-            snapshot = null;
-            return false;
-        }
-
-        public void Dispose()
-        {
-        }
-    }
-    #endregion
-
     // LINUX-STUB: 11.3
     #region CaptureMode, SelectionCaptureStatus, SelectionCaptureMethod, SelectionCaptureResult, SelectionCapture
     public enum CaptureMode
@@ -436,32 +310,6 @@ namespace PopGuy.Platform.Input
     }
     #endregion
 
-    // LINUX-STUB: 10.3
-    #region InputSendResult, InputSynth
-    public enum InputSendResult
-    {
-        Sent,
-        NotInserted,
-        Aborted,
-    }
-
-    public static class InputSynth
-    {
-        public const uint Marker = 0x50475559;
-
-        public static InputSendResult SendCopy(Func<uint, bool>? isUserKeyDown = null, Func<bool>? stillAllowed = null) =>
-            InputSendResult.NotInserted;
-
-        public static InputSendResult SendPaste(Func<uint, bool>? isUserKeyDown = null, Func<bool>? stillAllowed = null) =>
-            InputSendResult.NotInserted;
-
-        public static InputSendResult SendEnter(Func<uint, bool>? isUserKeyDown = null, Func<bool>? stillAllowed = null) =>
-            InputSendResult.NotInserted;
-
-        public static InputSendResult SendUnicode(string text, Func<uint, bool>? isUserKeyDown = null, Func<bool>? stillAllowed = null) =>
-            InputSendResult.NotInserted;
-    }
-    #endregion
 }
 
 namespace PopGuy.Platform.Ocr
@@ -496,35 +344,6 @@ namespace PopGuy.Platform.Ocr
 
         public static SoftwareBitmap?[] Crop(SoftwareBitmap source, IReadOnlyList<Rectangle> rectsPx) =>
             new SoftwareBitmap?[rectsPx.Count];
-    }
-    #endregion
-}
-
-namespace PopGuy.Platform.Output
-{
-    // LINUX-STUB: 10.4
-    #region PasteBackStatus, PasteBackResult, PasteBack
-    public enum PasteBackStatus
-    {
-        Pasted,
-        Blocked,
-        Refused,
-    }
-
-    public sealed record PasteBackResult(PasteBackStatus Status, string Reason, ClipboardRestoreResult? ClipboardRestore = null);
-
-    public static class PasteBack
-    {
-        public static Task<PasteBackResult> PasteAsync(string text, ForegroundApp source, Func<uint, bool>? isUserKeyDown = null) =>
-            Task.FromResult(new PasteBackResult(PasteBackStatus.Refused, "linuxStub"));
-
-        public static Task<PasteBackResult> PasteForComposeAsync(
-            string text, nint target, Func<uint, bool>? isUserKeyDown = null, Action<string>? log = null) =>
-            Task.FromResult(new PasteBackResult(PasteBackStatus.Refused, "linuxStub"));
-
-        public static Task<PasteBackResult> TypeForEmojiAsync(
-            string text, ForegroundApp source, Func<uint, bool>? isUserKeyDown = null, Action<string>? log = null) =>
-            Task.FromResult(new PasteBackResult(PasteBackStatus.Refused, "linuxStub"));
     }
     #endregion
 }

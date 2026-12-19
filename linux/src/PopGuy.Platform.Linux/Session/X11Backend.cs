@@ -1,5 +1,8 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading.Channels;
+using PopGuy.Linux.Core.Capture;
 using PopGuy.Linux.Core.Input;
 using PopGuy.Linux.Core.Windowing;
 using PopGuy.Platform.Interop;
@@ -15,7 +18,8 @@ namespace PopGuy.Platform.Session;
 /// <param name="Comm">/proc/pid/comm.</param>
 /// <param name="ExePath">/proc/pid/exe target.</param>
 /// <param name="WmClass">The class part of WM_CLASS.</param>
-internal sealed record WindowProcessInfo(uint Pid, string? Comm, string? ExePath, string? WmClass);
+/// <param name="HasPtyChild">A direct child of the (verified) process has a pseudo terminal as stdin: the window is a terminal, whatever its name.</param>
+internal sealed record WindowProcessInfo(uint Pid, string? Comm, string? ExePath, string? WmClass, bool HasPtyChild = false);
 
 /// <summary>Optional backend capability: the process behind a window id. ForegroundApp uses it when the backend has it.</summary>
 internal interface IWindowProcessInfo
@@ -88,13 +92,50 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
         return X11.Run(d => ActiveWindow(d) == window, false);
     }
 
-    WindowProcessInfo? IWindowProcessInfo.ProcessInfo(nint window) => window == 0 ? null : X11.Run(d =>
+    WindowProcessInfo? IWindowProcessInfo.ProcessInfo(nint window)
     {
-        var pid = PidOf(d, window);
-        var cls = X11.GetText(d, window, XaWmClass, X11.XaString)?.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-        var wmClass = cls is { Length: > 0 } ? cls[^1] : null;
-        return new WindowProcessInfo(pid, pid == 0 ? null : ReadComm(pid), pid == 0 ? null : ReadExe(pid), wmClass);
-    }, null);
+        if (window == 0) return null;
+        var info = X11.Run(d =>
+        {
+            var pid = PidOf(d, window);
+            var cls = X11.GetText(d, window, XaWmClass, X11.XaString)?.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+            var wmClass = cls is { Length: > 0 } ? cls[^1] : null;
+            return new WindowProcessInfo(pid, pid == 0 ? null : ReadComm(pid), pid == 0 ? null : ReadExe(pid), wmClass);
+        }, null);
+        // /proc reads happen outside the X lock. Only a verified pid is looked at (0 = unknown app).
+        return info is { Pid: not 0 } ? info with { HasPtyChild = HasPtyChild(info.Pid) } : info;
+    }
+
+    private const int MaxChildren = 64, MaxTasks = 64;
+
+    /// <summary>
+    /// True when a direct child of <paramref name="pid"/> (a shell on the terminal's pty) has stdin on /dev/pts/*. Reads
+    /// the children of each of the first 64 threads and looks at no more than 64 children; any /proc failure is "no".
+    /// </summary>
+    internal static bool HasPtyChild(uint pid)
+    {
+        try
+        {
+            var seen = 0;
+            var tasks = 0;
+            foreach (var taskDir in Directory.EnumerateDirectories($"/proc/{pid}/task"))
+            {
+                if (++tasks > MaxTasks) break;
+                string content;
+                try { content = File.ReadAllText(Path.Combine(taskDir, "children")); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
+                foreach (var child in ProcChildren.Parse(content, MaxChildren - seen))
+                {
+                    seen++;
+                    var target = new FileInfo($"/proc/{child}/fd/0").LinkTarget;
+                    if (target is not null && target.StartsWith("/dev/pts/", StringComparison.Ordinal)) return true;
+                }
+                if (seen >= MaxChildren) break;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return false;
+    }
 
     private static nint ActiveWindow(nint d)
     {
@@ -148,17 +189,169 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    // LINUX-STUB: 10.2
-    public PrimaryReadResult ReadPrimary(int maxBytes) => PrimaryReadResult.None;
+    /// <summary>
+    /// PRIMARY as text (UTF8_STRING, else STRING), INCR included, through the selection tracker's own connection. Text over
+    /// <paramref name="maxBytes"/> (or the 32 MiB target cap) is not returned at all: PopGuy never acts on part of a
+    /// selection, and <c>TooLarge</c> is never set on X11 (the contract of this backend).
+    /// </summary>
+    public PrimaryReadResult ReadPrimary(int maxBytes)
+    {
+        var selection = X11Selection.Get();
+        if (selection is null || maxBytes <= 0) return PrimaryReadResult.None;
+        foreach (var target in new[] { "UTF8_STRING", "STRING" })
+        {
+            var read = selection.Read(SelectionKind.Primary, target, maxBytes);
+            if (read.Status == SelectionReadStatus.TooLarge) return PrimaryReadResult.None;
+            if (read.Status != SelectionReadStatus.Ok || read.Data is null || read.Format != 8) continue;
+            var text = target == "STRING" ? Encoding.Latin1.GetString(read.Data) : Encoding.UTF8.GetString(read.Data);
+            return text.Length == 0 ? PrimaryReadResult.None : new PrimaryReadResult(text, false);
+        }
+        return PrimaryReadResult.None;
+    }
 
-    // LINUX-STUB: 10.2
-    public uint PrimarySequence() => 0;
+    /// <summary>The PRIMARY owner-change counter (XFixes; moves for every client's change, PopGuy's own included).</summary>
+    public uint PrimarySequence() => X11Selection.Get()?.Sequence(SelectionKind.Primary) ?? 0;
 
-    // LINUX-STUB: 10.2
-    public uint ClipboardSequence() => 0;
+    /// <summary>The CLIPBOARD owner-change counter (XFixes).</summary>
+    public uint ClipboardSequence() => X11Selection.Get()?.Sequence(SelectionKind.Clipboard) ?? 0;
 
-    // LINUX-STUB: 10.3
-    public bool SendKeys(KeyChord chord) => false;
+    /// <summary>
+    /// Types <paramref name="chord"/> into the focused window with XTEST: first releases any modifier key currently held
+    /// (a hotkey's Ctrl/Alt is usually still down, and Ctrl+Alt+V is not Ctrl+V), presses the chord's modifiers, taps the
+    /// key, releases the modifiers in reverse. False (never an exception) when XTEST is missing, a keysym has no keycode
+    /// in the current layout, or Xlib/XTEST fails. Every event is announced to <see cref="OwnSyntheticKeys"/> first.
+    /// </summary>
+    public bool SendKeys(KeyChord chord)
+    {
+        var ok = SendKeysCore(chord);
+#if DEBUG
+        if (OperatingSystem.IsLinux()) WriteInputProbe(chord, ok);
+#endif
+        return ok;
+    }
+
+    private static readonly object SendLock = new();
+
+    private static bool SendKeysCore(KeyChord chord)
+    {
+        try
+        {
+            if (!X11.XTestAvailable) return false;
+            var keys = ChordKeys.For(chord);
+            lock (SendLock) return X11.Run(d => SendOnDisplay(d, keys), false);
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or ArgumentOutOfRangeException)
+        {
+            return false;
+        }
+    }
+
+    private static unsafe bool SendOnDisplay(nint d, ChordKeys keys)
+    {
+        // Resolve everything first: a layout without one of the keysyms sends nothing at all.
+        var modifierCodes = new List<uint>();
+        foreach (var m in keys.Modifiers)
+        {
+            var code = X11.XKeysymToKeycode(d, (nint)m);
+            if (code == 0) return false;
+            modifierCodes.Add(code);
+        }
+        var keyCode = X11.XKeysymToKeycode(d, (nint)keys.Key);
+        if (keyCode == 0) return false;
+
+        var held = HeldModifierCodes(d);
+        var pressed = new List<uint>();
+        var ok = true;
+        // Held keys are released first. The chord's own modifier may be among them: it is then pressed again below.
+        foreach (var code in held) ok &= Fake(d, code, false);
+        foreach (var code in modifierCodes)
+        {
+            if (!ok) break;
+            ok = Fake(d, code, true);
+            if (ok) pressed.Add(code);
+        }
+        if (ok) ok = Fake(d, keyCode, true) & Fake(d, keyCode, false);
+        // Always release what was pressed, also after a failure, so no modifier stays stuck down.
+        for (var i = pressed.Count - 1; i >= 0; i--) ok &= Fake(d, pressed[i], false);
+        ok &= X11.XSync(d, 0) >= 0;
+        return ok;
+    }
+
+    // XTestFakeKeyEvent returns non-zero on success, 0 when the extension is missing or the request failed.
+    private static bool Fake(nint d, uint keycode, bool press)
+    {
+        OwnSyntheticKeys.Expect(1);
+        return X11.XTestFakeKeyEvent(d, keycode, press ? 1 : 0, 0) != 0;
+    }
+
+    [DllImport(X11.LibX11, ExactSpelling = true)]
+    private static extern unsafe int XQueryKeymap(nint display, byte* keys);
+
+    private static unsafe List<uint> HeldModifierCodes(nint d)
+    {
+        var result = new List<uint>();
+        byte* map = stackalloc byte[32];
+        XQueryKeymap(d, map);
+        foreach (var sym in ChordKeys.HeldModifierCandidates)
+        {
+            uint code = X11.XKeysymToKeycode(d, (nint)sym);
+            if (code != 0 && (map[code / 8] & (1 << (int)(code % 8))) != 0 && !result.Contains(code)) result.Add(code);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Marks the keys PopGuy sends itself, so the Ctrl+C+C detector (11.x) ignores them, as the spike's own-synthetic
+    /// filter did: each send adds the number of key events it is about to produce and a 300 ms deadline; the detector
+    /// calls <see cref="TryConsume"/> for every key event of the XTEST keyboard device and skips the event when it
+    /// returns true. Pending events expire at the deadline, so a failed send cannot swallow the user's keys later.
+    /// </summary>
+    internal static class OwnSyntheticKeys
+    {
+        private const long WindowMs = 300;
+        private static readonly object Gate = new();
+        private static int _pending;
+        private static long _deadline;
+
+        internal static void Expect(int events)
+        {
+            lock (Gate)
+            {
+                _pending += events;
+                _deadline = Environment.TickCount64 + WindowMs;
+            }
+        }
+
+        /// <summary>True when one pending own event is consumed: the key event just seen is PopGuy's.</summary>
+        internal static bool TryConsume()
+        {
+            lock (Gate)
+            {
+                if (_pending > 0 && Environment.TickCount64 > _deadline) _pending = 0;
+                if (_pending == 0) return false;
+                _pending--;
+                return true;
+            }
+        }
+    }
+
+#if DEBUG
+    // Debug probe: input.jsonl {chord, ok, enterSent}. Never text.
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    private static void WriteInputProbe(KeyChord chord, bool ok)
+    {
+        try
+        {
+            PopGuy.Linux.Core.Diagnostics.ProbeLog.Write("input", new Dictionary<string, object?>
+            {
+                ["chord"] = chord.ToString(),
+                ["ok"] = ok,
+                ["enterSent"] = chord == KeyChord.Enter && ok,
+            });
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+#endif
 
     // LINUX-STUB: 11.1
     public bool ArmEnter(nint expected, nint target) => false;

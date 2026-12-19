@@ -26,7 +26,9 @@ using PopGuy.Core.Speak;
 using PopGuy.Core.Toolbar;
 using PopGuy.Linux.Core.Diagnostics;
 using PopGuy.Linux.Core.Session;
+using PopGuy.Platform.Output;
 using PopGuy.Platform.Session;
+using PopGuy.Platform.Capture;
 using PopGuy.Platform.SystemServices;
 using PopGuy.Platform.Windowing;
 using DPoint = System.Drawing.Point;
@@ -127,6 +129,26 @@ namespace PopGuy.Debug
                     }
                     exit();
                 });
+                return;
+            }
+            if (args.Contains("--probe-paste"))
+            {
+                // The wizard of a fresh profile would take the focus of the target app the probe pastes into.
+                MarkOnboarded();
+                dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        PasteProbe.Run(args);
+                        Environment.ExitCode = 0;
+                    }
+                    catch (Exception e)
+                    {
+                        Write("paste", new() { ["event"] = "failed", ["error"] = e.GetType().Name });
+                        Environment.ExitCode = 1;
+                    }
+                    dispatcher.TryEnqueue(() => exit());
+                }));
                 return;
             }
             if (!dump && !args.Contains("--open-settings")) return;
@@ -288,6 +310,135 @@ namespace PopGuy.Debug
             Console.Out.Flush();
             Write(name, new() { ["status"] = line, ["code"] = code });
             return code;
+        }
+    }
+
+    /// <summary>
+    /// <c>--probe-paste &lt;label&gt; [--payload text|html|png|uri] [--repeat N]</c>: waits 3 s (the QA script focuses the
+    /// target app meanwhile), preloads the clipboard with the payload, pastes a fixed text into the focused window through
+    /// <see cref="PasteBack"/>, and logs to <c>paste</c>: target exe name, chord, result, whether the clipboard came back
+    /// and the fingerprints (SHA-256 over the sorted target:sha256(data) list) before and after. Never the text or contents.
+    /// </summary>
+    internal static class PasteProbe
+    {
+        private const int FocusWaitMs = 3000;
+        private const int PauseMs = 2000;
+        private const int AfterSettleMs = 300;
+        private const string Pasted = "PG-PASTE-OK";
+
+        public static void Run(string[] args)
+        {
+            var at = Array.IndexOf(args, "--probe-paste");
+            var label = at + 1 < args.Length && !args[at + 1].StartsWith("--", StringComparison.Ordinal) ? args[at + 1] : "paste";
+            var payload = ValueOf(args, "--payload") ?? "text";
+            var repeat = int.TryParse(ValueOf(args, "--repeat"), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n > 0 ? n : 1;
+            Thread.Sleep(FocusWaitMs);
+            for (var i = 0; i < repeat; i++)
+            {
+                if (i > 0) Thread.Sleep(PauseMs);
+                RunOnce(label, payload, i);
+            }
+        }
+
+        private static string? ValueOf(string[] args, string name)
+        {
+            var i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        }
+
+        private static void RunOnce(string label, string payload, int run)
+        {
+            var record = new Dictionary<string, object?> { ["event"] = "paste", ["label"] = label, ["payload"] = payload, ["run"] = run };
+            if (!Preload(payload, run))
+            {
+                record["result"] = "preloadFailed";
+                Probes.Write("paste", record);
+                return;
+            }
+            Thread.Sleep(200);
+            var target = ForegroundApp.Snapshot();
+            record["target"] = target.Exe;
+            record["chord"] = PasteProbeSupport.ChordName(target.Hwnd);
+            record["targetsBeforeHash"] = ClipboardFingerprint.Compute();
+            var watch = Stopwatch.StartNew();
+            var result = PasteBack.PasteAsync(Pasted, target).GetAwaiter().GetResult();
+            record["restoreMs"] = watch.ElapsedMilliseconds;
+            record["result"] = $"{result.Status}:{result.Reason}";
+            record["restore"] = result.ClipboardRestore?.ToString();
+            record["restored"] = result.ClipboardRestore is ClipboardRestoreResult.Restored or ClipboardRestoreResult.Unchanged;
+            Thread.Sleep(AfterSettleMs);
+            record["targetsAfterHash"] = ClipboardFingerprint.Compute();
+            Probes.Write("paste", record);
+        }
+
+        private static bool Preload(string payload, int run)
+        {
+            var plain = Encoding.UTF8.GetBytes($"popguy-paste-probe-{run}");
+            return payload switch
+            {
+                "html" => PasteProbeSupport.Preload(
+                [
+                    ("text/html", Encoding.UTF8.GetBytes($"<b>popguy-paste-probe-{run}</b>")),
+                    ("UTF8_STRING", plain),
+                ]),
+                "png" => PasteProbeSupport.Preload([("image/png", MakePng())]),
+                "uri" => PasteProbeSupport.Preload(
+                [
+                    ("text/uri-list", Encoding.UTF8.GetBytes("file:///tmp/popguy-probe.txt\r\n")),
+                ]),
+                _ => ClipboardGuard.WriteText($"popguy-paste-probe-{run}", excludeFromHistory: false),
+            };
+        }
+
+        /// <summary>A 64x64 RGB noise PNG (about 12 KB), built in memory.</summary>
+        private static byte[] MakePng()
+        {
+            const int Size = 64;
+            var raw = new byte[Size * (1 + Size * 3)];
+            var seed = 12345u;
+            for (var y = 0; y < Size; y++)
+            {
+                var row = y * (1 + Size * 3);
+                for (var x = 0; x < Size * 3; x++)
+                {
+                    seed = seed * 1664525u + 1013904223u;
+                    raw[row + 1 + x] = (byte)(seed >> 24);
+                }
+            }
+            using var data = new MemoryStream();
+            using (var z = new System.IO.Compression.ZLibStream(data, System.IO.Compression.CompressionLevel.Fastest, leaveOpen: true))
+            {
+                z.Write(raw);
+            }
+            using var png = new MemoryStream();
+            png.Write([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+            var header = new byte[13];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header, Size);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(4), Size);
+            header[8] = 8;
+            header[9] = 2;
+            Chunk(png, "IHDR", header);
+            Chunk(png, "IDAT", data.ToArray());
+            Chunk(png, "IEND", []);
+            return png.ToArray();
+        }
+
+        private static void Chunk(Stream stream, string type, byte[] body)
+        {
+            var length = new byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, body.Length);
+            stream.Write(length);
+            var typed = Encoding.ASCII.GetBytes(type).Concat(body).ToArray();
+            stream.Write(typed);
+            var crc = 0xFFFFFFFFu;
+            foreach (var b in typed)
+            {
+                crc ^= b;
+                for (var k = 0; k < 8; k++) crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
+            }
+            var tail = new byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(tail, ~crc);
+            stream.Write(tail);
         }
     }
 

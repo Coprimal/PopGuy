@@ -157,9 +157,11 @@ internal static unsafe class X11
             }
             if (_display == 0) return false;
             _error = 0;
-            // XSetErrorHandler is process-global: while this runs, errors of any other display of the process (Uno's own
-            // connection) also reach the swallowing handler below; this is accepted and the behaviour is intended.
-            var previous = XSetErrorHandler((nint)(delegate* unmanaged[Cdecl]<nint, XErrorEvent*, int>)&IgnoreErrors);
+            // XSetErrorHandler is process-global: errors of any other display of the process (Uno's own connection) also
+            // reach the swallowing handler below; this is accepted and intended. Set again on each call (in case another
+            // library replaced it) but never swapped back: restoring a "previous" handler could be Xlib's default, which exit()s.
+            EnsureErrorHandler();
+            XSetErrorHandler(ErrorHandler);
             try
             {
                 result = body(_display);
@@ -174,7 +176,6 @@ internal static unsafe class X11
             {
                 XSync(_display, 0);
                 error = _error;
-                XSetErrorHandler(previous);
             }
         }
     }
@@ -209,6 +210,19 @@ internal static unsafe class X11
     /// <summary><see cref="TryRun{T}"/>'s result; <paramref name="fallback"/> when it could not run or the server sent an error.</summary>
     public static T Run<T>(Func<nint, T> body, T fallback) =>
         TryRun(body, out var result, out var error) && error == 0 ? result : fallback;
+
+    private static nint ErrorHandler => (nint)(delegate* unmanaged[Cdecl]<nint, XErrorEvent*, int>)&IgnoreErrors;
+
+    private static int _handlerInstalled;
+
+    /// <summary>
+    /// Installs the process-wide swallowing X error handler once (shared with the selection tracker, which has no
+    /// <see cref="TryRun{T}"/> around its asynchronous errors). Never swapped back to Xlib's default, which calls exit().
+    /// </summary>
+    public static void EnsureErrorHandler()
+    {
+        if (Interlocked.Exchange(ref _handlerInstalled, 1) == 0) XSetErrorHandler(ErrorHandler);
+    }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static int IgnoreErrors(nint display, XErrorEvent* error)
