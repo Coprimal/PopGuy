@@ -57,8 +57,9 @@ public sealed record LibraryPreset(string Id, LibraryCategory Category, Func<Cus
 /// <summary>
 /// The built-in catalog of ready-made custom actions (macOS <c>ActionLibrary.swift</c>, spec-5 §1). The presets live in
 /// the AI, Web, Text and Dev parts, as on macOS. Open URL and AI presets are the macOS ones verbatim; the macOS zsh
-/// transforms are rewritten in PowerShell (<c>shell: "powershell"</c>) and read the selection from
-/// <c>$env:POPGUY_TEXT</c> only.
+/// transforms are rewritten in PowerShell on Windows (<c>shell: "powershell"</c>, selection from <c>$env:POPGUY_TEXT</c>
+/// only) and in bash on Linux (no shell key, selection from <c>$POPGUY_TEXT</c> only), with the same ids, titles and
+/// icons. Open URL and AI presets are the same on both.
 /// </summary>
 public static partial class ActionLibrary
 {
@@ -94,6 +95,21 @@ public static partial class ActionLibrary
             ? action with { ProviderKind = settings.ImproveConfig.ProviderKind, Model = settings.ImproveConfig.Model }
             : action;
     }
+
+    // A bash preset (Linux): no shell key, like a macOS zsh script; the Linux engine runs it with bash.
+    private static LibraryPreset Bash(
+        string id, LibraryCategory category, string title, string icon, AfterRunBehavior afterRun, string description,
+        string script) =>
+        new(id, category, () => new CustomAction
+        {
+            Title = title,
+            ActionDescription = description,
+            Icon = ActionIcon.SfSymbol(icon),
+            Type = CustomActionType.ShellScript,
+            SystemPrompt = "",
+            ScriptSource = script,
+            AfterRun = afterRun,
+        });
 
     private static LibraryPreset PowerShell(
         string id, LibraryCategory category, string title, string icon, AfterRunBehavior afterRun, string description,

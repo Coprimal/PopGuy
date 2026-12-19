@@ -7,7 +7,10 @@ namespace PopGuy.Core.Library;
 // fail reports a one-line error and exits 1.
 public static partial class ActionLibrary
 {
-    private static LibraryPreset[] DevPresets() =>
+    // The Linux set (bash) on Linux, the PowerShell set elsewhere; same ids, titles and icons.
+    private static LibraryPreset[] DevPresets() => OperatingSystem.IsLinux() ? LinuxDevPresets() : PowerShellDevPresets();
+
+    private static LibraryPreset[] PowerShellDevPresets() =>
     [
         PowerShell("dev.base64encode", LibraryCategory.DevTools, "Base64 Encode", "chevron.left.forwardslash.chevron.right",
             AfterRunBehavior.PasteResult, "Encode the selected text as Base64.",
@@ -240,6 +243,142 @@ public static partial class ActionLibrary
             $value = Read-Sum
             if ($script:next -lt $tokens.Count) { throw "Unexpected '$($tokens[$script:next])'." }
             Write-Output $value.ToString([Globalization.CultureInfo]::InvariantCulture)
+            """),
+    ];
+
+    // Linux: the macOS zsh tools in bash (GNU coreutils, python3 for what needs Unicode, JSON or arithmetic). The
+    // selection is read only from $POPGUY_TEXT; python3 runs in isolated UTF-8 mode (-I -X utf8) and reads it from its
+    // environment. A script that can fail reports a one-line error on stderr and exits 1.
+    private static LibraryPreset[] LinuxDevPresets() =>
+    [
+        Bash("dev.base64encode", LibraryCategory.DevTools, "Base64 Encode", "chevron.left.forwardslash.chevron.right",
+            AfterRunBehavior.PasteResult, "Encode the selected text as Base64.",
+            """
+            printf '%s' "$POPGUY_TEXT" | base64 -w0
+            """),
+        Bash("dev.base64decode", LibraryCategory.DevTools, "Base64 Decode", "chevron.left.forwardslash.chevron.right",
+            AfterRunBehavior.PasteResult, "Decode a Base64-encoded string.",
+            """
+            printf '%s' "$POPGUY_TEXT" | base64 -d
+            """),
+        Bash("dev.urlencode", LibraryCategory.DevTools, "URL Encode", "link",
+            AfterRunBehavior.PasteResult, "Percent-encode the selected text for use in a URL.",
+            """
+            python3 -I -X utf8 -c '
+            import os, sys, urllib.parse
+            sys.stdout.write(urllib.parse.quote(os.environ["POPGUY_TEXT"], safe=""))
+            '
+            """),
+        Bash("dev.urldecode", LibraryCategory.DevTools, "URL Decode", "link",
+            AfterRunBehavior.PasteResult, "Decode a percent-encoded URL string.",
+            """
+            python3 -I -X utf8 -c '
+            import os, sys, urllib.parse
+            sys.stdout.write(urllib.parse.unquote(os.environ["POPGUY_TEXT"]))
+            '
+            """),
+        Bash("dev.htmlencode", LibraryCategory.DevTools, "HTML Encode", "chevron.left.forwardslash.chevron.right",
+            AfterRunBehavior.PasteResult, "Escape HTML special characters (&, <, >, \").",
+            """
+            python3 -I -X utf8 -c '
+            import os, sys
+            text = os.environ["POPGUY_TEXT"]
+            for char, entity in (("&", "&amp;"), ("<", "&lt;"), (">", "&gt;"), ("\x22", "&quot;"), ("\x27", "&#39;")):
+                text = text.replace(char, entity)
+            sys.stdout.write(text)
+            '
+            """),
+        Bash("dev.htmldecode", LibraryCategory.DevTools, "HTML Decode", "chevron.left.forwardslash.chevron.right",
+            AfterRunBehavior.PasteResult, "Unescape HTML entities back to plain text.",
+            """
+            python3 -I -X utf8 -c '
+            import os, sys
+            text = os.environ["POPGUY_TEXT"]
+            # &amp; last, so &amp;lt; becomes &lt; and not <.
+            for entity, char in (("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\x22"), ("&#39;", "\x27"), ("&amp;", "&")):
+                text = text.replace(entity, char)
+            sys.stdout.write(text)
+            '
+            """),
+        Bash("dev.sha256", LibraryCategory.DevTools, "SHA-256", "number",
+            AfterRunBehavior.ShowResult, "Compute the SHA-256 hash of the selected text.",
+            """
+            printf '%s' "$POPGUY_TEXT" | sha256sum | cut -d' ' -f1
+            """),
+        Bash("dev.md5", LibraryCategory.DevTools, "MD5", "number",
+            AfterRunBehavior.ShowResult, "Compute the MD5 hash of the selected text.",
+            """
+            printf '%s' "$POPGUY_TEXT" | md5sum | cut -d' ' -f1
+            """),
+        Bash("dev.unixtimetodate", LibraryCategory.DevTools, "Unix Time → Date", "clock",
+            AfterRunBehavior.ShowResult, "Convert a Unix timestamp (epoch seconds) to a human-readable date.",
+            """
+            date -d "@$POPGUY_TEXT"
+            """),
+        Bash("dev.datetounixtime", LibraryCategory.DevTools, "Date → Unix Time", "clock",
+            AfterRunBehavior.ShowResult, "Convert a date string (YYYY-MM-DD HH:MM:SS) to a Unix timestamp.",
+            """
+            date -d "$POPGUY_TEXT" +%s
+            """),
+        Bash("dev.jsonprettyprint", LibraryCategory.DevTools, "JSON Pretty-Print", "curlybraces",
+            AfterRunBehavior.PasteResult, "Format JSON with indentation for readability.",
+            """
+            python3 -I -X utf8 -c '
+            import json, os, sys
+            # As on macOS: 3-space indent, "key" : value, keys sorted.
+            try:
+                value = json.loads(os.environ["POPGUY_TEXT"])
+            except ValueError as error:
+                sys.exit("Invalid JSON: " + str(error))
+            sys.stdout.write(json.dumps(value, indent=3, sort_keys=True, ensure_ascii=False, separators=(",", " : ")))
+            '
+            """),
+        Bash("dev.wordcount", LibraryCategory.DevTools, "Word Count", "textformat.123",
+            AfterRunBehavior.ShowResult, "Count the number of words in the selected text.",
+            """
+            printf '%s' "$POPGUY_TEXT" | wc -w | tr -d ' '
+            """),
+        Bash("dev.charactercount", LibraryCategory.DevTools, "Character Count", "textformat.123",
+            AfterRunBehavior.ShowResult, "Count the number of Unicode characters in the selected text.",
+            """
+            python3 -I -X utf8 -c 'import os; print(len(os.environ["POPGUY_TEXT"]))'
+            """),
+        Bash("dev.linecount", LibraryCategory.DevTools, "Line Count", "list.number",
+            AfterRunBehavior.ShowResult, "Count the number of lines in the selected text.",
+            """
+            printf '%s' "$POPGUY_TEXT" | wc -l | tr -d ' '
+            """),
+        Bash("dev.calculate", LibraryCategory.DevTools, "Calculate", "function",
+            AfterRunBehavior.ShowResult, "Evaluate the selected mathematical expression.",
+            """
+            python3 -I -X utf8 -c '
+            import ast, decimal, operator, os, sys
+            # Arithmetic only (+ - * / % ^ and parentheses), parsed here: the text is never run as code.
+            decimal.getcontext().prec = 28
+            binary = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv,
+                      ast.Mod: operator.mod, ast.Pow: operator.pow}
+            def evaluate(node):
+                if isinstance(node, ast.Expression):
+                    return evaluate(node.body)
+                if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+                    return decimal.Decimal(str(node.value))
+                if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+                    value = evaluate(node.operand)
+                    return -value if isinstance(node.op, ast.USub) else value
+                if isinstance(node, ast.BinOp) and type(node.op) in binary:
+                    left, right = evaluate(node.left), evaluate(node.right)
+                    if isinstance(node.op, ast.Pow) and right != right.to_integral_value():
+                        raise ValueError("The exponent must be a whole number.")
+                    return binary[type(node.op)](left, right)
+                raise ValueError("Unsupported expression.")
+            text = os.environ["POPGUY_TEXT"].strip()
+            if text:
+                try:
+                    value = evaluate(ast.parse(text.replace("^", "**"), mode="eval"))
+                except (ValueError, SyntaxError, ArithmeticError, RecursionError) as error:
+                    sys.exit("Cannot calculate: " + str(error))
+                sys.stdout.write(format(value.normalize() if value != 0 else decimal.Decimal(0), "f"))
+            '
             """),
     ];
 }

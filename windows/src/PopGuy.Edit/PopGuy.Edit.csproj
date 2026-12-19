@@ -19,5 +19,7 @@
     <!-- Linked, not a project reference to Core, to keep the exe small. -->
     <Compile Include="..\PopGuy.Core\Composer\ComposerProtocol.cs" Link="Composer\ComposerProtocol.cs" />
     <Compile Include="..\PopGuy.Core\Composer\ComposerCatalog.cs" Link="Composer\ComposerCatalog.cs" />
+    <!-- Linux only (SupportedOSPlatform); its DllImports (statx, geteuid) are classic marshalling, which trimming keeps. -->
+    <Compile Include="..\PopGuy.Core\Composer\ComposerEndpoint.cs" Link="Composer\ComposerEndpoint.cs" />
   </ItemGroup>
 </Project>

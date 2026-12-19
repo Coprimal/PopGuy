@@ -278,6 +278,15 @@ done
 dotnet test $WIN_TESTS --filter $(printf '%q' "$filter") \
   --artifacts-path $ROOT/artifacts -nologo $run_args" 2>&1 | tee -a "$log" || rc=$?
   [[ $rc -eq 0 ]] || { echo "gate: tests failed ($rc), log $log" >&2; exit "$rc"; }
+  # popguy-edit: self-contained single file for this arch's RID (the Terminal Composer's $VISUAL editor).
+  vm_build "$NOT_ROOT
+cd $ROOT/src
+rm -rf $ROOT/publish-edit/$RID
+dotnet publish windows/src/PopGuy.Edit/PopGuy.Edit.csproj -c Release -r $RID --artifacts-path $ROOT/artifacts \
+  -o $ROOT/publish-edit/$RID -nologo -v:minimal
+test -s $ROOT/publish-edit/$RID/popguy-edit
+echo 'POPGUY-EDIT OK $RID'" 2>&1 | tee -a "$log" || rc=$?
+  [[ $rc -eq 0 ]] || { echo "gate: popguy-edit publish failed ($rc), log $log" >&2; exit "$rc"; }
   echo "LINUX GATE OK $ARCH"
 }
 

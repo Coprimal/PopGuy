@@ -1,5 +1,5 @@
-// The "/" or "$" catalog that popguy-edit.exe sends after "open": it finds the calling agent (temp file name, else the
-// nearest claude.exe or codex.exe ancestor process), builds its items with ComposerCatalog, and writes one "catalog"
+// The "/" or "$" catalog that popguy-edit sends after "open": it finds the calling agent (temp file name, else the
+// nearest claude/codex ancestor process; on Linux also gemini, from /proc), builds its items with ComposerCatalog, and writes one "catalog"
 // line unless the app has already replied. Best effort and silent: any failure just sends nothing, never changes the
 // exit code and never delays the exit. Same rules as macos/PopGuyEdit/main.swift.
 
@@ -28,7 +28,6 @@ internal static partial class Program
     private static bool _exiting;
 
     /// <summary>Fire and forget: the task swallows every exception and nobody waits for it.</summary>
-    [SupportedOSPlatform("windows")]
     private static void StartCatalogSender(Stream pipe, string path)
     {
         _ = Task.Run(() =>
@@ -46,7 +45,6 @@ internal static partial class Program
     }
 
     /// <summary>The encoded catalog line, or null when there is no agent, no item, or the catalog is invalid.</summary>
-    [SupportedOSPlatform("windows")]
     private static byte[]? BuildCatalogLine(string path)
     {
         var cwd = Environment.CurrentDirectory;
@@ -57,7 +55,7 @@ internal static partial class Program
         string? codexPath = null;
         if (ComposerCatalog.DetectAgentFromFile(path) is { } fromFile)
             agent = fromFile;
-        else if (AgentAncestor() is { } ancestor)
+        else if (FindAgentAncestor() is { } ancestor)
             (agent, codexPath) = ancestor;
         else
             return null;
@@ -109,7 +107,6 @@ internal static partial class Program
 
     /// <summary>Starts <c>&lt;codex&gt; app-server</c>, sends initialize, initialized and skills/list, and parses the
     /// reply to id 2. Empty on timeout or any failure; the child is always killed before returning.</summary>
-    [SupportedOSPlatform("windows")]
     private static IReadOnlyList<CatalogItem> CodexItems(string codexPath, string cwd)
     {
         var clock = Stopwatch.StartNew();
@@ -237,7 +234,6 @@ internal static partial class Program
 
     /// <summary>Starts the child and registers it for <see cref="StopCodexChild"/>; null once the CLI is exiting or
     /// when the start fails.</summary>
-    [SupportedOSPlatform("windows")]
     private static Process? StartCodexChild(string codexPath, string cwd)
     {
         var info = new ProcessStartInfo(codexPath)
@@ -299,6 +295,78 @@ internal static partial class Program
             // Already gone.
         }
         child.Dispose();
+    }
+
+    private static (string Agent, string Path)? FindAgentAncestor()
+    {
+        if (OperatingSystem.IsWindows())
+            return AgentAncestor();
+        return OperatingSystem.IsLinux() ? LinuxAgentAncestor() : null;
+    }
+
+    // Linux ancestry: /proc/<pid>/stat for the parent PID and start time (guards PID reuse), /proc/<pid>/exe for the
+    // image path. gemini is a node script on most installs, so it is mostly found from the temp file name instead.
+
+    /// <summary>The nearest claude, codex or gemini ancestor (≤ <see cref="MaxAncestorLevels"/> levels) by the file
+    /// name of its executable. The walk stops at a process it cannot read and at a parent started after its child.</summary>
+    [SupportedOSPlatform("linux")]
+    private static (string Agent, string Path)? LinuxAgentAncestor()
+    {
+        var pid = Environment.ProcessId;
+        if (ReadProcStat(pid) is not { } current)
+            return null;
+        for (var level = 0; level < MaxAncestorLevels; level++)
+        {
+            var parent = current.Parent;
+            if (parent <= 0 || parent == pid)
+                return null;
+            if (ReadProcStat(parent) is not { } info || info.StartTime > current.StartTime)
+                return null;
+            if (ReadProcExe(parent) is { } exe && Path.GetFileName(exe) is "claude" or "codex" or "gemini")
+                return (Path.GetFileName(exe), exe);
+            pid = parent;
+            current = info;
+        }
+        return null;
+    }
+
+    private static (int Parent, ulong StartTime)? ReadProcStat(int pid)
+    {
+        try
+        {
+            return ParseProcStat(File.ReadAllText($"/proc/{pid}/stat"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The parent PID and start time (clock ticks since boot) of "pid (comm) state ppid ... starttime ...".
+    /// comm may hold spaces and ")", so the fields are counted after the last ")".</summary>
+    internal static (int Parent, ulong StartTime)? ParseProcStat(string stat)
+    {
+        var close = stat.LastIndexOf(')');
+        if (close < 0)
+            return null;
+        // After comm: state is field 3 (index 0), ppid field 4 (index 1), starttime field 22 (index 19).
+        var fields = stat[(close + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (fields.Length < 20 || !int.TryParse(fields[1], out var parent) || !ulong.TryParse(fields[19], out var start))
+            return null;
+        return (parent, start);
+    }
+
+    private static string? ReadProcExe(int pid)
+    {
+        try
+        {
+            var target = new FileInfo($"/proc/{pid}/exe").LinkTarget;
+            return target?.EndsWith(" (deleted)", StringComparison.Ordinal) == true ? target[..^10] : target;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     // Ancestry: Toolhelp32 for parent PIDs, the process's image path and creation time to guard against PID reuse.
