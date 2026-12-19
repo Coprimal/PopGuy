@@ -23,7 +23,7 @@ public sealed record ImportConsent(
     public static ImportConsent FromPlugin(PluginImportResult result) => new(
         result.SourceName,
         [.. result.Imported.Select(a => new ConsentAction(a, WindowsNote(a)))],
-        [.. result.Skipped.Where(s => s.Reason is not (PopClipAdapter.NotRunnableOnWindowsReason or PopClipAdapter.WrittenForZshReason))],
+        [.. result.Skipped.Where(s => s.Reason != PopClipAdapter.NotRunnableReason && s.Reason != PopClipAdapter.WrittenForZshNote)],
         0);
 
     /// <summary>A native JSON import (no skip notes, as on macOS); the Windows notes come from the action flags.</summary>
@@ -35,8 +35,8 @@ public sealed record ImportConsent(
 
     /// <summary>The note the adapter gives the same action: macOS-only types first, then a zsh script.</summary>
     public static string? WindowsNote(ImportedAction action) =>
-        !action.Action.RunnableOnWindows ? PopClipAdapter.NotRunnableOnWindowsReason
-        : action.WrittenForMacShell ? PopClipAdapter.WrittenForZshReason
+        !action.Action.RunnableHere ? PopClipAdapter.NotRunnableReason
+        : action.WrittenForMacShell ? PopClipAdapter.WrittenForZshNote
         : null;
 
     /// <summary>The "Import Failed" message for a refused file (the macOS text; over 100 actions is Windows only).</summary>

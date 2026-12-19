@@ -49,10 +49,8 @@ TEST_FILTER='Category!=NativeLLM'
 # shellcheck disable=SC1091 # copyin.sh is shellchecked on its own
 source "$SCRIPT_DIR/copyin.sh"
 # Windows tests that fail on Linux, by FullyQualifiedName (filled from the 1.3 baseline runs).
-KNOWN_LINUX_FAILURES=(
-  # Phase 4 (action import on Linux) fixes this one.
-  PopGuy.Tests.Core.CustomActionJsonTests.MacExportedActionsImport
-)
+# Empty since Phase 4. An entry here is a test that fails on Linux and has an owner task in the plan.
+KNOWN_LINUX_FAILURES=()
 # Publish properties: JIT for now (spike 2.6 decides about trimming and AOT). Everything that shapes the published app
 # is here.
 PUBLISH_PROPS=(--self-contained true)

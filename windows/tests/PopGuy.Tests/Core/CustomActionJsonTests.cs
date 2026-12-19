@@ -206,8 +206,9 @@ public class CustomActionJsonTests
         Assert.False(actions[6].RunnableOnWindows);
         // macOS scripts carry no "shell": imported disabled, flagged as written for zsh.
         Assert.Equal(AfterRunBehavior.PasteResult, actions[7].AfterRun);
+        // A script with no shell key is macOS zsh: disabled on Windows, but it runs with bash on Linux.
         Assert.True(result.Actions[7].WrittenForMacShell);
-        Assert.False(actions[7].IsEnabled);
+        Assert.Equal(OperatingSystem.IsLinux(), actions[7].IsEnabled);
     }
 
     [Fact]

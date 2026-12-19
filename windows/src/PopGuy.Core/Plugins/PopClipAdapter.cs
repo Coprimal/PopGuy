@@ -25,6 +25,18 @@ public static class PopClipAdapter
     /// <summary>The note on an imported shell script, which PopClip runs in zsh; it is imported disabled.</summary>
     public const string WrittenForZshReason = "Written for macOS zsh; may not run in PowerShell";
 
+    /// <summary>The Linux wording of <see cref="NotRunnableOnWindowsReason"/>.</summary>
+    public const string NotRunnableOnLinuxReason = "AppleScript and Shortcuts actions don't run on Linux";
+
+    /// <summary>The Linux wording of <see cref="WrittenForZshReason"/>; a script with no shell key runs with bash.</summary>
+    public const string WrittenForZshOnLinuxReason = "Written for macOS zsh; runs with bash on Linux";
+
+    /// <summary>The not-runnable note for this OS.</summary>
+    public static string NotRunnableReason => OperatingSystem.IsLinux() ? NotRunnableOnLinuxReason : NotRunnableOnWindowsReason;
+
+    /// <summary>The zsh-script note for this OS.</summary>
+    public static string WrittenForZshNote => OperatingSystem.IsLinux() ? WrittenForZshOnLinuxReason : WrittenForZshReason;
+
     private static readonly Regex PopClipTextPlaceholder =
         new(@"\{popclip[\s\-]text\}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -96,10 +108,10 @@ public static class PopClipAdapter
             var prepared = ActionImport.Prepare(adapted)!;
             imported.Add(prepared);
 
-            if (!prepared.Action.RunnableOnWindows)
-                skipped.Add(new SkippedItem(label, NotRunnableOnWindowsReason));
+            if (!prepared.Action.RunnableHere)
+                skipped.Add(new SkippedItem(label, NotRunnableReason));
             else if (prepared.WrittenForMacShell)
-                skipped.Add(new SkippedItem(label, WrittenForZshReason));
+                skipped.Add(new SkippedItem(label, WrittenForZshNote));
         }
 
         if (hasOptions)

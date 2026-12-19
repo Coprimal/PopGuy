@@ -257,7 +257,7 @@ public sealed class ActionEngine(ProviderFactory factory, Func<ProviderKind, str
         if (!factory.IsRegistered(kind))
         {
             throw ProviderError.Transport(
-                $"{kind.DisplayName()} is not available in PopGuy for Windows yet. Choose another provider in Settings.");
+                $"{kind.DisplayName()} is not available in PopGuy for {(OperatingSystem.IsLinux() ? "Linux" : "Windows")} yet. Choose another provider in Settings.");
         }
         return factory.Create(kind, apiKey(kind) ?? "");
     }

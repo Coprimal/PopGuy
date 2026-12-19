@@ -49,6 +49,10 @@ public sealed class ScriptActionEngine : IScriptActionRunner
     private const string UrlSchemeMessage = "Only http and https URLs can be opened on Windows.";
     private const string PowerShellMissingMessage =
         "PowerShell was not found. Shell script actions need Windows PowerShell or PowerShell 7.";
+    private const string LinuxUrlSchemeMessage = "Only http and https URLs can be opened on Linux.";
+    private const string MadeForWindowsOnLinuxMessage = "This action was made for Windows and can't run on Linux.";
+    private const string MadeForMacOnLinuxMessage = "This action was made for macOS and can't run on Linux.";
+    private const string ShellMissingMessage = "No shell was found. Shell script actions need /bin/bash or /bin/sh.";
     private const string TimedOutMessage = "The script didn't finish within 2 minutes and was stopped.";
     private const string OutputTooLargeMessage = "The script printed more than 1 MB of output and was stopped.";
 
@@ -74,7 +78,7 @@ public sealed class ScriptActionEngine : IScriptActionRunner
     /// <param name="onStarted">Called with PowerShell's process right after it starts (see <see cref="CliRunner"/>).</param>
     public ScriptActionEngine(Func<Uri, bool>? openUrl = null, Action<Process>? onStarted = null)
     {
-        _openUrl = openUrl ?? ShellOpen;
+        _openUrl = openUrl ?? (OperatingSystem.IsLinux() ? XdgOpen : ShellOpen);
         // The engine applies its own timeout, with its own message.
         _runner = new CliRunner(Timeout.InfiniteTimeSpan, onStarted, _shell);
     }
@@ -82,6 +86,9 @@ public sealed class ScriptActionEngine : IScriptActionRunner
     public async Task<ScriptActionResult> RunAsync(
         CustomAction action, string text, string fullText, CancellationToken ct = default)
     {
+        if (OperatingSystem.IsLinux() && action.Type is CustomActionType.ShellScript or CustomActionType.AppleScript
+                or CustomActionType.RunShortcut)
+            return await RunLinuxScriptAsync(action, text, fullText, ct);
         switch (action.Type)
         {
             case CustomActionType.OpenUrl:
@@ -101,7 +108,7 @@ public sealed class ScriptActionEngine : IScriptActionRunner
         if (!Uri.TryCreate(PlaceholderExpander.ExpandUrl(template, text), UriKind.Absolute, out var url))
             throw new ScriptActionError(InvalidUrlMessage);
         if (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps)
-            throw new ScriptActionError(UrlSchemeMessage);
+            throw new ScriptActionError(OperatingSystem.IsLinux() ? LinuxUrlSchemeMessage : UrlSchemeMessage);
         if (!_openUrl(url))
             throw new ScriptActionError(InvalidUrlMessage);
         return new ScriptActionResult(null);
@@ -121,6 +128,29 @@ public sealed class ScriptActionEngine : IScriptActionRunner
         }
     }
 
+    // Linux: xdg-open with the URL as one argument (never a shell); only an http(s) URL gets here.
+    private static bool XdgOpen(Uri url)
+    {
+        try
+        {
+            var info = new ProcessStartInfo("xdg-open")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            info.ArgumentList.Add(url.AbsoluteUri);
+            using var process = Process.Start(info);
+            return process is not null;
+        }
+        catch (Exception error) when (error is Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     private async Task<ScriptActionResult> RunPowerShellAsync(string script, string text, string fullText, CancellationToken ct)
     {
         var executable = PowerShellPath() ?? throw new ScriptActionError(PowerShellMissingMessage);
@@ -130,20 +160,53 @@ public sealed class ScriptActionEngine : IScriptActionRunner
             if (_shell.Variable(name) is { Length: > 0 } value)
                 environment[name] = value;
         }
+        // PowerShell ends its lines with CRLF.
+        return await RunProcessAsync("PowerShell", executable, PowerShellArguments, script, environment, trimCarriageReturn: true, ct);
+    }
 
+    /// <summary>
+    /// Linux: a shell script (no shell, or zsh) runs as <c>/bin/bash -lc &lt;script&gt;</c>, else <c>/bin/sh -c</c>. The
+    /// script is one argv element (as on macOS), never a shell string built with the selection, which reaches it only
+    /// as <c>POPGUY_TEXT</c>/<c>POPGUY_FULL_TEXT</c>. AppleScript and Shortcuts are macOS-only, PowerShell is Windows-only.
+    /// </summary>
+    private async Task<ScriptActionResult> RunLinuxScriptAsync(CustomAction action, string text, string fullText, CancellationToken ct)
+    {
+        if (action.Type != CustomActionType.ShellScript)
+            throw new ScriptActionError(MadeForMacOnLinuxMessage);
+        if (action.Shell == CustomActionEditing.PowerShell)
+            throw new ScriptActionError(MadeForWindowsOnLinuxMessage);
+        var (shell, arguments) = _shell.Executable("bash", "/bin/bash") is { } bash
+            ? (bash, (string[])["-lc", action.ScriptSource])
+            : _shell.Executable("sh", "/bin/sh") is { } sh
+                ? (sh, ["-c", action.ScriptSource])
+                : throw new ScriptActionError(ShellMissingMessage);
+        var environment = PlaceholderExpander.ScriptEnvironment(text, fullText, _shell.Variable("HOME") ?? "");
+        foreach (var name in (string[])[
+                     "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "XDG_DATA_DIRS",
+                     "XDG_CONFIG_DIRS", "LANGUAGE", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_TIME", "LC_NUMERIC"])
+        {
+            if (_shell.Variable(name) is { Length: > 0 } value)
+                environment[name] = value;
+        }
+        return await RunProcessAsync("Shell", shell.FileName, arguments, "", environment, trimCarriageReturn: false, ct);
+    }
+
+    private async Task<ScriptActionResult> RunProcessAsync(
+        string name, string executable, IReadOnlyList<string> arguments, string input,
+        Dictionary<string, string> environment, bool trimCarriageReturn, CancellationToken ct)
+    {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(RunTimeout);
         var lines = new List<string>();
         var length = 0;
         try
         {
-            // Leaving the loop early (the cap) stops PowerShell and kills its process tree.
+            // Leaving the loop early (the cap) stops the process and kills its process tree.
             await foreach (var line in _runner.StreamLinesAsync(
-                               "PowerShell", executable, PowerShellArguments, script,
+                               name, executable, arguments, input,
                                extraEnvironment: environment, keepEmptyLines: true, ct: timeout.Token))
             {
-                // PowerShell ends its lines with CRLF.
-                var bare = line.EndsWith('\r') ? line[..^1] : line;
+                var bare = trimCarriageReturn && line.EndsWith('\r') ? line[..^1] : line;
                 length += bare.Length + 1;
                 if (length > OutputLimit)
                     throw new ScriptActionError(OutputTooLargeMessage);
