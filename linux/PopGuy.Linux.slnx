@@ -7,6 +7,9 @@
     <Project Path="src/PopGuy.Linux.Core/PopGuy.Linux.Core.csproj" />
     <Project Path="src/PopGuy.Platform.Linux/PopGuy.Platform.Linux.csproj" />
   </Folder>
+  <Folder Name="/ThirdParty/">
+    <Project Path="ThirdParty/CommunityToolkit.SettingsControls/CommunityToolkit.SettingsControls.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PopGuy.Linux.Tests/PopGuy.Linux.Tests.csproj" />
   </Folder>

@@ -1,17 +1,113 @@
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
 using Uno.UI.Hosting;
 
-namespace PopGuy.App;
-
-internal static class Program
+namespace PopGuy.Linux
 {
-    [STAThread]
-    public static void Main(string[] args)
+    internal static class Program
     {
-        var smoke = args.Contains("--smoke");
-        var host = UnoPlatformHostBuilder.Create()
-            .App(() => new HelloApp(smoke))
-            .UseX11()
-            .Build();
-        host.Run();
+        /// <summary>
+        /// The Linux entry point (the Windows one is not linked: Velopack, AppInstance and WinRT start-up are Windows-only;
+        /// the single-instance check arrives with 12.3). The App reads the command line through
+        /// <c>Environment.GetCommandLineArgs</c>, as on Windows, so the arguments reach it without being handed over.
+        /// </summary>
+        [STAThread]
+        public static void Main(string[] args)
+        {
+            var smoke = args.Contains("--smoke");
+            var host = UnoPlatformHostBuilder.Create()
+                .App(() => smoke ? new SmokeApp() : new PopGuy.App())
+                .UseX11()
+                .Build();
+            host.Run();
+        }
+    }
+
+    /// <summary>
+    /// --smoke (every build configuration, linux/scripts/buildvm.sh smoke): the real App, which prints its ready line and
+    /// exits 0 once its normal start-up has finished: services started (settings loaded, the toolbar host created inside
+    /// <c>AppServices.Start</c>), the tray created or its failure handled, and, when the launch opened a window (the
+    /// onboarding wizard on a fresh profile, or Settings when the tray failed), that window's content raised Loaded. Polled
+    /// on a 100 ms timer, not Activated: the smoke runs under Xvfb with no window manager. A launch that opens no window is
+    /// ready right after the tray step. After 60 s it names the missing step and exits 1.
+    /// It ends through the App's own Quit path (services and windows stopped, then the Uno application exits and Main
+    /// returns). A bare <c>Environment.Exit</c> from the timer tick segfaulted about half the runs: the runtime tore the
+    /// process down while the services' and Uno's native threads were still running.
+    /// </summary>
+    internal sealed class SmokeApp : PopGuy.App
+    {
+        private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+
+        private DispatcherQueueTimer? _poll;
+
+        protected override void OnLaunched(LaunchActivatedEventArgs args)
+        {
+            var started = DateTime.UtcNow;
+            try
+            {
+                base.OnLaunched(args);
+            }
+            catch (Exception e)
+            {
+                Fail($"smoke: failed in App.OnLaunched: {e}");
+                return;
+            }
+            if (!SmokeServicesStarted)
+            {
+                Fail("smoke: failed: the services did not start (see the log)");
+                return;
+            }
+            if (!SmokeSettingsLoaded)
+            {
+                Fail("smoke: failed: the settings were not loaded");
+                return;
+            }
+
+            _poll = DispatcherQueue.GetForCurrentThread().CreateTimer();
+            _poll.Interval = TimeSpan.FromMilliseconds(100);
+            _poll.Tick += (_, _) => Poll(started);
+            _poll.Start();
+        }
+
+        private void Poll(DateTime started)
+        {
+            var window = SmokeLaunchWindow;
+            if (window is null || window.Content is FrameworkElement { IsLoaded: true })
+            {
+                _poll?.Stop();
+                Console.WriteLine("smoke: ready");
+                Console.Out.Flush();
+                SmokeQuit();
+                return;
+            }
+            if (DateTime.UtcNow - started < Timeout) return;
+            _poll?.Stop();
+            Fail(window.Content is null
+                ? "smoke: timeout: missing step: the launch window has no content"
+                : "smoke: timeout: missing step: the launch window's content never raised Loaded (IsLoaded is false)");
+        }
+
+        private void Fail(string message)
+        {
+            Console.WriteLine(message);
+            Console.Out.Flush();
+            Environment.ExitCode = 1;
+            SmokeQuit();
+        }
+    }
+}
+
+namespace PopGuy
+{
+    public partial class App
+    {
+        /// <summary>The window the launch opened (the wizard first, else Settings after a tray failure), or null.</summary>
+        private protected Window? SmokeLaunchWindow => (Window?)_onboardingWindow ?? _settingsWindow;
+
+        private protected void SmokeQuit() => Shutdown();
+
+        private protected bool SmokeServicesStarted => _services is not null;
+
+        private protected bool SmokeSettingsLoaded => _services?.Settings.Current is not null;
     }
 }
