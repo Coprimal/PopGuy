@@ -1,0 +1,22 @@
+<Project Sdk="Uno.Sdk">
+  <!-- PopGuy for Linux: Uno head (Skia desktop, X11 host). Phase 1: a hello window built in C#; the Windows app's
+       sources are linked here in Phase 8. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-desktop</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <!-- /proc/<pid>/exe basename is PopGuy. -->
+    <AssemblyName>PopGuy</AssemblyName>
+    <RootNamespace>PopGuy.App</RootNamespace>
+    <ApplicationTitle>PopGuy</ApplicationTitle>
+    <ApplicationId>dinh.thi.PopGuy</ApplicationId>
+    <!-- The shared app version (linux/Directory.Build.props). Uno's DevServer drops the version attributes from Debug
+         builds (a hot-reload workaround; the assembly would be 0.0.0.0), and this head uses no hot reload, so Debug
+         builds keep them too. -->
+    <Version>$(PopGuyVersion)</Version>
+    <UnoDisableGenerateAssemblyInfoWorkaround>true</UnoDisableGenerateAssemblyInfoWorkaround>
+    <!-- Development-time packages built against Uno 6's assemblies (uno#24297); not wanted in the app. -->
+    <UnoDisableHotDesign>true</UnoDisableHotDesign>
+    <UnoDisableMCPSupport>true</UnoDisableMCPSupport>
+  </PropertyGroup>
+</Project>

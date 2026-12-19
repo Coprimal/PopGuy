@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="../windows/src/PopGuy.Core/PopGuy.Core.csproj" />
+    <Project Path="../windows/src/PopGuy.Edit/PopGuy.Edit.csproj" />
+    <Project Path="../windows/src/PopGuy.LocalLLM/PopGuy.LocalLLM.csproj" />
+    <Project Path="src/PopGuy.Linux.App/PopGuy.Linux.App.csproj" />
+  </Folder>
+</Solution>
