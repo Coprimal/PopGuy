@@ -49,6 +49,32 @@ user may delete it from this guide in a separate docs commit. Until then macOS s
 Drop this paragraph once 1.4.0 is published (the user does it; the tag check above already
 turns it off).
 
+### Step B0.9: Refresh "More apps from Coprimal"
+
+Keeps the README line and the landing page section in step with the list of Coprimal apps, so a new app shows up here on the next ship. Run it on every ship, before anything else is committed. With `--dry-run`, only say what would change.
+
+1. Read the list (the single source, kept in the coprimal.dev repo; each app has `id`, `name`, `repo`, `url`, `description`, `icon`). If it cannot be read, warn and go on: this step never blocks a release.
+
+   ```bash
+   apps=$(mktemp); gh api repos/Coprimal/coprimal.dev/contents/apps.json -H 'Accept: application/vnd.github.raw' > "$apps"
+   ```
+
+2. `README.md`: the last section, whose heading ends with `More apps from Coprimal`, holds one line. Make it equal to the output of this command (this app, `Coprimal/PopGuy`, is left out):
+
+   ```bash
+   jq -r --arg self "Coprimal/PopGuy" '[.apps[]|select(.repo!=$self)|"[\(.name)](\(.url))"]|join(" · ")' "$apps"
+   ```
+
+3. Landing page `website/src/pages/HomePage.jsx`: replace everything between the JSX markers `{/* more-apps:start */}` and `{/* more-apps:end */}` with the items below (same markup the page already has, one `<li>` per app). The page is JSX, so convert the output: `class=` to `className=` and a self-closed `<img ... />`, e.g. pipe it through `sed -e 's/class=/className=/g' -e 's/loading="lazy">/loading="lazy" \/>/'`. Never touch the section's heading, its CSS or anything outside the markers. If the markers are missing, stop and tell the user.
+
+   ```bash
+   jq -r --arg self "Coprimal/PopGuy" '
+     def esc: gsub("&";"&amp;")|gsub("<";"&lt;")|gsub(">";"&gt;")|gsub("\"";"&quot;");
+     .apps[]|select(.repo!=$self)|
+     "<li><a class=\"more-apps__item\" href=\"\(.url)\" target=\"_blank\" rel=\"noopener\"><img src=\"\(.icon)\" width=\"40\" height=\"40\" alt=\"\" loading=\"lazy\"><span class=\"more-apps__tip\" role=\"tooltip\"><strong>\(.name|esc)</strong>\(.description|esc)</span></a></li>"' "$apps"
+   ```
+4. If `git diff -- README.md website/src/pages/HomePage.jsx` shows a change, on `main` commit only those paths with the message `docs: refresh More apps from Coprimal` and push. Do it before the release steps, so the tree is clean again. Off `main`, leave the change uncommitted and say so in the summary. No change means nothing to say.
+
 ### Step B1: Collect unreleased commits
 
 ```bash
