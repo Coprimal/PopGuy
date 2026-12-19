@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using PopGuy.Core.Actions;
 using PopGuy.Core.Providers;
 using PopGuy.Core.Providers.Cli;
@@ -51,6 +52,7 @@ public sealed class CliProviderTests : IDisposable
     [Fact]
     public void NpmShimResolvesToNodeAndScriptNeverCmd()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows .exe/.cmd rules; the Linux rules have their own tests.");
         var node = WriteFile("node.exe");
         var script = WriteFile(Path.Combine("node_modules", "@anthropic-ai", "claude-code", "cli.js"));
         var shim = WriteFile("claude.cmd", NpmShim);
@@ -66,6 +68,7 @@ public sealed class CliProviderTests : IDisposable
     [Fact]
     public void ShimRunningAnotherProgramIsRefusedAndCmdIsNeverStarted()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows .exe/.cmd rules; the Linux rules have their own tests.");
         WriteFile("node.exe");
         WriteFile("cli.js");
         WriteFile("claude.cmd", "@ECHO off\r\ncmd.exe /c \"%~dp0\\cli.js\" %*\r\n");
@@ -78,6 +81,7 @@ public sealed class CliProviderTests : IDisposable
     [Fact]
     public void ChildEnvironmentIsTheAllowlistOnlyWithHomeFromUserProfile()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows .exe/.cmd rules; the Linux rules have their own tests.");
         // A variable of this process must not leak through ProcessStartInfo's inherited environment either.
         const string inherited = "POPGUY_TEST_INHERITED_SECRET";
         Environment.SetEnvironmentVariable(inherited, "sk-inherited-0123456789");
@@ -111,6 +115,119 @@ public sealed class CliProviderTests : IDisposable
         {
             Environment.SetEnvironmentVariable(inherited, null);
         }
+    }
+
+    // MARK: - Linux
+
+    private static void SkipUnlessLinux() => Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only.");
+
+    [SupportedOSPlatform("linux")]
+    private string WriteExecutable(string relative, bool executable)
+    {
+        var path = WriteFile(relative, "#!/bin/sh\n");
+        File.SetUnixFileMode(path, executable
+            ? UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.OtherRead
+            : UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        return path;
+    }
+
+    [Fact]
+    [SupportedOSPlatform("linux")]
+    public void LinuxNonExecutableFileIsSkippedForALaterExecutableOne()
+    {
+        SkipUnlessLinux();
+        WriteExecutable("a/claude", executable: false);
+        var good = WriteExecutable("b/claude", executable: true);
+
+        var found = Shell($"{Path.Combine(_folder, "a")}:{Path.Combine(_folder, "b")}").Executable("claude");
+
+        Assert.NotNull(found);
+        Assert.Equal(good, found.FileName);
+        Assert.Empty(found.LeadingArguments);
+        Assert.Null(Shell(Path.Combine(_folder, "a")).Executable("claude"));
+        Assert.Null(Shell("/").Executable("claude", Path.Combine(_folder, "a", "claude")));
+    }
+
+    [Fact]
+    [SupportedOSPlatform("linux")]
+    public void LinuxNeverResolvesFromTheCurrentDirectory()
+    {
+        SkipUnlessLinux();
+        var name = "popguy-test-cli-" + Guid.NewGuid().ToString("N");
+        var inCurrent = Path.Combine(Environment.CurrentDirectory, name);
+        File.WriteAllText(inCurrent, "#!/bin/sh\n");
+        File.SetUnixFileMode(inCurrent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        try
+        {
+            Assert.Null(Shell(".::bin:./").Executable(name));
+            Assert.Null(Shell("/nonexistent").Executable(name, "./" + name));
+            Assert.Null(Shell("/nonexistent").Executable(name, name));
+            Assert.Null(Shell("/nonexistent").Executable("./" + name));
+        }
+        finally
+        {
+            File.Delete(inCurrent);
+        }
+    }
+
+    [Fact]
+    [SupportedOSPlatform("linux")]
+    public void LinuxChildEnvironmentIsTheAllowlistOnly()
+    {
+        SkipUnlessLinux();
+        var values = new Dictionary<string, string>
+        {
+            ["HOME"] = "/home/thi", ["LANG"] = "en_US.UTF-8", ["LC_ALL"] = "C", ["USER"] = "thi", ["LOGNAME"] = "thi",
+            ["TMPDIR"] = "/tmp", ["XDG_CONFIG_HOME"] = "/home/thi/.config", ["XDG_DATA_HOME"] = "/home/thi/.local/share",
+            ["XDG_CACHE_HOME"] = "/home/thi/.cache", ["XDG_RUNTIME_DIR"] = "/run/user/1000",
+            ["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/run/user/1000/bus",
+            ["ANTHROPIC_API_KEY"] = "sk-ant-0123456789", ["OPENAI_API_KEY"] = "sk-0123456789",
+            ["NODE_OPTIONS"] = "--require evil.js", ["LD_PRELOAD"] = "/evil.so", ["SHELL"] = "/bin/zsh",
+        };
+        const string inherited = "POPGUY_TEST_INHERITED_SECRET";
+        Environment.SetEnvironmentVariable(inherited, "sk-inherited-0123456789");
+        try
+        {
+            var environment = ShellEnvironment.BaseEnvironment("/usr/bin", name => values.GetValueOrDefault(name));
+            var executable = WriteExecutable("claude", executable: true);
+            var info = ShellEnvironment.StartInfo(new CliExecutable(executable, [], executable), ["-p"], environment, _folder);
+
+            Assert.Equal(
+                ["DBUS_SESSION_BUS_ADDRESS", "HOME", "LANG", "LC_ALL", "LOGNAME", "PATH", "TMPDIR", "USER", "XDG_CACHE_HOME",
+                    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR"],
+                info.Environment.Keys.Order(StringComparer.Ordinal));
+            Assert.Equal("thi", info.Environment["LOGNAME"]);
+            Assert.False(info.UseShellExecute);
+            Assert.Equal(["-p"], info.ArgumentList);
+            Assert.Throws<ProviderError>(() => ShellEnvironment.StartInfo(
+                new CliExecutable("claude", [], "claude"), [], environment, _folder));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(inherited, null);
+        }
+    }
+
+    [Fact]
+    [SupportedOSPlatform("linux")]
+    public void LinuxPathHasKnownDirectoriesAndTheExecutableDirectoryComesFirstForTheChild()
+    {
+        SkipUnlessLinux();
+        Directory.CreateDirectory(Path.Combine(_folder, ".nvm", "versions", "node", "v9.11.2", "bin"));
+        Directory.CreateDirectory(Path.Combine(_folder, ".nvm", "versions", "node", "v20.1.0", "bin"));
+        var values = new Dictionary<string, string> { ["HOME"] = _folder };
+
+        var shell = Shell("/usr/bin:relative:/opt/x:/usr/bin::.", name => values.GetValueOrDefault(name));
+
+        Assert.Equal(
+            string.Join(':', "/usr/bin", "/opt/x", Path.Combine(_folder, ".local", "bin"), Path.Combine(_folder, ".npm-global", "bin"),
+                Path.Combine(_folder, ".nvm", "versions", "node", "v20.1.0", "bin"), "/usr/local/bin"),
+            shell.Path);
+        values["NPM_CONFIG_PREFIX"] = "/opt/npm";
+        Assert.Contains("/opt/npm/bin", Shell("", name => values.GetValueOrDefault(name)).Path.Split(':'));
+        Assert.Equal(
+            "/home/u/.nvm/bin:/usr/bin:/opt/x",
+            ShellEnvironment.ChildPath("/usr/bin:/opt/x", new CliExecutable("/home/u/.nvm/bin/claude", [], "/home/u/.nvm/bin/claude")));
     }
 
     // MARK: - argv

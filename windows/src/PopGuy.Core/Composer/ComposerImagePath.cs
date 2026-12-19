@@ -42,6 +42,10 @@ public static class ComposerImagePath
         return path[..2] + "\\" + string.Join('\\', segments);
     }
 
+    /// <summary>A POSIX path as the Linux composer takes it: absolute ("/...") or home-relative ("~/..."), no NUL.</summary>
+    public static bool IsPosixPath(string path) =>
+        path.Length >= 2 && (path[0] == '/' || path.StartsWith("~/", StringComparison.Ordinal)) && path.IndexOf('\0') < 0;
+
     private static bool IsDrivePath(string path) =>
         path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/';
 

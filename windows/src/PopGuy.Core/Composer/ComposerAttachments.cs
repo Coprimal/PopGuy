@@ -9,7 +9,7 @@
 //     unquoted mention, or a closed quoted one, is skipped whole even when it does not qualify; an unclosed quote (line
 //     or text ends first) is no mention and the scan goes on at the next code unit.
 //   - A mention qualifies when its path is an absolute local drive path ("X:\" or "X:/", ASCII drive letter; never
-//     UNC or device paths, whose lookup would reach the network) and its extension (after the last "." of the last
+//     UNC or device paths, whose lookup would reach the network; on Linux instead a POSIX path, "/..." or "~/...") and its extension (after the last "." of the last
 //     "\" or "/" component, case-insensitive) is an image extension. No "~", no relative path, no punctuation trimmed.
 //   - "[Image #<ASCII digits>]" is a CLI image placeholder, "[Pasted image #<ASCII digits>]" a pasted-image badge; a
 //     number that overflows an int is no token.
@@ -145,8 +145,12 @@ public static class ComposerAttachments
     private static ComposerAttachment? FileItem(string text, int tokenStart, int tokenEnd, int pathStart, int pathEnd)
     {
         var path = text[pathStart..pathEnd];
-        if (path.Length < 3 || !IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('\\' or '/')) return null;
-        var nameStart = path.LastIndexOfAny(['\\', '/']) + 1;
+        if (OperatingSystem.IsLinux())
+        {
+            if (!ComposerImagePath.IsPosixPath(path)) return null;
+        }
+        else if (path.Length < 3 || !IsAsciiLetter(path[0]) || path[1] != ':' || path[2] is not ('\\' or '/')) return null;
+        var nameStart = (OperatingSystem.IsLinux() ? path.LastIndexOf('/') : path.LastIndexOfAny(['\\', '/'])) + 1;
         var dot = path.LastIndexOf('.');
         if (dot < nameStart) return null;
         var extension = path[(dot + 1)..];

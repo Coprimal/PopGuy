@@ -367,6 +367,7 @@ public sealed class ProviderValidatorsTests : IDisposable
     [Fact]
     public async Task EmptyPathWithTheCliOnThePathRunsIt()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows .exe fixture; Linux resolution is covered in CliProviderTests.");
         File.WriteAllText(Path.Combine(_folder, "claude.exe"), "");
         var provider = new StubProvider(tokens: ["OK"]);
 

@@ -26,7 +26,7 @@ public sealed record Shortcut(
     public override string ToString()
     {
         var parts = new List<string>();
-        if (Modifiers.HasFlag(ShortcutModifiers.Win)) parts.Add("Win");
+        if (Modifiers.HasFlag(ShortcutModifiers.Win)) parts.Add(OperatingSystem.IsLinux() ? "Super" : "Win");
         if (Modifiers.HasFlag(ShortcutModifiers.Control)) parts.Add("Ctrl");
         if (Modifiers.HasFlag(ShortcutModifiers.Alt)) parts.Add("Alt");
         if (Modifiers.HasFlag(ShortcutModifiers.Shift)) parts.Add("Shift");

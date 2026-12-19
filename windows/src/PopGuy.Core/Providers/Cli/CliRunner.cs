@@ -162,6 +162,9 @@ public sealed class CliRunner
         {
             WriteWorkFiles(workDirectory, workFiles);
             var environment = ShellEnvironment.BaseEnvironment(_shell.Path, _shell.Variable);
+            // Linux: the CLI's own directory first, so a node-based CLI finds the node installed beside it.
+            if (OperatingSystem.IsLinux())
+                environment["PATH"] = ShellEnvironment.ChildPath(_shell.Path, executable);
             foreach (var (key, value) in extraEnvironment ?? new Dictionary<string, string>())
                 environment[key] = value;
             var info = ShellEnvironment.StartInfo(executable, arguments, environment, workDirectory);

@@ -35,13 +35,14 @@ public static class SelectionGesture
     // Monaco editors, whose large selections UI Automation cannot read: only they get the drag-end Ctrl+C. Browsers and
     // other apps are excluded on purpose: a speculative Ctrl+C on a non-text drag (a window moved by its tab strip)
     // makes the host beep with nothing to copy. (A browser gets the copy only for a keyboard select-all, never a drag.)
+    // On Linux the names are process comm names (no extension).
     private static readonly HashSet<string> ClipboardFallbackExeNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "code.exe",
-        "code - insiders.exe",
-        "cursor.exe",
-        "windsurf.exe",
-        "vscodium.exe",
+        OperatingSystem.IsLinux() ? "code" : "code.exe",
+        OperatingSystem.IsLinux() ? "code-insiders" : "code - insiders.exe",
+        OperatingSystem.IsLinux() ? "cursor" : "cursor.exe",
+        OperatingSystem.IsLinux() ? "windsurf" : "windsurf.exe",
+        OperatingSystem.IsLinux() ? "codium" : "vscodium.exe",
     };
 
     // Apps whose read-only text never shows its selection to UI Automation, so a copy is the only way to read it: a
@@ -50,8 +51,8 @@ public static class SelectionGesture
     // line), and a capture here is read-only.
     private static readonly HashSet<string> CopyOnlySelectionExeNames = new(StringComparer.OrdinalIgnoreCase)
     {
-        "weixin.exe",
-        "wechat.exe",
+        OperatingSystem.IsLinux() ? "weixin" : "weixin.exe",
+        OperatingSystem.IsLinux() ? "wechat" : "wechat.exe",
     };
 
     /// <summary>
