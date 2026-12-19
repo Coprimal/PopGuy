@@ -1,0 +1,20 @@
+<Project Sdk="Uno.Sdk">
+  <!-- The Linux twin of windows/src/PopGuy.Platform: same assembly name and namespaces, so the linked App sources
+       compile against it unchanged. Types start as no-op stubs (Stubs/PlatformStubs.cs); each owner task replaces
+       its stub with the real Linux file. No Windows Platform file is linked here. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-desktop</TargetFramework>
+    <UnoSingleProject>true</UnoSingleProject>
+    <AssemblyName>PopGuy.Platform</AssemblyName>
+    <RootNamespace>PopGuy.Platform</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Development-time packages built against Uno 6's assemblies (uno#24297); not wanted here. -->
+    <UnoDisableHotDesign>true</UnoDisableHotDesign>
+    <UnoDisableMCPSupport>true</UnoDisableMCPSupport>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../windows/src/PopGuy.Core/PopGuy.Core.csproj" />
+    <ProjectReference Include="../PopGuy.Linux.Core/PopGuy.Linux.Core.csproj" />
+  </ItemGroup>
+</Project>

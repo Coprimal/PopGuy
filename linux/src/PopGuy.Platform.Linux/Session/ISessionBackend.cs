@@ -1,0 +1,75 @@
+using System.Drawing;
+using System.Threading.Channels;
+using PopGuy.Linux.Core.Input;
+using PopGuy.Platform.Capture;
+using PopGuy.Platform.Input;
+using Windows.Graphics.Imaging;
+
+namespace PopGuy.Platform.Session;
+
+/// <summary>The result of reading the primary selection: the text (null when none or unreadable) and whether it exceeded the size cap.</summary>
+public sealed record PrimaryReadResult(string? Text, bool TooLarge)
+{
+    /// <summary>Nothing readable.</summary>
+    public static PrimaryReadResult None { get; } = new(null, false);
+}
+
+/// <summary>
+/// Everything that differs between the X11 and the GNOME Wayland sessions. Platform types never branch on the
+/// session: they call <see cref="LinuxSession.Backend"/>. Window ids are <see cref="nint"/> (0 = none), as the
+/// Platform stubs model HWNDs; rectangles are pixels.
+/// </summary>
+public interface ISessionBackend
+{
+    /// <summary>The pointer position in screen pixels.</summary>
+    Point PointerPosition();
+
+    /// <summary>Global mouse events.</summary>
+    ChannelReader<MouseEvent> Mouse { get; }
+
+    /// <summary>Global key events.</summary>
+    ChannelReader<KeyEvent> Keys { get; }
+
+    /// <summary>Raised when the Ctrl+C+C chord fires.</summary>
+    event Action<ChordFire>? ChordFired;
+
+    /// <summary>The focused window id, or 0.</summary>
+    nint FocusedWindow();
+
+    /// <summary>The title of window <paramref name="window"/>, or null when unknown.</summary>
+    string? WindowTitle(nint window);
+
+    /// <summary>The topmost ordinary application window id, or 0.</summary>
+    nint TopAppWindow();
+
+    /// <summary>Activates (focuses) <paramref name="window"/>; false when it could not.</summary>
+    bool ActivateWindow(nint window);
+
+    /// <summary>Reads the primary selection, up to <paramref name="maxBytes"/>.</summary>
+    PrimaryReadResult ReadPrimary(int maxBytes);
+
+    /// <summary>A counter that changes whenever the primary selection changes.</summary>
+    uint PrimarySequence();
+
+    /// <summary>A counter that changes whenever the clipboard changes.</summary>
+    uint ClipboardSequence();
+
+    /// <summary>
+    /// Sends <paramref name="chord"/> to the focused app; false when it was not sent. The X11 backend supports every
+    /// <see cref="KeyChord"/> value. The Shell (GNOME Wayland) backend returns false for <see cref="KeyChord.Enter"/>
+    /// and <see cref="KeyChord.ShiftInsert"/>.
+    /// </summary>
+    bool SendKeys(KeyChord chord);
+
+    /// <summary>
+    /// Arms swallowing of the next Enter for window <paramref name="target"/> if the armed window is still
+    /// <paramref name="expected"/> (compare-exchange); false when another window was armed meanwhile.
+    /// </summary>
+    bool ArmEnter(nint expected, nint target);
+
+    /// <summary>Captures the screen area <paramref name="rectPx"/>; null when it failed.</summary>
+    Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx);
+
+    /// <summary>Registers a global hotkey; the id (0 on failure) comes back through the hotkey stream.</summary>
+    int RegisterHotkey(HotKeyModifiers modifiers, uint keyCode);
+}
