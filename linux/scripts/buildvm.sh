@@ -52,8 +52,6 @@ source "$SCRIPT_DIR/copyin.sh"
 KNOWN_LINUX_FAILURES=(
   # Phase 4 (action import on Linux) fixes this one.
   PopGuy.Tests.Core.CustomActionJsonTests.MacExportedActionsImport
-  # Windows font glyph check (MDL2/Fluent); stays a known Linux failure.
-  PopGuy.Tests.Core.GlyphCoverageTests.EveryGlyphExistsInMdl2AndFluent
 )
 # Publish properties: JIT for now (spike 2.6 decides about trimming and AOT). Everything that shapes the published app
 # is here.
@@ -223,6 +221,8 @@ tar --warning=no-unknown-keyword -xf $ROOT/incoming/src.tar -C $ROOT/incoming/tr
 rsync -a --delete $ROOT/incoming/tree/ $ROOT/src/
 find $ROOT/incoming/tree -mindepth 1 -delete
 chown -R $BUILD_USER:$BUILD_USER $ROOT
+# GlyphCoverageTests walks up from the test binaries (under $ROOT/artifacts) to a folder holding windows/PopGuy.slnx.
+ln -sfn $ROOT/src/windows $ROOT/windows
 echo \"synced \$(find $ROOT/src -type f | wc -l) files into $ROOT/src\""
 }
 
