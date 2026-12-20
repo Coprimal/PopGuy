@@ -14,6 +14,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Tmds.DBus.Protocol" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../../../windows/src/PopGuy.Core/PopGuy.Core.csproj" />
     <ProjectReference Include="../PopGuy.Linux.Core/PopGuy.Linux.Core.csproj" />
   </ItemGroup>

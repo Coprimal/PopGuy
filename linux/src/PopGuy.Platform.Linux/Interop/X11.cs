@@ -109,7 +109,7 @@ internal static unsafe class X11
     public const ulong XFixesDisplayCursorNotifyMask = 1;
 
     // XI2 (XI2.h): the all-master-devices id and raw event types.
-    public const int XiAllMasterDevices = 1;
+    public const int XiAllDevices = 0;
     public const int XiRawKeyPress = 13, XiRawKeyRelease = 14, XiRawButtonPress = 15, XiRawButtonRelease = 16, XiRawMotion = 17;
 
     // XRes (XRes.h): the client id spec for a process id.
@@ -228,8 +228,21 @@ internal static unsafe class X11
     private static int IgnoreErrors(nint display, XErrorEvent* error)
     {
         if (display == _display && _error == 0) _error = error->ErrorCode;
+        else if (display == (nint)Volatile.Read(ref _watchedDisplay)) Interlocked.CompareExchange(ref _watchedError, error->ErrorCode, 0);
         return 0;
     }
+
+    private static long _watchedDisplay;
+    private static int _watchedError;
+
+    /// <summary>
+    /// Records the X errors of <paramref name="display"/> (the input thread's own connection, which <see cref="TryRun{T}"/>
+    /// does not cover) for <see cref="TakeWatchedError"/>. One connection at a time; 0 stops watching.
+    /// </summary>
+    public static void WatchErrors(nint display) => Volatile.Write(ref _watchedDisplay, display);
+
+    /// <summary>The first X error code of the watched connection since the last call (after an XSync); 0 when none.</summary>
+    public static byte TakeWatchedError() => (byte)Interlocked.Exchange(ref _watchedError, 0);
 
     // ---- Helpers for TryRun bodies (display = the private connection, under the lock) ----
 

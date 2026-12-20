@@ -1,3 +1,7 @@
 <Project>
   <Import Project="$(MSBuildThisFileDirectory)../windows/Directory.Packages.props" />
+  <ItemGroup>
+    <!-- MIT licence. D-Bus client for AT-SPI (and, in Phase 14, the StatusNotifierItem tray). -->
+    <PackageVersion Include="Tmds.DBus.Protocol" Version="0.95.2" />
+  </ItemGroup>
 </Project>

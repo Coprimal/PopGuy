@@ -21,4 +21,32 @@ public class ProcChildrenTests
     [InlineData("")]
     [InlineData("   ")]
     public void Parse_EmptyGivesNone(string? content) => Assert.Empty(ProcChildren.Parse(content, 64));
+
+    // pid 1 -> 2, 3; 2 -> 4; 4 -> 5; 5 -> 6. Pid 6 matches.
+    private static string? Tree(uint pid) => pid switch { 1 => "2 3", 2 => "4", 4 => "5", 5 => "6", _ => null };
+
+    [Fact]
+    public void HasDescendant_FindsAGrandchildWithinDepth() =>
+        Assert.True(ProcChildren.HasDescendant(1, Tree, pid => pid == 4, 3, 64, 256));
+
+    [Fact]
+    public void HasDescendant_StopsAtTheDepthLimit()
+    {
+        Assert.True(ProcChildren.HasDescendant(1, Tree, pid => pid == 5, 3, 64, 256));
+        Assert.False(ProcChildren.HasDescendant(1, Tree, pid => pid == 6, 3, 64, 256));
+    }
+
+    [Fact]
+    public void HasDescendant_ReadsNoMoreThanTheTotalBound()
+    {
+        var reads = 0;
+        string? Wide(uint pid) { reads++; return "10 11 12 13"; }
+        Assert.False(ProcChildren.HasDescendant(1, Wide, _ => false, 3, 4, 6));
+        Assert.True(reads <= 6);
+    }
+
+    [Fact]
+    public void HasDescendant_NeverMatchesTheRoot() =>
+        Assert.False(ProcChildren.HasDescendant(1, _ => null, pid => pid == 1, 3, 64, 256));
 }
+

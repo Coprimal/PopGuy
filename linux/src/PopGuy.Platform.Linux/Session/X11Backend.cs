@@ -8,6 +8,7 @@ using PopGuy.Linux.Core.Windowing;
 using PopGuy.Platform.Interop;
 using PopGuy.Platform.Capture;
 using PopGuy.Platform.Input;
+using PopGuy.Platform.SystemServices;
 using PopGuy.Platform.Windowing;
 using Windows.Graphics.Imaging;
 
@@ -18,7 +19,7 @@ namespace PopGuy.Platform.Session;
 /// <param name="Comm">/proc/pid/comm.</param>
 /// <param name="ExePath">/proc/pid/exe target.</param>
 /// <param name="WmClass">The class part of WM_CLASS.</param>
-/// <param name="HasPtyChild">A direct child of the (verified) process has a pseudo terminal as stdin: the window is a terminal, whatever its name.</param>
+/// <param name="HasPtyChild">A descendant (3 generations) of the (verified) process has a pseudo terminal as stdin: the window is a terminal, whatever its name. Always false for a code editor that hosts terminals.</param>
 internal sealed record WindowProcessInfo(uint Pid, string? Comm, string? ExePath, string? WmClass, bool HasPtyChild = false);
 
 /// <summary>Optional backend capability: the process behind a window id. ForegroundApp uses it when the backend has it.</summary>
@@ -35,8 +36,22 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
     private const int ActivateAttempts = 20;
     private const int ActivateRetryMs = 100;
 
-    private readonly Channel<MouseEvent> _mouse = Channel.CreateBounded<MouseEvent>(1);
-    private readonly Channel<KeyEvent> _keys = Channel.CreateBounded<KeyEvent>(1);
+    /// <summary>
+    /// One writer (the input thread), one reader, at most 256 events: an undrained channel drops its oldest event, so a
+    /// write never blocks the input thread, and no key history builds up. No synchronous continuations.
+    /// </summary>
+    private static readonly BoundedChannelOptions ChannelOptions = new(256)
+    {
+        FullMode = BoundedChannelFullMode.DropOldest,
+        SingleReader = true,
+        SingleWriter = true,
+        AllowSynchronousContinuations = false,
+    };
+
+    private readonly Channel<MouseEvent> _mouse = Channel.CreateBounded<MouseEvent>(ChannelOptions);
+    private readonly Channel<KeyEvent> _keys = Channel.CreateBounded<KeyEvent>(ChannelOptions);
+    private readonly object _inputGate = new();
+    private X11Input? _input;
 
     public Point PointerPosition() => X11.Run(d =>
     {
@@ -44,17 +59,104 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
         return new Point(x, y);
     }, Point.Empty);
 
-    // LINUX-STUB: 11.1
     public ChannelReader<MouseEvent> Mouse => _mouse.Reader;
 
-    // LINUX-STUB: 11.1
     public ChannelReader<KeyEvent> Keys => _keys.Reader;
 
-    // LINUX-STUB: 11.4
+    /// <summary>
+    /// Starts the XInput2 raw input thread once (see <see cref="X11Input"/>). A second call does nothing. When raw input
+    /// is not available the channels stay silent and the reason is logged.
+    /// </summary>
+    public void StartInput(bool includeMouseMoves, Action<string>? log)
+    {
+        lock (_inputGate)
+        {
+            if (_input is not null) return;
+            _log = log;
+            _input = new X11Input(_keys.Writer, _mouse.Writer, ClipboardSequence, includeMouseMoves, log, OnChord);
+            _input.Start();
+        }
+    }
+
+    public void StopInput()
+    {
+        X11Input? input;
+        lock (_inputGate) input = _input;
+        if (input is null)
+        {
+            _keys.Writer.TryComplete();
+            _mouse.Writer.TryComplete();
+            return;
+        }
+        input.Stop();
+    }
+
+    public bool IsUserKeyDown(uint virtualKey) => _input?.IsUserKeyDown(virtualKey) ?? false;
+
+    public nint SwallowEnterFor => _input?.SwallowEnterFor ?? 0;
+
+    private readonly object _chordGate = new();
+    private Action<ChordFire>? _chordFired;
+    private Action<string>? _log;
+
+    /// <summary>
+    /// A DEBUG harness's tap on the mouse stream (the QA probe measures mouse-up to toolbar-mapped with it): called on the
+    /// input thread for every published mouse event, so it must return at once. Null in normal runs; carries no keys.
+    /// </summary>
+    public static Action<MouseEvent>? DebugMouseObserver { get; set; }
+
+    /// <summary>
+    /// The Ctrl+C+C chord fired (the input thread's detector, see <see cref="X11Input"/>): raised on the thread pool, never
+    /// on the input thread, once the foreground app was snapshotted; a throwing subscriber is logged and skipped. The fire
+    /// carries no clipboard text (<see cref="ChordMonitor"/> reads the user's copy); it carries both taps' clipboard
+    /// sequence numbers for it.
+    /// </summary>
     public event Action<ChordFire>? ChordFired
     {
-        add { }
-        remove { }
+        add
+        {
+            lock (_chordGate) _chordFired += value;
+        }
+        remove
+        {
+            lock (_chordGate) _chordFired -= value;
+        }
+    }
+
+    private void OnChord(uint timestamp, ChordStep step)
+    {
+        if (Volatile.Read(ref _chordFired) is null) return;
+        _ = Task.Run(() =>
+        {
+            ChordFire fire;
+            try
+            {
+                // First, before anything else: the app the chord was typed in.
+                fire = new ChordFire(timestamp, ForegroundApp.Snapshot(), null, false)
+                {
+                    ArmingSequence = step.Arming,
+                    SecondSequence = step.Second,
+                };
+            }
+            catch (Exception e)
+            {
+                _log?.Invoke($"chord: no fire, {PopGuy.Core.Diagnostics.DiagnosticsFormat.ErrorSummary(e)}");
+                return;
+            }
+            var handlers = Volatile.Read(ref _chordFired);
+            if (handlers is null) return;
+            foreach (var handler in handlers.GetInvocationList().Cast<Action<ChordFire>>())
+            {
+                try
+                {
+                    handler(fire);
+                }
+                catch (Exception e)
+                {
+                    _log?.Invoke($"chord: a subscriber threw, {PopGuy.Core.Diagnostics.DiagnosticsFormat.ErrorSummary(e)}");
+                }
+            }
+        });
     }
 
     public nint FocusedWindow() => X11.Run(ActiveWindow, 0);
@@ -103,38 +205,56 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
             return new WindowProcessInfo(pid, pid == 0 ? null : ReadComm(pid), pid == 0 ? null : ReadExe(pid), wmClass);
         }, null);
         // /proc reads happen outside the X lock. Only a verified pid is looked at (0 = unknown app).
-        return info is { Pid: not 0 } ? info with { HasPtyChild = HasPtyChild(info.Pid) } : info;
+        // A code editor hosting terminals (VS Code: main, pty host, shell) keeps HasPtyChild false: the editor is told from
+        // its integrated terminal by the focused element (CaptureFallbackPolicy), and the pty rule would turn its paste chord
+        // into the terminal one for the editor pane too.
+        return info is { Pid: not 0 } && !CaptureFallbackPolicy.HostsXtermTerminals(info.Comm)
+            ? info with { HasPtyChild = HasPtyChild(info.Pid) }
+            : info;
     }
 
-    private const int MaxChildren = 64, MaxTasks = 64;
+    private const int MaxTasks = 64, MaxPerLevel = 64, MaxTotal = 256, MaxDepth = 3;
 
     /// <summary>
-    /// True when a direct child of <paramref name="pid"/> (a shell on the terminal's pty) has stdin on /dev/pts/*. Reads
-    /// the children of each of the first 64 threads and looks at no more than 64 children; any /proc failure is "no".
+    /// True when a descendant of <paramref name="pid"/> down to 3 generations (a shell under the terminal, a multiplexer or
+    /// a wrapper) has stdin on /dev/pts/*. At most 64 processes per generation and 256 in all (<see cref="ProcChildren.HasDescendant"/>);
+    /// any /proc failure is "no".
     /// </summary>
     internal static bool HasPtyChild(uint pid)
     {
         try
         {
-            var seen = 0;
-            var tasks = 0;
+            return ProcChildren.HasDescendant(pid, ReadChildren, IsOnPty, MaxDepth, MaxPerLevel, MaxTotal);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    // The children of the first 64 threads of a process, as /proc lists them (joined); null when /proc cannot be read.
+    private static string? ReadChildren(uint pid)
+    {
+        var all = new StringBuilder();
+        var tasks = 0;
+        try
+        {
             foreach (var taskDir in Directory.EnumerateDirectories($"/proc/{pid}/task"))
             {
                 if (++tasks > MaxTasks) break;
-                string content;
-                try { content = File.ReadAllText(Path.Combine(taskDir, "children")); }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
-                foreach (var child in ProcChildren.Parse(content, MaxChildren - seen))
-                {
-                    seen++;
-                    var target = new FileInfo($"/proc/{child}/fd/0").LinkTarget;
-                    if (target is not null && target.StartsWith("/dev/pts/", StringComparison.Ordinal)) return true;
-                }
-                if (seen >= MaxChildren) break;
+                try { all.Append(File.ReadAllText(Path.Combine(taskDir, "children"))).Append(' '); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
             }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        return false;
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        return all.ToString();
+    }
+
+    private static bool IsOnPty(uint pid)
+    {
+        try
+        {
+            var target = new FileInfo($"/proc/{pid}/fd/0").LinkTarget;
+            return target is not null && target.StartsWith("/dev/pts/", StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     private static nint ActiveWindow(nint d)
@@ -353,8 +473,12 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
     }
 #endif
 
-    // LINUX-STUB: 11.1
-    public bool ArmEnter(nint expected, nint target) => false;
+    /// <summary>
+    /// Compare-exchange of the window whose next Enter is swallowed. While armed, the input thread holds a passive grab
+    /// on Return and keypad Enter (no modifier but the lock keys), released on disarm, when the user types on in the
+    /// window, or after 30 s. False when the input thread is not running or another window was armed meanwhile.
+    /// </summary>
+    public bool ArmEnter(nint expected, nint target) => _input?.ArmEnter(expected, target) ?? false;
 
     // LINUX-STUB: 15.1
     public Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx) => Task.FromResult<SoftwareBitmap?>(null);

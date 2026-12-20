@@ -1,5 +1,6 @@
 using PopGuy.Linux.Core.Capture;
 using PopGuy.Linux.Core.Input;
+using PopGuy.Platform.Capture;
 using PopGuy.Platform.Session;
 
 namespace PopGuy.Platform.Input;
@@ -28,9 +29,17 @@ public static class InputSynth
     /// <summary>Kept for API parity with Windows, where it tags SendInput events. On Linux the backend marks its own events.</summary>
     public const uint Marker = 0x50475559;
 
-    public static InputSendResult SendCopy(Func<uint, bool>? isUserKeyDown = null, Func<bool>? stillAllowed = null)
+    /// <summary>
+    /// Ctrl+C to the focused app. <see cref="InputSendResult.NotInserted"/> (nothing sent) for a terminal, for a window whose
+    /// process is not verified (fail closed), and for a code editor that hosts a terminal unless <paramref name="editorFocusChecked"/>
+    /// (the caller's <see cref="CaptureFallbackPolicy"/> decision positively identified an editor pane).
+    /// </summary>
+    public static InputSendResult SendCopy(
+        Func<uint, bool>? isUserKeyDown = null, Func<bool>? stillAllowed = null, bool editorFocusChecked = false)
     {
         var (comm, wmClass, hasPtyChild) = FocusedProcess();
+        if (string.IsNullOrWhiteSpace(comm)) return InputSendResult.NotInserted;
+        if (CaptureFallbackPolicy.HostsXtermTerminals(comm) && !editorFocusChecked) return InputSendResult.NotInserted;
         if (PasteChord.CopyChord(PasteChord.IsTerminal(comm, wmClass, hasPtyChild)) is not { } chord) return InputSendResult.NotInserted;
         return Send(chord, stillAllowed);
     }

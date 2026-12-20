@@ -1,13 +1,15 @@
 // Linux twin of windows/src/PopGuy.App/Debug/Probes.cs (DEBUG only; --smoke lives in Program.cs for every
 // configuration). Keeps what the shared App calls (Probes.TryStart, SelfTestToolbarRequested, SelfTestText, SpeakProbe)
 // with the same names and signatures, and carries the harnesses the Linux VM QA uses: --import-key, --seed-settings,
-// --open-settings, --dump-ui-text. Everything is written through ProbeLog (Probes/<area>-<date>.jsonl under the data
+// --open-settings, --dump-ui-text, --spike. Everything is written through ProbeLog (Probes/<area>-<date>.jsonl under the data
 // directory). Selected text, keys and URLs are never written; the one carve-out is --dump-ui-text, which writes the
 // static UI strings of the windows.
 #if DEBUG
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Security.Cryptography;
 using System.Text;
 using CommunityToolkit.WinUI.Controls;
@@ -20,12 +22,14 @@ using PopGuy.Controls;
 using PopGuy.Core;
 using PopGuy.Core.Actions;
 using PopGuy.Core.Json;
+using PopGuy.Core.Library;
 using PopGuy.Core.Secrets;
 using PopGuy.Core.Settings;
 using PopGuy.Core.Speak;
 using PopGuy.Core.Toolbar;
 using PopGuy.Linux.Core.Diagnostics;
 using PopGuy.Linux.Core.Session;
+using PopGuy.Platform.Input;
 using PopGuy.Platform.Output;
 using PopGuy.Platform.Session;
 using PopGuy.Platform.Capture;
@@ -149,6 +153,12 @@ namespace PopGuy.Debug
                     }
                     dispatcher.TryEnqueue(() => exit());
                 }));
+                return;
+            }
+            var spike = Array.IndexOf(args, "--spike");
+            if (spike >= 0)
+            {
+                SpikeSession.Start(args, spike, dispatcher, exit);
                 return;
             }
             if (!dump && !args.Contains("--open-settings")) return;
@@ -300,7 +310,7 @@ namespace PopGuy.Debug
         }
 
         /// <summary>The argument at <paramref name="index"/>, or null when there is none (or it is the next "--" option).</summary>
-        private static string? ArgAt(string[] args, int index) =>
+        internal static string? ArgAt(string[] args, int index) =>
             index < args.Length && !args[index].StartsWith("--", StringComparison.Ordinal) ? args[index] : null;
 
         /// <summary>Writes <paramref name="line"/> to stdout and the probe log of <paramref name="name"/>; returns <paramref name="code"/>.</summary>
@@ -311,6 +321,363 @@ namespace PopGuy.Debug
             Write(name, new() { ["status"] = line, ["code"] = code });
             return code;
         }
+    }
+
+    /// <summary>
+    /// <c>--spike &lt;seconds&gt; [--seed-action &lt;preset id&gt;]</c>: the REAL app, resident for that long, then it quits through
+    /// its own exit path. Before the services start it seeds the settings (onboarded, PopGuy on, Show on Text Selection on,
+    /// the Ctrl+C+C chord on with no replacement hotkey) and, with <c>--seed-action</c>, installs that Action Library preset
+    /// (e.g. <c>text.uppercase</c>: a script, no AI key) on the inline toolbar row and assigns it to Show on Double-Click, so
+    /// a double-click runs it and pastes the result back (the other triggers show the toolbar, the QA driver clicks it).
+    /// Nothing is consumed from the app's own input channels (each has one reader, the toolbar controller): the harness
+    /// follows the run from the side and writes one JSON line per event to the <c>capture</c> probe log:
+    /// <c>{event, session, sourceComm, method, textLength, isEditable, mouseUpToMappedMs, chordRestore, activation, pasteResult, note}</c>
+    /// (null where an event has no such field; never the text, a window title or a key).
+    /// <list type="bullet">
+    /// <item><c>toolbarMapped</c>: a 2 ms poll of the toolbar window's X map state (own connection, XGetWindowAttributes). <c>mouseUpToMappedMs</c> runs from
+    /// the last left mouse-up published by the input thread (<see cref="X11Backend.DebugMouseObserver"/>) to the first poll that
+    /// saw the window viewable (null when no left-up in the 5 s before, e.g. the chord); <c>activation</c> is "toolbar" when the
+    /// toolbar (or a window it owns) holds the focus 60 ms later, else "sourceKept". <c>textLength</c>, <c>isEditable</c> and
+    /// <c>sourceComm</c> come from the controller's current selection (reflection, null when unavailable).</item>
+    /// <item><c>capture</c>, <c>chord</c>, <c>chordRestore</c>, <c>paste</c>: parsed from the lines the app's own diagnostics log
+    /// writes after the start (lengths and reasons only). <c>method</c> is primary or uia from the capture's reason, else
+    /// syntheticCopy; <c>sourceComm</c> is the focused app's executable when the line was read.</item>
+    /// </list>
+    /// </summary>
+    internal static class SpikeSession
+    {
+        private const string Area = "capture";
+        private const int PollMs = 2;
+        private const long FreshUpMs = 5000;
+        private const int ViewableMapState = 2;
+        private const int MapStateOffset = 92; // XWindowAttributes.map_state on 64-bit Xlib
+
+        private static readonly Regex SelectionLine = new(
+            @"selection: (?<src>mouse-up|keyboard), (?<seen>primary \w+|probe \S+), (?<status>\w+) \((?<reason>[^)]*)\), (?<n>\d+) chars(?<rest>.*)$",
+            RegexOptions.CultureInvariant);
+
+        private static readonly Regex ChordUiaLine = new(
+            @"chord: uia (?<uia>\w+), (?:nothing captured|blocked|captured (?<n>\d+) chars)", RegexOptions.CultureInvariant);
+
+        private static readonly Regex ChordRestoreLine = new(@"chord: restore (?<outcome>\w+)", RegexOptions.CultureInvariant);
+
+        private static readonly Regex PasteLine = new(
+            @"paste: (?<status>\w+) \((?<reason>[^)]*)\), (?<n>\d+) chars, restore (?<restore>\w+)", RegexOptions.CultureInvariant);
+
+        /// <summary>Stopwatch ticks of the last left mouse-up (0 = none yet); written by the input thread.</summary>
+        private static long _lastUp;
+
+        /// <summary>Seeds the settings now (before the services start) and starts the observers once the launch is done.</summary>
+        internal static void Start(string[] args, int index, DispatcherQueue dispatcher, Action exit)
+        {
+            var seconds = int.TryParse(Probes.ArgAt(args, index + 1), out var n) && n >= 1 ? n : 0;
+            var actionIndex = Array.IndexOf(args, "--seed-action");
+            var presetId = actionIndex >= 0 ? Probes.ArgAt(args, actionIndex + 1) : null;
+            string? failure = seconds == 0 ? "usage: --spike <seconds> [--seed-action <preset id>]" : null;
+            if (failure is null && actionIndex >= 0 && presetId is null) failure = "usage: --seed-action <preset id>";
+            if (failure is null) failure = TrySeed(presetId);
+            if (failure is not null)
+            {
+                Console.Error.WriteLine(failure);
+                Emit("error", note: failure);
+                dispatcher.TryEnqueue(() =>
+                {
+                    Environment.ExitCode = 1;
+                    exit();
+                });
+                return;
+            }
+            // Runs once OnLaunched has returned: the services, hence the log file and the toolbar window, exist by then.
+            dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => Run(seconds, presetId, dispatcher, exit));
+        }
+
+        /// <summary>The settings the run needs; null when seeded, else why not.</summary>
+        private static string? TrySeed(string? presetId)
+        {
+            try
+            {
+                var store = new SettingsStore(AppPaths.Resolve());
+                CustomAction? action = null;
+                if (presetId is not null)
+                {
+                    if (ActionLibrary.Find(presetId) is not { } preset) return $"unknownPreset {presetId}";
+                    action = store.Current.CustomActions.FirstOrDefault(a => a.LibraryPresetId == preset.Id);
+                    if (action is null)
+                    {
+                        action = ActionLibrary.InstallableAction(preset, store.Current);
+                        if (action is null) return $"presetRefused {presetId}";
+                        store.AddCustomAction(action);
+                    }
+                }
+                store.Update(s =>
+                {
+                    var seeded = s with
+                    {
+                        HasOnboarded = true,
+                        PopGuyEnabled = true,
+                        TriggerOnSelectEnabled = true,
+                        TriggerChordEnabled = true,
+                        ChordReplacementShortcut = null,
+                    };
+                    if (action is null) return seeded;
+                    var id = ActionIdentifier.Custom(action.Id);
+                    return ToolbarLayout.WithPrincipal(
+                        ToolbarLayout.WithEnabled(seeded, id, true), id, true)
+                        with { TriggerDoubleClickEnabled = true, DoubleClickAssignedAction = id };
+                });
+                return null;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return $"settingsWriteFailed {e.GetType().Name}";
+            }
+        }
+
+        private static int _upsSeen;
+        private static int _injectedUps;
+
+        private static void Run(int seconds, string? presetId, DispatcherQueue dispatcher, Action exit)
+        {
+            var app = (PopGuy.App)Application.Current;
+            var logPath = app.ProbeLogPath;
+            var toolbar = app.ProbeToolbarWindow()?.Hwnd ?? 0;
+            var controller = app.ProbeController();
+            Emit("start", note: $"seconds {seconds}, seedAction {presetId ?? "none"}, logTail {(logPath is null ? "no" : "yes")}, toolbarWindow {(toolbar == 0 ? "no" : "yes")}, controller {(controller is null ? "no" : "yes")}");
+
+            X11Backend.DebugMouseObserver = mouse =>
+            {
+                if (mouse.Kind == MouseEventKind.LeftUp)
+                {
+                    Interlocked.Exchange(ref _lastUp, Stopwatch.GetTimestamp());
+                    Interlocked.Increment(ref _upsSeen);
+                    if (mouse.Injected) Interlocked.Increment(ref _injectedUps);
+                    Emit("mouseUp", note: $"injected {mouse.Injected}, clicks {mouse.ClickCount}");
+                }
+            };
+            using var cts = new CancellationTokenSource();
+            var tail = Task.Run(() => TailLog(logPath, cts.Token));
+            var watch = Task.Run(() => WatchToolbar(toolbar, controller, cts.Token));
+
+            var timer = dispatcher.CreateTimer();
+            timer.Interval = TimeSpan.FromSeconds(seconds);
+            timer.IsRepeating = false;
+            timer.Tick += (_, _) =>
+            {
+                X11Backend.DebugMouseObserver = null;
+                cts.Cancel();
+                Task.WaitAll([tail, watch], TimeSpan.FromSeconds(2));
+                Emit("end", note: $"leftUps {Volatile.Read(ref _upsSeen)}, injected {Volatile.Read(ref _injectedUps)}");
+                Environment.ExitCode = 0;
+                exit();
+            };
+            timer.Start();
+        }
+
+        // ---- The toolbar window: mapped time and focus ----
+
+        [DllImport("libX11.so.6")]
+        private static extern nint XOpenDisplay(string? name);
+
+        [DllImport("libX11.so.6")]
+        private static extern int XCloseDisplay(nint display);
+
+        [DllImport("libX11.so.6")]
+        private static extern int XGetWindowAttributes(nint display, nint window, byte[] attributes);
+
+        private static void WatchToolbar(nint hwnd, object? controller, CancellationToken ct)
+        {
+            var xid = hwnd == 0 ? 0 : X11Windows.Real(hwnd);
+            if (xid == 0)
+            {
+                Emit("note", note: "toolbarMapped not measured: no toolbar window");
+                return;
+            }
+            var display = XOpenDisplay(null);
+            if (display == 0)
+            {
+                Emit("note", note: "toolbarMapped not measured: no X display");
+                return;
+            }
+            try
+            {
+                var attributes = new byte[256];
+                var mapped = false;
+                while (!ct.IsCancellationRequested)
+                {
+                    var viewable = XGetWindowAttributes(display, xid, attributes) != 0
+                        && BitConverter.ToInt32(attributes, MapStateOffset) == ViewableMapState;
+                    if (viewable && !mapped) OnMapped(hwnd, controller);
+                    mapped = viewable;
+                    Thread.Sleep(PollMs);
+                }
+            }
+            finally
+            {
+                XCloseDisplay(display);
+            }
+        }
+
+        private static void OnMapped(nint hwnd, object? controller)
+        {
+            var seenAt = Stopwatch.GetTimestamp();
+            var up = Interlocked.Exchange(ref _lastUp, 0);
+            long? upToMapped = up != 0 && Stopwatch.GetElapsedTime(up, seenAt).TotalMilliseconds < FreshUpMs
+                ? (long)Stopwatch.GetElapsedTime(up, seenAt).TotalMilliseconds
+                : null;
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await Task.Delay(60).ConfigureAwait(false);
+                    var focused = LinuxSession.Backend.FocusedWindow();
+                    var activation = ToolbarWindowStyle.IsToolbarOrOwned(focused, hwnd) ? "toolbar" : "sourceKept";
+                    var (length, editable, source) = CurrentSelection(controller);
+                    Emit("toolbarMapped", sourceComm: source, textLength: length, isEditable: editable,
+                        mouseUpToMappedMs: upToMapped, activation: activation);
+                }
+                catch (Exception e)
+                {
+                    Emit("note", note: $"toolbarMapped failed {e.GetType().Name}");
+                }
+            });
+        }
+
+        /// <summary>The controller's current selection (private record): text length, editable, source executable; nulls when unreadable.</summary>
+        private static (int? Length, bool? Editable, string? Source) CurrentSelection(object? controller)
+        {
+            const BindingFlags Flags = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+            var current = controller?.GetType().GetField("_current", Flags)?.GetValue(controller);
+            if (current is null) return (null, null, null);
+            var type = current.GetType();
+            var length = (type.GetProperty("Text", Flags)?.GetValue(current) as string)?.Length;
+            var editable = type.GetProperty("IsEditable", Flags)?.GetValue(current) as bool?;
+            var source = (type.GetProperty("Source", Flags)?.GetValue(current) as ForegroundApp)?.Exe;
+            return (length, editable, source);
+        }
+
+        // ---- The app's diagnostics log ----
+
+        private static void TailLog(string? path, CancellationToken ct)
+        {
+            if (path is null)
+            {
+                Emit("note", note: "log not followed: no log path");
+                return;
+            }
+            var position = File.Exists(path) ? new FileInfo(path).Length : 0;
+            var pending = new StringBuilder();
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        if (stream.Length < position) position = 0; // rotated
+                        if (stream.Length > position)
+                        {
+                            stream.Seek(position, SeekOrigin.Begin);
+                            var buffer = new byte[stream.Length - position];
+                            var read = stream.Read(buffer, 0, buffer.Length);
+                            position += read;
+                            pending.Append(Encoding.UTF8.GetString(buffer, 0, read));
+                            Drain(pending);
+                        }
+                    }
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // Rotating or locked right now: the next round reads it.
+                }
+                ct.WaitHandle.WaitOne(50);
+            }
+        }
+
+        private static void Drain(StringBuilder pending)
+        {
+            while (true)
+            {
+                var text = pending.ToString();
+                var end = text.IndexOf('\n');
+                if (end < 0) return;
+                pending.Remove(0, end + 1);
+                try
+                {
+                    Parse(text[..end].TrimEnd('\r'));
+                }
+                catch (Exception e)
+                {
+                    Emit("note", note: $"log line not parsed {e.GetType().Name}");
+                }
+            }
+        }
+
+        private static void Parse(string line)
+        {
+            if (SelectionLine.Match(line) is { Success: true } selection)
+            {
+                var status = selection.Groups["status"].Value;
+                var reason = selection.Groups["reason"].Value;
+                var method = status != "Captured" ? "none" : reason switch { "primary" => "primary", "uia" => "uia", _ => "syntheticCopy" };
+                var restore = Regex.Match(selection.Groups["rest"].Value, @"restore (\w+)");
+                Emit("capture", sourceComm: Source(), method: method, textLength: int.Parse(selection.Groups["n"].Value),
+                    note: $"{selection.Groups["src"].Value}, {selection.Groups["seen"].Value}, {status} ({reason})"
+                        + (selection.Groups["rest"].Value.Contains("overtaken", StringComparison.Ordinal) ? ", overtaken" : "")
+                        + (restore.Success ? $", copy restore {restore.Groups[1].Value}" : ""));
+            }
+            else if (ChordRestoreLine.Match(line) is { Success: true } chordRestore)
+            {
+                Emit("chordRestore", sourceComm: Source(), chordRestore: chordRestore.Groups["outcome"].Value);
+            }
+            else if (ChordUiaLine.Match(line) is { Success: true } chord)
+            {
+                Emit("chord", sourceComm: Source(), method: chord.Groups["uia"].Value == "Captured" ? "uia" : chord.Groups["n"].Success ? "clipboardText" : "none",
+                    textLength: chord.Groups["n"].Success ? int.Parse(chord.Groups["n"].Value) : null,
+                    note: $"uia {chord.Groups["uia"].Value}");
+            }
+            else if (PasteLine.Match(line) is { Success: true } paste)
+            {
+                Emit("paste", sourceComm: Source(), textLength: int.Parse(paste.Groups["n"].Value), pasteResult: paste.Groups["status"].Value,
+                    note: $"{paste.Groups["reason"].Value}, restore {paste.Groups["restore"].Value}");
+            }
+            else if (line.Contains(" chord: ", StringComparison.Ordinal) || line.StartsWith("chord: ", StringComparison.Ordinal))
+            {
+                // Other chord notes (ignored, no sequence number, transaction in progress, a handler threw): reasons only.
+                Emit("chordNote", note: line[(line.IndexOf("chord: ", StringComparison.Ordinal))..]);
+            }
+        }
+
+        /// <summary>The focused app's executable name (the source of what the log line is about); never a window title.</summary>
+        private static string? Source()
+        {
+            try
+            {
+                return ForegroundApp.Snapshot().Exe;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                return null;
+            }
+        }
+
+        private static void Emit(
+            string evt, string? sourceComm = null, string? method = null, int? textLength = null, bool? isEditable = null,
+            long? mouseUpToMappedMs = null, string? chordRestore = null, string? activation = null, string? pasteResult = null,
+            string? note = null) =>
+            Probes.Write(Area, new()
+            {
+                ["event"] = evt,
+                ["session"] = LinuxSession.Kind.ToString(),
+                ["sourceComm"] = sourceComm,
+                ["method"] = method,
+                ["textLength"] = textLength,
+                ["isEditable"] = isEditable,
+                ["mouseUpToMappedMs"] = mouseUpToMappedMs,
+                ["chordRestore"] = chordRestore,
+                ["activation"] = activation,
+                ["pasteResult"] = pasteResult,
+                ["note"] = note,
+            });
     }
 
     /// <summary>
@@ -942,6 +1309,14 @@ namespace PopGuy
         internal void ProbeShowCanned(ForegroundApp source) => _services?.ShowCannedToolbar(PopGuy.Debug.Probes.SelfTestText, source);
 
         internal void ProbeShowSettingsSection(string tag) => ShowSettingsSection(tag, focusOcrSection: false);
+
+        /// <summary>The diagnostics log file (popguy.log) of this run; null before the services started.</summary>
+        internal string? ProbeLogPath => _services?.Log.CurrentLogPath;
+
+        /// <summary>The toolbar controller, read from the services' private field (they are not partial).</summary>
+        internal object? ProbeController() =>
+            typeof(PopGuy.Services.AppServices).GetField("_controller", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?.GetValue(_services);
 
         /// <summary>The toolbar window's content, read from the services' private field (they are not partial).</summary>
         internal UIElement? ProbeToolbarContent() =>

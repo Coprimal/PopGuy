@@ -30,6 +30,22 @@ public interface ISessionBackend
     /// <summary>Global key events.</summary>
     ChannelReader<KeyEvent> Keys { get; }
 
+    /// <summary>
+    /// Starts delivering <see cref="Mouse"/> and <see cref="Keys"/> (mouse moves only when <paramref name="includeMouseMoves"/>).
+    /// Failures are reported through <paramref name="log"/>, never thrown: the channels then stay silent. A backend
+    /// without global input (GNOME Wayland until 13.2) does nothing.
+    /// </summary>
+    void StartInput(bool includeMouseMoves, Action<string>? log) { }
+
+    /// <summary>Stops the input thread, releases any grab and completes <see cref="Mouse"/> and <see cref="Keys"/>. Final: input cannot be started again.</summary>
+    void StopInput() { }
+
+    /// <summary>Whether the user (not PopGuy's own synthetic keys) holds the modifier <paramref name="virtualKey"/> (sided or generic Windows virtual key).</summary>
+    bool IsUserKeyDown(uint virtualKey) => false;
+
+    /// <summary>The window whose next Enter is being swallowed (see <see cref="ArmEnter"/>); 0 when none.</summary>
+    nint SwallowEnterFor => 0;
+
     /// <summary>Raised when the Ctrl+C+C chord fires.</summary>
     event Action<ChordFire>? ChordFired;
 
