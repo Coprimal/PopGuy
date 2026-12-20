@@ -29,6 +29,7 @@ using PopGuy.Core.Speak;
 using PopGuy.Core.Toolbar;
 using PopGuy.Linux.Core.Diagnostics;
 using PopGuy.Linux.Core.Session;
+using PopGuy.Linux.Core.Shell;
 using PopGuy.Platform.Input;
 using PopGuy.Platform.Output;
 using PopGuy.Platform.Session;
@@ -115,6 +116,25 @@ namespace PopGuy.Debug
         private static void StartResident(string[] args, DispatcherQueue dispatcher, Action exit)
         {
             var dump = args.Contains("--dump-ui-text");
+            var fakeShell = Array.IndexOf(args, "--fake-shell-version");
+            if (fakeShell >= 0 && ArgAt(args, fakeShell + 1) is { } fakeVersion && fakeVersion.All(char.IsAsciiDigit))
+            {
+                // GNOME Shell version to use instead of reading org.gnome.Shell (installs nothing below 50).
+                ShellHelper.FakeShellVersion = fakeVersion;
+                if (!args.Contains("--helper-selftest")) _ = ShellHelper.RefreshAsync();
+            }
+            if (args.Contains("--helper-selftest"))
+            {
+                MarkOnboarded();
+                dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => _ = Task.Run(async () =>
+                {
+                    var holdAt = Array.IndexOf(args, "--hold");
+                    var hold = holdAt >= 0 && holdAt + 1 < args.Length && int.TryParse(args[holdAt + 1], out var h) ? Math.Clamp(h, 0, 600) : 0;
+                    Environment.ExitCode = await HelperSelfTest.RunAsync(args.Contains("--allow-user-extensions"), hold);
+                    dispatcher.TryEnqueue(() => exit());
+                }));
+                return;
+            }
             if (args.Contains("--selftest-toolbar"))
             {
                 // The wizard of a fresh profile would take the focus the probe measures.
@@ -678,6 +698,45 @@ namespace PopGuy.Debug
                 ["pasteResult"] = pasteResult,
                 ["note"] = note,
             });
+    }
+
+    /// <summary>
+    /// <c>--helper-selftest [--allow-user-extensions]</c>: installs and enables the GNOME helper (the user-extensions setting
+    /// only with the flag), connects, then writes ONE raw SendKeys line with key "return" straight to the socket, bypassing
+    /// the encoder. Logs to <c>helper</c> (ShellHelper writes <c>state</c>, <c>connected</c> and <c>hello</c> itself):
+    /// <c>install</c> steps, <c>rawRejected</c> with the helper's error code only. Exit 0 when the helper rejected the key
+    /// with KeyNotAllowed, 3 when it could not connect (state not Enabled: NeedsRelogin after a first install), 1 otherwise.
+    /// </summary>
+    internal static class HelperSelfTest
+    {
+        private const long RawId = 900001;
+
+        public static async Task<int> RunAsync(bool allowUserExtensions, int holdSeconds = 0)
+        {
+            try
+            {
+                // The helper accepts only the owner of the bus name dinh.thi.PopGuy: claim it like the app will (14.x wires this into start-up).
+                var instance = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("PopGuy");
+                Probes.Write("helper", new() { ["event"] = "instance", ["isCurrent"] = instance.IsCurrent });
+                var installed = await ShellHelper.InstallAsync(allowUserExtensions,
+                    step => Probes.Write("helper", new() { ["event"] = "install", ["step"] = step }));
+                var state = await ShellHelper.RefreshAsync();
+                Probes.Write("helper", new() { ["event"] = "selftest", ["installed"] = installed, ["state"] = state.ToString() });
+                if (state != ShellHelperState.Enabled || !await ShellHelper.StartAsync()) return 3;
+                var error = await ShellHelper.SendRawForErrorAsync(RawId, $$"""{"id":{{RawId}},"method":"SendKeys","key":"return"}""");
+                var reply = error is { } code && code != ShellHelperError.Unknown ? ShellHelperContract.ErrorName(code) : error?.ToString() ?? "none";
+                Probes.Write("helper", new() { ["event"] = "rawRejected", ["reply"] = reply });
+                // --hold: stay connected and idle (the CPU A/B of the QA run).
+                if (holdSeconds > 0) await Task.Delay(TimeSpan.FromSeconds(holdSeconds));
+                ShellHelper.Stop();
+                return error == ShellHelperError.KeyNotAllowed ? 0 : 1;
+            }
+            catch (Exception e)
+            {
+                Probes.Write("helper", new() { ["event"] = "failed", ["error"] = e.GetType().Name });
+                return 1;
+            }
+        }
     }
 
     /// <summary>

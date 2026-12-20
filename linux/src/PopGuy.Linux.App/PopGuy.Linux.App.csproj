@@ -52,6 +52,9 @@
     <!-- ms-appx:///Assets/... and the file paths the App reads next to the binary. -->
     <Content Include="$(AppSrc)Assets/**" Link="Assets/%(RecursiveDir)%(Filename)%(Extension)" />
     <Content Include="Licenses/ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The GNOME Shell helper extension, installed by ShellHelper from gnome-extension/<uuid> next to the binary. -->
+    <Content Include="../../gnome-extension/popguy-helper@coprimal.dev/**" Link="gnome-extension/popguy-helper@coprimal.dev/%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The link globs must match the App's sources: a moved or renamed App folder would silently compile nothing. -->

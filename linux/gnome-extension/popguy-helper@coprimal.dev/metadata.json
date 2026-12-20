@@ -1,0 +1,7 @@
+{
+  "uuid": "popguy-helper@coprimal.dev",
+  "name": "PopGuy Helper",
+  "description": "Gives the PopGuy app what Wayland hides from it: mouse button edges, the focused window, the selected text and the copy and paste keys, over a private socket that only the running PopGuy app can use.",
+  "shell-version": ["50"],
+  "version": 1
+}

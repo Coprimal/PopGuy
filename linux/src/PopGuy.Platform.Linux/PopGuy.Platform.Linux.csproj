@@ -17,6 +17,11 @@
     <PackageReference Include="Tmds.DBus.Protocol" />
   </ItemGroup>
 
+  <!-- The head's AppInstance and DesktopRegistration (Shims/AppLifecycleShims.cs) use the D-Bus helper directly. -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="PopGuy" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../../windows/src/PopGuy.Core/PopGuy.Core.csproj" />
     <ProjectReference Include="../PopGuy.Linux.Core/PopGuy.Linux.Core.csproj" />
