@@ -16,6 +16,7 @@ internal static class Portal
     public const string Service = "org.freedesktop.portal.Desktop";
     public const string Path = "/org/freedesktop/portal/desktop";
     public const string ShortcutsInterface = "org.freedesktop.portal.GlobalShortcuts";
+    private const string FileChooserInterface = "org.freedesktop.portal.FileChooser";
     private const string RequestInterface = "org.freedesktop.portal.Request";
     private const string SessionInterface = "org.freedesktop.portal.Session";
 
@@ -138,6 +139,96 @@ internal static class Portal
             writer.WriteString(""); // parent_window
             writer.WriteDictionary(new Dictionary<string, VariantValue> { ["handle_token"] = VariantValue.String(token) });
         }, ct);
+
+    /// <summary>
+    /// The FileChooser portal: <c>OpenFile</c> (or <c>SaveFile</c> when <paramref name="save"/>), one filter per entry of
+    /// <paramref name="filters"/> (a name and glob patterns). Returns the chosen <c>file://</c> URIs as paths, or null when
+    /// the user cancelled or the portal refused or is missing. Waits for the user without a time limit; never throws
+    /// (apart from cancellation).
+    /// </summary>
+    public static async Task<string[]?> ChooseFilesAsync(bool save, string title, bool multiple, bool directory,
+        string? acceptLabel, string? currentName, IReadOnlyList<(string Name, string[] Globs)> filters, CancellationToken ct)
+    {
+        try
+        {
+            await EnsureRegisteredAsync(ct).ConfigureAwait(false);
+            var bus = await DBus.SessionAsync().ConfigureAwait(false);
+            if (bus is null) return null;
+            var (code, results) = await RequestAsync(bus, (ref MessageWriter writer, string token) =>
+            {
+                writer.WriteMethodCallHeader(Service, Path, FileChooserInterface, save ? "SaveFile" : "OpenFile", "ssa{sv}",
+                    MessageFlags.None);
+                writer.WriteString(""); // parent_window
+                writer.WriteString(title);
+                var options = writer.WriteDictionaryStart();
+                writer.WriteDictionaryEntryStart();
+                writer.WriteString("handle_token");
+                writer.WriteVariantString(token);
+                if (multiple)
+                {
+                    writer.WriteDictionaryEntryStart();
+                    writer.WriteString("multiple");
+                    writer.WriteVariantBool(true);
+                }
+                if (directory)
+                {
+                    writer.WriteDictionaryEntryStart();
+                    writer.WriteString("directory");
+                    writer.WriteVariantBool(true);
+                }
+                if (!string.IsNullOrEmpty(acceptLabel))
+                {
+                    writer.WriteDictionaryEntryStart();
+                    writer.WriteString("accept_label");
+                    writer.WriteVariantString(acceptLabel);
+                }
+                if (!string.IsNullOrEmpty(currentName))
+                {
+                    writer.WriteDictionaryEntryStart();
+                    writer.WriteString("current_name");
+                    writer.WriteVariantString(currentName);
+                }
+                if (filters.Count > 0)
+                {
+                    writer.WriteDictionaryEntryStart();
+                    writer.WriteString("filters");
+                    writer.WriteSignature("a(sa(us))");
+                    var list = writer.WriteArrayStart(DBusType.Struct);
+                    foreach (var (name, globs) in filters)
+                    {
+                        writer.WriteStructureStart();
+                        writer.WriteString(name);
+                        var patterns = writer.WriteArrayStart(DBusType.Struct);
+                        foreach (var glob in globs)
+                        {
+                            writer.WriteStructureStart();
+                            writer.WriteUInt32(0); // 0 = a glob pattern
+                            writer.WriteString(glob);
+                        }
+                        writer.WriteArrayEnd(patterns);
+                    }
+                    writer.WriteArrayEnd(list);
+                }
+                writer.WriteDictionaryEnd(options);
+            }, ct).ConfigureAwait(false);
+            if (code != 0 || !results.TryGetValue("uris", out var uris)) return null;
+            var paths = new List<string>();
+            for (var i = 0; i < uris.Count; i++)
+            {
+                if (Uri.TryCreate(uris.GetItem(i).GetString(), UriKind.Absolute, out var uri) && uri.IsFile)
+                    paths.Add(uri.LocalPath);
+            }
+            return paths.Count == 0 ? null : [.. paths];
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Closes a portal session (its shortcuts are released). Never throws.</summary>
     public static async Task CloseSessionAsync(string session)

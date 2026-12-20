@@ -69,18 +69,18 @@ namespace Microsoft.UI.Windowing
 namespace Windows.System
 {
     /// <summary>
-    /// Launcher: opens http, https and mailto links with xdg-open, nothing else (a file or custom scheme from untrusted
-    /// text must never start a program). No shell: the URI is one argument.
+    /// Launcher: opens the links Core's LaunchPolicy accepts (http, https, mailto) with xdg-open, nothing else. No shell:
+    /// the URI is one argument. The URI is never logged.
     /// </summary>
     internal static class Launcher
     {
-        private static readonly string[] AllowedSchemes = ["http", "https", "mailto"];
-
         public static IAsyncOperation<bool> LaunchUriAsync(Uri uri) => Task.Run(() => Launch(uri)).AsAsyncOperation();
 
         private static bool Launch(Uri uri)
         {
-            if (!uri.IsAbsoluteUri || !AllowedSchemes.Contains(uri.Scheme, StringComparer.OrdinalIgnoreCase)) return false;
+            // The policy sees the original text (control characters, scheme); xdg-open gets its normalized form.
+            var accepted = PopGuy.Linux.Core.SystemServices.LaunchPolicy.Accept(uri.IsAbsoluteUri ? uri.OriginalString : null);
+            if (accepted is null || !OperatingSystem.IsLinux()) return false;
             try
             {
                 var start = new ProcessStartInfo("xdg-open")
@@ -89,7 +89,7 @@ namespace Windows.System
                     RedirectStandardOutput = true,
                     RedirectStandardError = true,
                 };
-                start.ArgumentList.Add(uri.AbsoluteUri);
+                start.ArgumentList.Add(accepted); // no "--": xdg-open rejects unknown options
                 using var process = Process.Start(start);
                 return process is not null;
             }

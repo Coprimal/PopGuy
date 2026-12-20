@@ -20,10 +20,13 @@ namespace PopGuy.Linux
                 Environment.SetEnvironmentVariable("UNO_FORCE_FULL_REPAINT", "1");
             PopGuy.Shims.X11Wiring.Install();
             var smoke = args.Contains("--smoke");
-            // Owning the well-known bus name is how the GNOME helper recognises the running app (12.3); the full
-            // single-instance hand-over and the .desktop registration are wired in phase 14.
+            // Owning the well-known bus name is how the GNOME helper recognises the running app (12.3); the .desktop
+            // entry and the portal app id (AppImage runs only) follow, before the first hotkey or tray registration.
             if (!smoke && OperatingSystem.IsLinux())
+            {
                 _ = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("PopGuy");
+                _ = PopGuy.Linux.DesktopRegistration.RegisterAsync();
+            }
             var host = UnoPlatformHostBuilder.Create()
                 .App(() => smoke ? new SmokeApp() : new PopGuy.App())
                 .UseX11()
