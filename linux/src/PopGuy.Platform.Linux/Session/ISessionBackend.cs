@@ -71,6 +71,13 @@ public interface ISessionBackend
     uint ClipboardSequence();
 
     /// <summary>
+    /// PopGuy is about to take over or release the CLIPBOARD itself (<see cref="ClipboardGuard"/>'s write and restore).
+    /// The Shell backend, which detects the Ctrl+C+C chord from owner-change signals, then ignores the one signal this
+    /// causes (only for a short while: a write that causes none must not swallow a later user copy). X11 has nothing to do.
+    /// </summary>
+    void NotifyOwnClipboardWrite() { }
+
+    /// <summary>
     /// Sends <paramref name="chord"/> to the focused app; false when it was not sent. The X11 backend supports every
     /// <see cref="KeyChord"/> value. The Shell (GNOME Wayland) backend returns false for <see cref="KeyChord.Enter"/>
     /// and <see cref="KeyChord.ShiftInsert"/>.
@@ -86,6 +93,20 @@ public interface ISessionBackend
     /// <summary>Captures the screen area <paramref name="rectPx"/>; null when it failed.</summary>
     Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx);
 
-    /// <summary>Registers a global hotkey; the id (0 on failure) comes back through the hotkey stream.</summary>
+    /// <summary>
+    /// Registers a global hotkey (the id comes back through <see cref="HotkeyPressed"/>): the id (more than 0); 0 when it
+    /// cannot be registered (a key with no layout-independent keysym, too many hotkeys, no way to grab it); -1 when another
+    /// client or another hotkey here already holds it. On GNOME Wayland the portal may still refuse later (the dialog is
+    /// cancelled): that is logged and the id never fires.
+    /// </summary>
     int RegisterHotkey(HotKeyModifiers modifiers, uint keyCode);
+
+    /// <summary>Releases the hotkey <paramref name="id"/>.</summary>
+    void UnregisterHotkey(int id) { }
+
+    /// <summary>
+    /// A registered hotkey was pressed (a key repeat is no press): its id and nothing else. May be raised on the backend's
+    /// input thread, so a subscriber must return at once.
+    /// </summary>
+    event Action<int>? HotkeyPressed;
 }

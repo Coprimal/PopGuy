@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.ComponentModel;
 using System.Threading.Channels;
 using PopGuy.Platform.Session;
 
@@ -74,22 +76,33 @@ public readonly record struct MouseEvent(
 /// </summary>
 public sealed class GlobalInput : IDisposable
 {
-    /// <summary>Kept for API parity with Windows (ERROR_HOTKEY_ALREADY_REGISTERED).</summary>
+    /// <summary>ERROR_HOTKEY_ALREADY_REGISTERED: another app or another hotkey here holds the keys.</summary>
     public const int ErrorAlreadyRegistered = 1409;
+
+    /// <summary>ERROR_NOT_SUPPORTED: the keys cannot be registered here.</summary>
+    public const int ErrorNotSupported = 50;
 
     private readonly Channel<int> _hotKeys = Channel.CreateBounded<int>(new BoundedChannelOptions(256)
     {
         FullMode = BoundedChannelFullMode.DropOldest,
         SingleReader = true,
-        SingleWriter = true,
+        SingleWriter = false, // the X11 input thread and the portal's thread-pool callbacks both write
         AllowSynchronousContinuations = false,
     });
 
+    /// <summary>The hotkeys' limit per input (the backends cap their own too).</summary>
+    private const int MaxHotkeys = 32;
+
     private readonly ISessionBackend _backend = LinuxSession.Backend;
+    // Read by the backend's input thread (OnHotkeyPressed): never held across a backend call.
+    private readonly ConcurrentDictionary<int, byte> _registered = new();
     private int _disposed;
 
-    public GlobalInput(Action<string>? log = null, bool includeMouseMoves = false) =>
+    public GlobalInput(Action<string>? log = null, bool includeMouseMoves = false)
+    {
+        _backend.HotkeyPressed += OnHotkeyPressed;
         _backend.StartInput(includeMouseMoves, log);
+    }
 
     /// <summary>Key presses and releases (see <see cref="KeyEvent"/>).</summary>
     public ChannelReader<KeyEvent> Keys => _backend.Keys;
@@ -97,7 +110,7 @@ public sealed class GlobalInput : IDisposable
     /// <summary>Mouse events.</summary>
     public ChannelReader<MouseEvent> Mouse => _backend.Mouse;
 
-    /// <summary>The id of each registered hotkey press (fed by the hotkey task, 13.3).</summary>
+    /// <summary>The id of each registered hotkey press (never a key code, and no key repeats), as returned by <see cref="Register"/>.</summary>
     public ChannelReader<int> HotKeys => _hotKeys.Reader;
 
     /// <summary>
@@ -114,18 +127,44 @@ public sealed class GlobalInput : IDisposable
     /// <summary>Whether the user holds the modifier <paramref name="virtualKey"/> (sided or generic Windows virtual key); PopGuy's own synthetic keys do not count. False for any other key.</summary>
     public bool IsUserKeyDown(uint virtualKey) => _backend.IsUserKeyDown(virtualKey);
 
-    /// <summary>Registers a global hotkey through the backend; 0 when it could not (the hotkey task, 13.3, defines the key code).</summary>
-    public int Register(HotKeyModifiers modifiers, uint virtualKey) => _backend.RegisterHotkey(modifiers, virtualKey);
+    /// <summary>
+    /// Registers a global hotkey through the backend and returns its id (more than 0), which <see cref="HotKeys"/> carries
+    /// at each press. Throws <see cref="Win32Exception"/> with <see cref="ErrorAlreadyRegistered"/> when another app or
+    /// another hotkey here holds the keys, and with ERROR_NOT_SUPPORTED (50) when they cannot be registered (no
+    /// layout-independent keysym, too many hotkeys, no way to grab them). Same contract as the Windows type.
+    /// </summary>
+    public int Register(HotKeyModifiers modifiers, uint virtualKey)
+    {
+        ObjectDisposedException.ThrowIf(_disposed != 0, this);
+        if (_registered.Count >= MaxHotkeys) throw new Win32Exception(ErrorNotSupported);
+        var id = _backend.RegisterHotkey(modifiers, virtualKey);
+        if (id < 0) throw new Win32Exception(ErrorAlreadyRegistered);
+        if (id == 0) throw new Win32Exception(ErrorNotSupported);
+        _registered[id] = 0;
+        return id;
+    }
 
-    /// <summary>Removes the hotkey <paramref name="id"/> (the hotkey task, 13.3).</summary>
+    /// <summary>Removes the hotkey <paramref name="id"/>; an unknown id is ignored.</summary>
     public void Unregister(int id)
     {
+        if (_registered.TryRemove(id, out _)) _backend.UnregisterHotkey(id);
+    }
+
+    // May run on the backend's input thread: a non-blocking write only. Ids of other GlobalInputs are not ours.
+    private void OnHotkeyPressed(int id)
+    {
+        if (_registered.ContainsKey(id)) _hotKeys.Writer.TryWrite(id);
     }
 
     /// <summary>Ends the backend input, releases any Enter grab and completes the channels.</summary>
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        _backend.HotkeyPressed -= OnHotkeyPressed;
+        foreach (var id in _registered.Keys)
+        {
+            if (_registered.TryRemove(id, out _)) _backend.UnregisterHotkey(id);
+        }
         _backend.StopInput();
         _hotKeys.Writer.TryComplete();
     }

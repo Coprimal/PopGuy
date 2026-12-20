@@ -183,9 +183,7 @@ namespace PopGuy.Linux
     /// </summary>
     internal static class DesktopRegistration
     {
-        internal const string AppId = "dinh.thi.PopGuy";
-
-        private static readonly TimeSpan CallTimeout = TimeSpan.FromMilliseconds(1500);
+        internal const string AppId = Portal.AppId;
 
         public static async Task RegisterAsync()
         {
@@ -196,7 +194,7 @@ namespace PopGuy.Linux
                 if (!AppImageTrust.IsTrusted(appImage, Environment.GetEnvironmentVariable("APPDIR"), Environment.ProcessPath))
                     return;
                 WriteDesktopFile(appImage!);
-                await RegisterWithPortalAsync().ConfigureAwait(false);
+                await Portal.RegisterAppAsync().ConfigureAwait(false); // the one Registry.Register call (Platform Interop/Portal.cs)
             }
             catch (Exception)
             {
@@ -223,20 +221,6 @@ namespace PopGuy.Linux
             return !string.IsNullOrEmpty(xdg) && Path.IsPathRooted(xdg)
                 ? xdg
                 : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "share");
-        }
-
-        /// <summary>org.freedesktop.host.portal.Registry.Register(app id, {}) on the session bus.</summary>
-        private static async Task RegisterWithPortalAsync()
-        {
-            var bus = await DBus.SessionAsync().ConfigureAwait(false);
-            if (bus is null) return;
-            await DBus.CallAsync(bus, (ref MessageWriter w) =>
-            {
-                w.WriteMethodCallHeader("org.freedesktop.portal.Desktop", "/org/freedesktop/host/portal/Registry",
-                    "org.freedesktop.host.portal.Registry", "Register", "sa{sv}", MessageFlags.None);
-                w.WriteString(AppId);
-                w.WriteDictionary(new Dictionary<string, VariantValue>());
-            }, static (_, _) => true, CallTimeout, CancellationToken.None).ConfigureAwait(false);
         }
     }
 }

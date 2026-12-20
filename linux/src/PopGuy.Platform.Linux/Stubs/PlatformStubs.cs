@@ -29,65 +29,6 @@ namespace PopGuy.Platform.Browser
     #endregion
 }
 
-namespace PopGuy.Platform.Input
-{
-    // LINUX-STUB: 13.3
-    #region HotKeyModifiers, HotkeyStatus, HotkeyRegistration, HotkeyService
-    [Flags]
-    public enum HotKeyModifiers : uint
-    {
-        None = 0,
-        Alt = 0x1,
-        Control = 0x2,
-        Shift = 0x4,
-        Win = 0x8,
-    }
-
-    public enum HotkeyStatus
-    {
-        Registered,
-        InUse,
-        Invalid,
-    }
-
-    public sealed record HotkeyRegistration(ActionIdentifier Id, Shortcut Shortcut, HotkeyStatus Status);
-
-    public sealed class HotkeyService : IDisposable
-    {
-        public static ActionIdentifier ChordReplacementId { get; } =
-            ActionIdentifier.Custom(Guid.Parse("00000000-0000-0000-0000-000000504F50"));
-
-        public static ActionIdentifier OcrCaptureId { get; } =
-            ActionIdentifier.Custom(Guid.Parse("00000000-0000-0000-0000-00004F4352AA"));
-
-        public static ActionIdentifier ComposeId { get; } =
-            ActionIdentifier.Custom(Guid.Parse("00000000-0000-0000-0000-0000434F4D50"));
-
-        public static ActionIdentifier EmojiPickerId { get; } =
-            ActionIdentifier.Custom(Guid.Parse("00000000-0000-0000-0000-0000454D4F4A"));
-
-        public HotkeyService(GlobalInput input, Action<string>? log = null)
-        {
-        }
-
-        public event Action<ActionIdentifier>? Fired
-        {
-            add { }
-            remove { }
-        }
-
-        public IReadOnlyList<HotkeyRegistration> Registrations { get; } = [];
-
-        public IReadOnlyList<HotkeyRegistration> Apply(AppSettings settings) => Registrations;
-
-        public void Dispose()
-        {
-        }
-    }
-    #endregion
-
-}
-
 namespace PopGuy.Platform.Ocr
 {
     // LINUX-STUB: 15.2

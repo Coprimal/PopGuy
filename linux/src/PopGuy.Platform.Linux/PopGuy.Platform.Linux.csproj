@@ -22,6 +22,11 @@
     <InternalsVisibleTo Include="PopGuy" />
   </ItemGroup>
 
+  <!-- The one Windows Platform file linked unchanged (spike 2.1: byte-identical, compiles); SelectionPipeline is written for Linux. -->
+  <ItemGroup>
+    <Compile Include="../../../windows/src/PopGuy.Platform/Input/HotKeyModifiers.cs" Link="Input/HotKeyModifiers.cs" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="../../../windows/src/PopGuy.Core/PopGuy.Core.csproj" />
     <ProjectReference Include="../PopGuy.Linux.Core/PopGuy.Linux.Core.csproj" />

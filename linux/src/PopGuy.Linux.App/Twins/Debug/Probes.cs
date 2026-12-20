@@ -5,6 +5,7 @@
 // directory). Selected text, keys and URLs are never written; the one carve-out is --dump-ui-text, which writes the
 // static UI strings of the windows.
 #if DEBUG
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -28,6 +29,7 @@ using PopGuy.Core.Settings;
 using PopGuy.Core.Speak;
 using PopGuy.Core.Toolbar;
 using PopGuy.Linux.Core.Diagnostics;
+using PopGuy.Linux.Core.Input;
 using PopGuy.Linux.Core.Session;
 using PopGuy.Linux.Core.Shell;
 using PopGuy.Platform.Input;
@@ -153,6 +155,25 @@ namespace PopGuy.Debug
                     }
                     exit();
                 });
+                return;
+            }
+            var hotkeyProbe = Array.IndexOf(args, "--hotkey-probe");
+            if (hotkeyProbe >= 0)
+            {
+                MarkOnboarded();
+                dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => _ = Task.Run(() =>
+                {
+                    try
+                    {
+                        Environment.ExitCode = HotkeyProbe.Run(args, hotkeyProbe);
+                    }
+                    catch (Exception e)
+                    {
+                        Write("hotkeys", new() { ["event"] = "failed", ["error"] = e.GetType().Name });
+                        Environment.ExitCode = 1;
+                    }
+                    dispatcher.TryEnqueue(() => exit());
+                }));
                 return;
             }
             if (args.Contains("--probe-paste"))
@@ -736,6 +757,77 @@ namespace PopGuy.Debug
                 Probes.Write("helper", new() { ["event"] = "failed", ["error"] = e.GetType().Name });
                 return 1;
             }
+        }
+    }
+
+    /// <summary>
+    /// <c>--hotkey-probe &lt;accelerator&gt; [--presses N] [--timeout seconds]</c>: registers ONE global hotkey (the accelerator in
+    /// the GTK form <c>&lt;Control&gt;&lt;Alt&gt;p</c>) through <see cref="GlobalInput"/> and logs to <c>hotkeys</c>: a
+    /// <c>registered</c> line (status ok, inUse or invalid, and the registration time) and one <c>activated</c> line per press
+    /// (its number and the wall-clock <c>unixMs</c> of the receipt: the QA script compares it with the time it injected the
+    /// press; the probe does not read the key stream, which the app's own consumers own). It ends after N presses (30) or the timeout (120 s), logging <c>done</c>. Never a key code beyond the accelerator the
+    /// caller configured.
+    /// </summary>
+    internal static class HotkeyProbe
+    {
+        private const int DefaultPresses = 30, DefaultTimeoutSeconds = 120, MaxPresses = 500, MaxTimeoutSeconds = 3600;
+
+        public static int Run(string[] args, int at)
+        {
+            var accelerator = Probes.ArgAt(args, at + 1);
+            if (!KeySymMap.TryParseAccelerator(accelerator, out var modifiers, out var virtualKey))
+            {
+                Probes.Write("hotkeys", new() { ["event"] = "failed", ["error"] = "usage: --hotkey-probe <accelerator like <Control><Alt>p>" });
+                return 1;
+            }
+            var presses = Math.Clamp(IntOf(args, "--presses", DefaultPresses), 1, MaxPresses);
+            var timeout = TimeSpan.FromSeconds(Math.Clamp(IntOf(args, "--timeout", DefaultTimeoutSeconds), 1, MaxTimeoutSeconds));
+            using var input = new GlobalInput();
+            var watch = Stopwatch.StartNew();
+            string status;
+            var id = 0;
+            try
+            {
+                id = input.Register((HotKeyModifiers)(uint)modifiers, virtualKey);
+                status = "ok";
+            }
+            catch (Win32Exception e)
+            {
+                status = e.NativeErrorCode == GlobalInput.ErrorAlreadyRegistered ? "inUse" : "invalid";
+            }
+            Probes.Write("hotkeys", new()
+            {
+                ["event"] = "registered", ["status"] = status, ["accelerator"] = accelerator, ["registerMs"] = watch.ElapsedMilliseconds,
+                ["session"] = PopGuy.Platform.Session.LinuxSession.Kind.ToString(),
+            });
+            if (id == 0) return 1;
+
+            var count = 0;
+            using var cts = new CancellationTokenSource(timeout);
+            try
+            {
+                foreach (var _ in Enumerable.Range(0, presses))
+                {
+                    input.HotKeys.ReadAsync(cts.Token).AsTask().GetAwaiter().GetResult();
+                    count++;
+                    Probes.Write("hotkeys", new()
+                    {
+                        ["event"] = "activated", ["n"] = count, ["unixMs"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            input.Unregister(id);
+            Probes.Write("hotkeys", new() { ["event"] = "done", ["presses"] = count });
+            return 0;
+        }
+
+        private static int IntOf(string[] args, string name, int fallback)
+        {
+            var i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length && int.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var n) ? n : fallback;
         }
     }
 

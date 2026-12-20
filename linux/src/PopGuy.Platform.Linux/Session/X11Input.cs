@@ -33,6 +33,13 @@ internal sealed unsafe class X11Input
     private const int PollSliceMs = 10;
     private const long ArmTimeoutMs = 30_000;
     private const uint LockMask = 1 << 1, Mod2Mask = 1 << 4;
+    private const uint ShiftMask = 1 << 0, ControlMask = 1 << 2, Mod1Mask = 1 << 3, Mod4Mask = 1 << 6;
+    private const uint HotkeyStateMask = ShiftMask | ControlMask | Mod1Mask | Mod4Mask;
+    private const int BadAccess = 10;
+    private const int HotkeyRequestWaitMs = 2000;
+
+    /// <summary>The most global hotkeys grabbed at once.</summary>
+    internal const int MaxHotkeys = 32;
     private static readonly uint[] GrabModifiers = [0, LockMask, Mod2Mask, LockMask | Mod2Mask];
     private const int WheelNotch = 120;
     private const uint DoubleClickMs = 400;
@@ -48,6 +55,7 @@ internal sealed unsafe class X11Input
     private readonly KeyPolicy _policy = new();
     private readonly ChordTracker _chord = new();
     private readonly Action<uint, ChordStep>? _onChord;
+    private readonly Action<int>? _onHotkey;
     private readonly PopGuy.Core.Toolbar.ClickCounter _clicks = new();
     private readonly uint[] _vkOf = new uint[256];
 
@@ -72,15 +80,25 @@ internal sealed unsafe class X11Input
     private nint _swallowEnterFor;
     private long _armedAt;
 
+    // Hotkeys: requests come from any thread, the input thread owns the grabs (it owns the connection).
+    private readonly Lock _hotkeyGate = new();
+    private readonly List<HotkeyRequest> _hotkeyRequests = [];
+    private int _nextHotkeyId;
+    private int _hotkeyCount;
+    private readonly Dictionary<int, (int Keycode, uint State)> _hotkeys = [];
+    private readonly HashSet<int> _hotkeysHeld = [];
+
     /// <param name="onChord">
     /// Called on the input thread when the Ctrl+C+C chord completes (time, step): it must return at once. The chord reads the
     /// same published key codes as <see cref="Keys"/> consumers (Ctrl, C, other keys without a code) and PopGuy's marker flag.
     /// </param>
+    /// <param name="onHotkey">Called on the input thread with the id of a grabbed hotkey that was pressed (never a key repeat): it must return at once.</param>
     internal X11Input(
         ChannelWriter<KeyEvent> keys, ChannelWriter<MouseEvent> mouse, Func<uint> clipboardSequence, bool includeMoves, Action<string>? log,
-        Action<uint, ChordStep>? onChord = null)
+        Action<uint, ChordStep>? onChord = null, Action<int>? onHotkey = null)
     {
         _onChord = onChord;
+        _onHotkey = onHotkey;
         _keys = keys;
         _mouse = mouse;
         _clipboardSequence = clipboardSequence;
@@ -165,6 +183,8 @@ internal sealed unsafe class X11Input
         _activeWindowAtom = X11.XInternAtom(_d, "_NET_ACTIVE_WINDOW", 0);
         FindXTestDevices();
         BuildKeyTable();
+        // Held hotkeys arrive as one press, not as release + press pairs (a key repeat is no new press).
+        if (XkbSetDetectableAutoRepeat(_d, 1, out _) == 0) _log?.Invoke("global input: no detectable auto-repeat, a held hotkey may repeat");
         if (!SelectRawEvents()) return false;
         SeedModifiers();
         return true;
@@ -255,6 +275,7 @@ internal sealed unsafe class X11Input
             var fd = X11.XConnectionNumber(_d);
             while (!_stop)
             {
+                ProcessHotkeyRequests();
                 ApplyGrab();
                 // Events can sit in Xlib's queue while the socket is quiet: drain XPending before every wait.
                 while (X11.XPending(_d) > 0)
@@ -283,8 +304,13 @@ internal sealed unsafe class X11Input
                 if (*(int*)(ev + 40) != MappingPointer) BuildKeyTable();
                 break;
             case KeyPress or KeyRelease:
-                // Only the grabbed Return reaches this connection as a core key event.
-                OnGrabbedEnter(*(int*)ev == KeyPress, *(int*)(ev + 84), (uint)*(ulong*)(ev + 56));
+                // Only grabbed keys reach this connection as core key events: a hotkey, or the armed Return.
+                var isPress = *(int*)ev == KeyPress;
+                var code = *(int*)(ev + 84);
+                if (OnGrabbedHotkey(isPress, code, *(uint*)(ev + 80))) break;
+                // While a hotkey's key is held its grab delivers every key here: only the armed Return is ours to handle (and
+                // to replay), any other key is dropped.
+                if (Array.IndexOf(_returnCodes, code) >= 0) OnGrabbedEnter(isPress, code, (uint)*(ulong*)(ev + 56));
                 break;
         }
     }
@@ -470,6 +496,175 @@ internal sealed unsafe class X11Input
         X11.XFlush(_d);
     }
 
+    // ---- Hotkeys ----
+
+    private sealed class HotkeyRequest
+    {
+        public int Id;
+        public bool Unregister;
+        public uint Modifiers;
+        public uint VirtualKey;
+        public int Result;
+        /// <summary>The caller gave up waiting (under the hotkey gate): the input thread skips the request.</summary>
+        public bool Abandoned;
+        public readonly ManualResetEventSlim Done = new();
+    }
+
+    /// <summary>
+    /// Grabs the key on the root window, with and without CapsLock and NumLock, on the input thread. The id (more than 0),
+    /// 0 when the key cannot be grabbed (no layout-independent keysym, not on this keyboard, too many hotkeys, input not
+    /// running), -1 when another client (or an earlier hotkey of ours) holds it. Any thread; waits up to 2 s.
+    /// </summary>
+    public int RegisterHotkey(HotKeyModifiers modifiers, uint virtualKey)
+    {
+        if (!OperatingSystem.IsLinux() || !_started || _stop) return 0;
+        if (KeySymMap.ToKeysym(virtualKey) is null || ((uint)modifiers & ~0xFu) != 0) return 0;
+        HotkeyRequest request;
+        lock (_hotkeyGate)
+        {
+            if (_hotkeyCount >= MaxHotkeys) return 0;
+            request = new HotkeyRequest { Id = ++_nextHotkeyId, Modifiers = (uint)modifiers, VirtualKey = virtualKey };
+            _hotkeyCount++;
+            _hotkeyRequests.Add(request);
+        }
+        if (!request.Done.Wait(HotkeyRequestWaitMs))
+        {
+            lock (_hotkeyGate)
+            {
+                // Served meanwhile: take its result. Else the thread will skip it and the count goes back.
+                if (!request.Done.IsSet)
+                {
+                    request.Abandoned = true;
+                    _hotkeyCount--;
+                    return 0;
+                }
+            }
+        }
+        if (request.Result <= 0)
+        {
+            lock (_hotkeyGate) _hotkeyCount--;
+        }
+        return request.Result;
+    }
+
+    /// <summary>Releases the grab of hotkey <paramref name="id"/> (no-op for an unknown id). Any thread.</summary>
+    public void UnregisterHotkey(int id)
+    {
+        if (!_started || _stop) return;
+        var request = new HotkeyRequest { Id = id, Unregister = true };
+        lock (_hotkeyGate) _hotkeyRequests.Add(request);
+        request.Done.Wait(HotkeyRequestWaitMs);
+    }
+
+    /// <summary>Input thread: serves the queued register and unregister requests.</summary>
+    private void ProcessHotkeyRequests()
+    {
+        HotkeyRequest[] requests;
+        lock (_hotkeyGate)
+        {
+            if (_hotkeyRequests.Count == 0) return;
+            requests = [.. _hotkeyRequests];
+            _hotkeyRequests.Clear();
+        }
+        foreach (var request in requests)
+        {
+            try
+            {
+                if (request.Unregister)
+                {
+                    if (_hotkeys.Remove(request.Id, out var old))
+                    {
+                        GrabHotkey(old.Keycode, old.State, grab: false);
+                        lock (_hotkeyGate) _hotkeyCount--;
+                    }
+                    _hotkeysHeld.Remove(request.Id);
+                }
+                else
+                {
+                    // Under the gate, so a caller giving up cannot leave a grab behind.
+                    lock (_hotkeyGate)
+                    {
+                        if (!request.Abandoned) request.Result = GrabNewHotkey(request);
+                    }
+                }
+            }
+            finally { request.Done.Set(); }
+        }
+    }
+
+    private int GrabNewHotkey(HotkeyRequest request)
+    {
+        var keysym = KeySymMap.ToKeysym(request.VirtualKey);
+        int keycode = keysym is { } k ? X11.XKeysymToKeycode(_d, (nint)k) : 0;
+        if (keycode == 0) return 0;
+        var state = ((request.Modifiers & (uint)HotKeyModifiers.Shift) != 0 ? ShiftMask : 0)
+            | ((request.Modifiers & (uint)HotKeyModifiers.Control) != 0 ? ControlMask : 0)
+            | ((request.Modifiers & (uint)HotKeyModifiers.Alt) != 0 ? Mod1Mask : 0)
+            | ((request.Modifiers & (uint)HotKeyModifiers.Win) != 0 ? Mod4Mask : 0);
+        if (_hotkeys.Values.Any(h => h.Keycode == keycode && h.State == state)) return -1;
+        // XGrabKey always returns 1: BadAccess (another client holds the key) arrives as an X error after the sync.
+        X11.TakeWatchedError();
+        GrabHotkey(keycode, state, grab: true);
+        var error = X11.TakeWatchedError();
+        if (error != 0)
+        {
+            GrabHotkey(keycode, state, grab: false);
+            _log?.Invoke(error == BadAccess ? "global input: a hotkey is held by another client" : "global input: a hotkey grab was refused");
+            return error == BadAccess ? -1 : 0;
+        }
+        _hotkeys[request.Id] = (keycode, state);
+        return request.Id;
+    }
+
+    private void GrabHotkey(int keycode, uint state, bool grab)
+    {
+        foreach (var variant in GrabModifiers)
+        {
+            if (grab) X11.XGrabKey(_d, keycode, state | variant, _root, 0, 1, 1);
+            else X11.XUngrabKey(_d, keycode, state | variant, _root);
+        }
+        X11.XSync(_d, 0);
+    }
+
+    private void ReleaseAllHotkeys()
+    {
+        foreach (var (keycode, state) in _hotkeys.Values) GrabHotkey(keycode, state, grab: false);
+        X11.TakeWatchedError();
+        _hotkeys.Clear();
+        _hotkeysHeld.Clear();
+        // Nobody waits forever on a request the stopped thread will not serve.
+        lock (_hotkeyGate)
+        {
+            foreach (var request in _hotkeyRequests) request.Done.Set();
+            _hotkeyRequests.Clear();
+        }
+    }
+
+    /// <summary>
+    /// A grabbed key event: true when it belongs to a hotkey. A press (the lock keys masked out) fires the hotkey once while
+    /// its key is held; the release ends the hold, whatever the modifiers are by then. No key code leaves this method: the
+    /// callback gets the hotkey's id.
+    /// </summary>
+    private bool OnGrabbedHotkey(bool isPress, int keycode, uint state)
+    {
+        if (_hotkeys.Count == 0) return false;
+        var masked = state & HotkeyStateMask;
+        foreach (var (id, (code, hotState)) in _hotkeys)
+        {
+            if (code != keycode) continue;
+            if (!isPress)
+            {
+                if (!_hotkeysHeld.Remove(id)) continue;
+                return true;
+            }
+            if (hotState != masked) continue;
+            // A repeat of the held key is no press (without detectable auto-repeat it arrives as release + press, see Setup).
+            if (_hotkeysHeld.Add(id)) _onHotkey?.Invoke(id);
+            return true;
+        }
+        return false;
+    }
+
     // ---- Mouse ----
 
     private void OnRawButton(bool isDown, int button, int source, uint time)
@@ -532,6 +727,7 @@ internal sealed unsafe class X11Input
         try
         {
             if (_grabInstalled) ReleaseGrab();
+            ReleaseAllHotkeys();
             X11.WatchErrors(0);
             X11.XCloseDisplay(_d);
         }
@@ -556,6 +752,9 @@ internal sealed unsafe class X11Input
 
     [DllImport(X11.LibX11, ExactSpelling = true)]
     private static extern int XRefreshKeyboardMapping(byte* mappingEvent);
+
+    [DllImport(X11.LibX11, ExactSpelling = true)]
+    private static extern int XkbSetDetectableAutoRepeat(nint display, int detectable, out int supported);
 
     [DllImport(X11.LibX11, ExactSpelling = true)]
     private static extern int XQueryKeymap(nint display, byte* keys);

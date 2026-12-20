@@ -226,6 +226,9 @@ public static unsafe class X11Windows
             {
                 if (X11.XTranslateCoordinates(d, xid, X11.Root(d), 0, 0, out var x, out var y, out _) != 0) Save(xid, x, y);
                 X11.XMoveWindow(d, xid, OffScreenCoordinate, OffScreenCoordinate);
+                // Mutter keeps an X window inside the work area, so the move alone leaves the toolbar showing in the
+                // top-left corner: fully transparent while hidden (cleared again in Show).
+                X11.SetLongs(d, xid, X11.Atom(d, "_NET_WM_WINDOW_OPACITY"), X11.XaCardinal, [0]);
             }
             return true;
         }, out var ok, out var error) && ok && error == 0;
@@ -260,6 +263,7 @@ public static unsafe class X11Windows
             if (kind == HideKind.OffScreen)
             {
                 if (state.SavedX != int.MinValue) X11.XMoveWindow(d, xid, state.SavedX, state.SavedY);
+                X11.XDeleteProperty(d, xid, X11.Atom(d, "_NET_WM_WINDOW_OPACITY"));
             }
             else
             {

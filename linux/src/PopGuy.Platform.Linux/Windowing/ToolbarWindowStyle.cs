@@ -66,8 +66,10 @@ public static class ToolbarWindowStyle
         return new Size(Math.Max(0, left + right), Math.Max(0, top + bottom));
     }
 
-    /// <summary>False once the window is destroyed.</summary>
-    public static bool IsAlive(nint hwnd) => (hwnd = X11Windows.Real(hwnd)) != 0 && X11.Run(d => X11.Exists(d, hwnd, out _), false);
+    /// <summary>False once the window is destroyed. Under GNOME Wayland a window the helper described (a native Wayland window has no X window) counts as alive; the foreground guard catches one that closed.</summary>
+    public static bool IsAlive(nint hwnd) =>
+        (LinuxSession.Backend is ShellBackend shell && shell.KnowsWindow(hwnd))
+        || ((hwnd = X11Windows.Real(hwnd)) != 0 && X11.Run(d => X11.Exists(d, hwnd, out _), false));
 
     /// <summary>The focused window's id; 0 when none. Under GNOME Wayland the backend maps PopGuy's own pid to its own XID.</summary>
     public static nint ForegroundWindow() => LinuxSession.Backend.FocusedWindow();

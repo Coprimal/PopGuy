@@ -73,7 +73,7 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
         {
             if (_input is not null) return;
             _log = log;
-            _input = new X11Input(_keys.Writer, _mouse.Writer, ClipboardSequence, includeMouseMoves, log, OnChord);
+            _input = new X11Input(_keys.Writer, _mouse.Writer, ClipboardSequence, includeMouseMoves, log, OnChord, OnHotkey);
             _input.Start();
         }
     }
@@ -292,13 +292,13 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
         }
     }
 
-    private static string? ReadComm(uint pid)
+    internal static string? ReadComm(uint pid)
     {
         try { return File.ReadAllText($"/proc/{pid}/comm").Trim(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
     }
 
-    private static string? ReadExe(uint pid)
+    internal static string? ReadExe(uint pid)
     {
         try
         {
@@ -483,6 +483,31 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
     // LINUX-STUB: 15.1
     public Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx) => Task.FromResult<SoftwareBitmap?>(null);
 
-    // LINUX-STUB: 13.3
-    public int RegisterHotkey(HotKeyModifiers modifiers, uint keyCode) => 0;
+    /// <summary>
+    /// A hotkey press (a grabbed key on the root window, see <see cref="X11Input.RegisterHotkey"/>): raised on the INPUT
+    /// THREAD with the hotkey's id and nothing else, so a subscriber must return at once (<see cref="GlobalInput"/> writes
+    /// the id to a bounded channel).
+    /// </summary>
+    public event Action<int>? HotkeyPressed;
+
+    /// <summary>
+    /// XGrabKey on the root window with the NumLock and CapsLock variants, done by the input thread (it owns the X
+    /// connection). The id; 0 when the key cannot be grabbed (unmapped, too many hotkeys, input not running); -1 when
+    /// another client holds it (BadAccess). The grab consumes the keystroke, as Windows' RegisterHotKey does.
+    /// </summary>
+    public int RegisterHotkey(HotKeyModifiers modifiers, uint keyCode) => _input?.RegisterHotkey(modifiers, keyCode) ?? 0;
+
+    public void UnregisterHotkey(int id) => _input?.UnregisterHotkey(id);
+
+    private void OnHotkey(int id)
+    {
+        try
+        {
+            HotkeyPressed?.Invoke(id);
+        }
+        catch (Exception e)
+        {
+            _log?.Invoke($"hotkey: a subscriber threw, {e.GetType().Name}");
+        }
+    }
 }

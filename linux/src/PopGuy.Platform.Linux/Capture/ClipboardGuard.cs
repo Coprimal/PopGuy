@@ -267,14 +267,22 @@ public static class ClipboardGuard
             // An empty clipboard comes back as one: drop PopGuy's data and the ownership.
             if (requireSequence is { } expected && SequenceNumber != expected) return ClipboardRestoreResult.SkippedClipboardChanged;
             selection.Release(SelectionKind.Clipboard);
+            LinuxSession.Backend.NotifyOwnClipboardWrite();
             return ClipboardRestoreResult.Restored;
         }
         return selection.Own(targets, alsoPrimary: false, requireSequence, out _) switch
         {
-            OwnResult.Ok => ClipboardRestoreResult.Restored,
+            OwnResult.Ok => RestoredNotified(),
             OwnResult.SequenceChanged => ClipboardRestoreResult.SkippedClipboardChanged,
             _ => ClipboardRestoreResult.Failed,
         };
+    }
+
+    /// <summary>Own() succeeded: tell the backend, so its sequence counts the write.</summary>
+    private static ClipboardRestoreResult RestoredNotified()
+    {
+        LinuxSession.Backend.NotifyOwnClipboardWrite();
+        return ClipboardRestoreResult.Restored;
     }
 
     /// <summary>
@@ -301,6 +309,7 @@ public static class ClipboardGuard
         var selection = X11Selection.Get();
         if (selection is null) return false;
         var ok = selection.Own(TextTargets(text, excludeFromHistory), alsoPrimary, null, out _) == OwnResult.Ok;
+        if (ok) LinuxSession.Backend.NotifyOwnClipboardWrite();
         if (!ok && restoreOnFailure is not null) Restore(restoreOnFailure);
         sequenceAfter = SequenceNumber;
         return ok;
