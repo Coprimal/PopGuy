@@ -8,6 +8,8 @@ and `windows/CHANGELOG.md`, and `scripts/publish-release.sh` puts it in the rele
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-21
+
 ### Added
 - PopGuy for Linux: the first release of the native Linux app, for x86_64 and arm64 on Ubuntu 22.04 or later (glibc 2.35 or later). It has the same actions, providers and custom actions as PopGuy for macOS and Windows. Local models on arm64 need glibc 2.38 or later (Ubuntu 24.04 and later).
 - Full support on X11 sessions. On GNOME 50 Wayland (Ubuntu 26.04), PopGuy needs its GNOME Shell helper extension to show the toolbar after you select text and to paste results back; onboarding offers to install it, and without it the toolbar opens from Ctrl+C+C and the hotkeys. GNOME 46 Wayland (Ubuntu 24.04) is not supported: choose the "Ubuntu on Xorg" session at login.

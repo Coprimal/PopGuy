@@ -15,6 +15,11 @@ heading, which the release body shows under `## Windows`.
 <!-- Add entries here as you work. On release, rename this to `## [X.Y.Z] - YYYY-MM-DD`
      and start a fresh [Unreleased] section above it. -->
 
+## [1.5.6] - 2026-12-21
+
+### Fixed
+- The built-in Look up action was named "Dictionary" in the Settings → Actions list; it now has the same name as everywhere else.
+
 ## [1.5.5] - 2026-12-18
 
 ### Fixed

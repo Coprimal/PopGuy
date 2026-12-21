@@ -9,6 +9,11 @@ Before 1.4.0 Windows had its own versions (0.1.0).
 
 ## [Unreleased]
 
+## [1.5.6] - 2026-12-21
+
+### Fixed
+- The built-in Look up action was named "Dictionary" in the Settings → Actions list; it now has the same name as everywhere else.
+
 ## [1.5.5] - 2026-12-18
 
 ### Fixed
