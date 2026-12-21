@@ -1,0 +1,18 @@
+{
+  "version": "1.5.6",
+  "build": 55,
+  "pub_date": "2026-12-21T22:43:17Z",
+  "notes_url": "https://github.com/Coprimal/PopGuy/releases/tag/v1.5.6",
+  "assets": {
+    "x86_64": {
+      "url": "https://github.com/Coprimal/PopGuy/releases/download/v1.5.6/PopGuy-linux-x86_64.AppImage",
+      "sha256": "dd7060225f44658eeaf46c7eb95f2df5b62f053da26ae2a347cec43ff4dbf96c",
+      "size": 106740216
+    },
+    "aarch64": {
+      "url": "https://github.com/Coprimal/PopGuy/releases/download/v1.5.6/PopGuy-linux-aarch64.AppImage",
+      "sha256": "53b6e4c670f5dad91c5c1c6c297bfb5f6e52baf2f8c6452644ec0ccd1747167d",
+      "size": 100121096
+    }
+  }
+}
