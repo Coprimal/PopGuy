@@ -15,7 +15,7 @@ namespace Microsoft.UI
     /// </summary>
     internal static class Win32Interop
     {
-        /// <summary>LINUX-STUB: 9.3 (the X11 backend plugs the XID lookup in here).</summary>
+        /// <summary>The X11 backend plugs the XID lookup in here (AppWindowShim.Handle, set by X11Wiring.Install).</summary>
         public static Func<WindowId, nint>? XidOf { get; set; }
 
         public static nint GetWindowFromWindowId(WindowId windowId) =>
@@ -30,7 +30,7 @@ namespace Microsoft.UI.Windowing
     /// <summary>
     /// DisplayArea: Uno's is not implemented on desktop. The monitor list comes from <see cref="Provider"/>, which the
     /// platform layer replaces with the real X11 monitors; until then one 1920 x 1080 monitor.
-    /// LINUX-STUB: 9.3.
+    /// Shadow of the Windows type the shared App calls.
     /// </summary>
     internal sealed class DisplayArea
     {

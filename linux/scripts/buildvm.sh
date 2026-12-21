@@ -14,7 +14,15 @@
 #   buildvm.sh <arm64|amd64> clean             empty the VM's build output (artifacts/, publish/), keep its caches and
 #                                               SDK; prints the size before and after. No sync
 #   buildvm.sh <arm64|amd64> spike <dir>       build a spike folder under $OUT/spikes/ in the VM, copy its output back
-#   buildvm.sh <arm64|amd64> package           not implemented until phase 20
+#   buildvm.sh <arm64|amd64|all> package [--debug] [--version <x.y.z>]
+#                                               self-contained publish, then the AppImage and the .deb in $OUT/release/v<x.y.z>
+#                                               (the version of the App csproj), PopGuy-linux-<x86_64|aarch64>.AppImage and
+#                                               PopGuy-linux-<amd64|arm64>.deb. --debug and --version (test builds) write to
+#                                               $OUT/release/test-<x.y.z> instead, so a test package never overwrites a release
+#                                               asset or SHA256SUMS-linux.txt. all: deletes both arches' old files, then arm64,
+#                                               then amd64, then SHA256SUMS-linux.txt over the four files. One arch: the other
+#                                               arch's files stay, SHA256SUMS-linux.txt is deleted. The package checks (desktop
+#                                               file, metainfo, .deb listing, rpath, popguy-edit) run in the VM and fail the run.
 #
 # --ref <sha|tag> (any mode that syncs): copy the files of that commit (git archive, same deny filter) instead of the working tree. A ship-*
 # session always copies committed files: that commit, or HEAD.
@@ -51,9 +59,18 @@ source "$SCRIPT_DIR/copyin.sh"
 # Windows tests that fail on Linux, by FullyQualifiedName (filled from the 1.3 baseline runs).
 # Empty since Phase 4. An entry here is a test that fails on Linux and has an owner task in the plan.
 KNOWN_LINUX_FAILURES=()
-# Publish properties: JIT for now (spike 2.6 decides about trimming and AOT). Everything that shapes the published app
-# is here.
-PUBLISH_PROPS=(--self-contained true)
+# Publish properties: ReadyToRun (spike 2.6: cold start -30.6 %, compressed package +24.7 %; NativeAOT not adopted).
+# Everything that shapes the published app is here.
+PUBLISH_PROPS=(--self-contained true -p:PublishReadyToRun=true)
+# The AppImage tools (the tags are releases, but GitHub does not lock their assets). The sha256 per arch are set with the
+# arch below. Same tools, versions and hashes as EchoDiar's linux/scripts/buildvm.sh pins (checked there against the
+# release assets); re-pin both together.
+APPIMAGETOOL_RELEASE=https://github.com/AppImage/appimagetool/releases/download/1.9.1
+APPIMAGE_RUNTIME_RELEASE=https://github.com/AppImage/type2-runtime/releases/download/20251108
+# The shared version (bump-version.sh writes it), and the icon the hicolor sizes are scaled from.
+VERSION_FILE=windows/src/PopGuy.App/PopGuy.App.csproj
+ICON_SOURCE=windows/src/PopGuy.App/Assets/AppIcon.png
+ICON_SIZES=(16 24 32 48 64 128 256)
 # apt packages (phase 1 task 1.3 list).
 APT_PACKAGES=(curl ca-certificates xz-utils python3 rsync xvfb xauth dbus dbus-x11 libx11-6 libxext6 libxi6 libxtst6
   libxfixes3 libxrandr2 libxcursor1 libxres1 libfontconfig1 libgl1 libicu70 libsecret-1-0 libespeak-ng1
@@ -67,6 +84,7 @@ DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1"
 
 usage() {
   echo "usage: POPGUY_SESSION=<session> buildvm.sh <arm64|amd64> <setup|sync|baseline|gate|publish [--debug]|smoke [<dir|.AppImage>]|clean|spike <dir>> [--ref <sha|tag>]" >&2
+  echo "       POPGUY_SESSION=<session> buildvm.sh <arm64|amd64|all> package [--debug] [--version <x.y.z>] [--ref <sha|tag>]" >&2
   exit 2
 }
 
@@ -82,6 +100,9 @@ vmpal() {
     "$VMPAL_MACHINE" --cli "$@"
   fi
 }
+
+# Released on exit by the run that created the lock (stops the VMs it started).
+release_lock() { "$VMLOCK" release || true; }
 
 # vm_root <script>: run a bash script in the VM as root (apt, mkdir, chown only).
 vm_root() {
@@ -108,8 +129,19 @@ MODE="${2:-}"
 [[ $# -ge 2 ]] || usage
 shift 2
 case "$ARCH" in
-  arm64) ROLE=build-arm64 RID=linux-arm64 ;;
-  amd64) ROLE=build-amd64 RID=linux-x64 ;;
+  arm64)
+    ROLE=build-arm64 RID=linux-arm64
+    APPIMAGE_ARCH=aarch64 FILE_ARCH=aarch64
+    APPIMAGETOOL_SHA256=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+    APPIMAGE_RUNTIME_SHA256=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444
+    ;;
+  amd64)
+    ROLE=build-amd64 RID=linux-x64
+    APPIMAGE_ARCH=x86_64 FILE_ARCH=x86-64
+    APPIMAGETOOL_SHA256=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+    APPIMAGE_RUNTIME_SHA256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+    ;;
+  all) [[ $MODE == package ]] || usage ;;
   *) usage ;;
 esac
 
@@ -131,6 +163,9 @@ set -- ${REST[@]+"${REST[@]}"}
 CONFIG=Release
 SMOKE_ARG=""
 SPIKE_DIR=""
+VERSION=""
+RELEASE_PREFIX=v
+PACKAGE_ARGS=() # handed to each arch by "all"
 case "$MODE" in
   setup | sync | baseline | gate | clean) [[ $# -eq 0 ]] || usage ;;
   publish)
@@ -156,8 +191,22 @@ case "$MODE" in
     [[ $SPIKE_NAME =~ ^[A-Za-z0-9._-]+$ ]] || { echo "spike: bad folder name $SPIKE_NAME" >&2; exit 2; }
     ;;
   package)
-    echo "package: not implemented until phase 20" >&2
-    exit 2
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --debug)
+          CONFIG=Debug RELEASE_PREFIX=test-
+          PACKAGE_ARGS+=(--debug)
+          ;;
+        --version)
+          [[ $# -ge 2 && -n $2 ]] || usage
+          VERSION="$2" RELEASE_PREFIX=test-
+          PACKAGE_ARGS+=(--version "$2")
+          shift
+          ;;
+        *) usage ;;
+      esac
+      shift
+    done
     ;;
   *) usage ;;
 esac
@@ -175,6 +224,37 @@ if [[ $MODE == publish && -z $COMMIT && ! -f $TOP/$APP_PROJECT ]]; then
   echo "publish: $APP_PROJECT not found in $TOP" >&2
   exit 1
 fi
+if [[ $MODE == package ]]; then
+  if [[ -z $VERSION ]]; then
+    # The version macOS, Windows and Linux share, from the sources do_sync copies.
+    if [[ -n $COMMIT ]]; then VERSION_XML="$(git -C "$TOP" show "$COMMIT:$VERSION_FILE")"; else VERSION_XML="$(<"$TOP/$VERSION_FILE")"; fi
+    VERSION="$(sed -n 's/.*<Version>\([^<]*\)<\/Version>.*/\1/p' <<<"$VERSION_XML" | head -n 1)"
+  fi
+  [[ $VERSION =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]] || { echo "package: \"$VERSION\" is not a version x.y.z" >&2; exit 2; }
+  RELEASE_DIR="$OUT/release/$RELEASE_PREFIX$VERSION"
+  [[ -z $COMMIT ]] || PACKAGE_ARGS+=(--ref "$COMMIT")
+  if [[ $ARCH == all ]]; then
+    [[ -d $SSD ]] || not_ready "$SSD is not mounted"
+    # The lock first: the files may be those of another session's run. Released on exit only when this run created it.
+    TOOK_LOCK=1
+    [[ ! -f $LOCK_FILE ]] || TOOK_LOCK=0
+    "$VMLOCK" acquire "buildvm all package"
+    [[ $TOOK_LOCK -eq 0 ]] || trap release_lock EXIT
+    # Both arches' files before either build: a run that fails half-way leaves no file of an earlier one.
+    FILES=("PopGuy-linux-"{aarch64,x86_64}.AppImage "PopGuy-linux-"{arm64,amd64}.deb)
+    mkdir -p "$RELEASE_DIR"
+    (cd "$RELEASE_DIR" && rm -f -- "${FILES[@]}" SHA256SUMS-linux.txt)
+    for ARCH in arm64 amd64; do
+      "${BASH_SOURCE[0]}" "$ARCH" package ${PACKAGE_ARGS[@]+"${PACKAGE_ARGS[@]}"}
+    done
+    SUMS="$(cd "$RELEASE_DIR" && shasum -a 256 -- "${FILES[@]}")"
+    tee "$RELEASE_DIR/SHA256SUMS-linux.txt" <<<"$SUMS"
+    echo "$RELEASE_DIR"
+    exit 0
+  fi
+  APPIMAGE="PopGuy-linux-$APPIMAGE_ARCH.AppImage"
+  DEB="PopGuy-linux-$ARCH.deb"
+fi
 
 # --- preflight ------------------------------------------------------------------------------------
 
@@ -189,10 +269,7 @@ mkdir -p "$OUT/incoming" "$OUT/logs" "$OUT/publish" "$OUT/spikes"
 TOOK_LOCK=1
 [[ ! -f $LOCK_FILE ]] || TOOK_LOCK=0
 "$VMLOCK" acquire "buildvm $ARCH $MODE"
-if [[ $TOOK_LOCK -eq 1 ]]; then
-  release_lock() { "$VMLOCK" release || true; }
-  trap release_lock EXIT
-fi
+[[ $TOOK_LOCK -eq 0 ]] || trap release_lock EXIT
 "$VMLOCK" switch "$VM"
 
 # Busy: another controller, a mask, or no command execution. The CLI status has no exec-jobs field,
@@ -306,14 +383,19 @@ dotnet test $WIN_TESTS --artifacts-path $ROOT/artifacts -nologo --logger \"conso
   cat "$list"
 }
 
-# publish_script: the VM script that publishes the app into $ROOT/publish/$RID.
+# publish_script [<dotnet argument>]: the VM script that publishes the app into $ROOT/publish/$RID, with popguy-edit (the
+# Terminal Composer's $VISUAL editor, a self-contained single file of this RID) beside it.
 publish_script() {
   cat <<EOF
 mkdir -p $ROOT/publish/$RID
 find $ROOT/publish/$RID -mindepth 1 -delete
 cd $ROOT/src
 dotnet publish $APP_PROJECT -c $CONFIG -f $APP_TFM -r $RID ${PUBLISH_PROPS[*]} \
-  --artifacts-path $ROOT/artifacts -o $ROOT/publish/$RID -nologo -v:minimal
+  --artifacts-path $ROOT/artifacts -o $ROOT/publish/$RID -nologo -v:minimal $*
+rm -rf $ROOT/publish-edit/$RID
+dotnet publish windows/src/PopGuy.Edit/PopGuy.Edit.csproj -c Release -r $RID --artifacts-path $ROOT/artifacts \
+  -o $ROOT/publish-edit/$RID -nologo -v:minimal
+install -m 755 $ROOT/publish-edit/$RID/popguy-edit $ROOT/publish/$RID/popguy-edit
 EOF
 }
 
@@ -332,6 +414,243 @@ tar -C $ROOT/publish -cf $ROOT/publish/$RID.tar $RID"
 # (Rosetta) can't run the file ("Exec format error"), probably because its binfmt entry expects zeros there.
 clear_appimage_magic() {
   printf '\0\0\0' | dd of="$1" bs=1 seek=8 conv=notrunc status=none
+}
+
+# fetch_pinned <sha256> <url> <file>, run in the VM: downloads <file> once, and checks its sha256 on every use.
+fetch_pinned() {
+  if ! echo "$1  $3" | sha256sum --check --status 2>/dev/null; then
+    echo "downloading ${3##*/}"
+    curl --proto '=https' -fsSL -o "$3.part" "$2"
+    echo "$1  $3.part" | sha256sum --check --quiet
+    mv "$3.part" "$3"
+  fi
+}
+
+# bundle_tesseract <appdir>, run in the VM: the VM's tesseract, the shared libraries it needs (ldd, without glibc) and
+# eng.traineddata into <appdir>/usr/{bin,lib,share/tesseract-ocr/tessdata}. Nothing sets LD_LIBRARY_PATH: the binary finds
+# the libraries through its rpath, and each library finds its own dependencies through its own (so the bundled 22.04
+# libraries never shadow the system's for the .NET app). The packages' copyright files and source pointers go to
+# <appdir>/usr/share/doc/popguy/tesseract.
+bundle_tesseract() {
+  local appdir="$1" tess lib name data doc
+  tess="$(command -v tesseract)" || { echo "package: no tesseract in the VM" >&2; exit 1; }
+  install -D -m 755 "$tess" "$appdir/usr/bin/tesseract"
+  mkdir -p "$appdir/usr/lib"
+  while read -r lib; do
+    name="${lib##*/}"
+    case "$name" in
+      ld-linux* | libc.so.* | libm.so.* | libdl.so.* | libpthread.so.* | librt.so.* | libresolv.so.* | libutil.so.* | libnss_*) continue ;;
+    esac
+    install -m 644 "$(readlink -f "$lib")" "$appdir/usr/lib/$name"
+  done < <(ldd "$tess" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }')
+  data="$(dirname "$(find /usr/share/tesseract-ocr -name eng.traineddata | sort | head -n 1)")"
+  [[ -f $data/eng.traineddata && -f $data/configs/tsv ]] ||
+    { echo "package: no eng.traineddata with configs/tsv under /usr/share/tesseract-ocr" >&2; exit 1; }
+  install -D -m 644 "$data/eng.traineddata" "$appdir/usr/share/tesseract-ocr/tessdata/eng.traineddata"
+  cp -R "$data/configs" "$appdir/usr/share/tesseract-ocr/tessdata/configs"
+  [[ ! -d $data/tessconfigs ]] || cp -R "$data/tessconfigs" "$appdir/usr/share/tesseract-ocr/tessdata/tessconfigs"
+  # shellcheck disable=SC2016 # patchelf's literal $ORIGIN
+  patchelf --set-rpath '$ORIGIN/../lib' "$appdir/usr/bin/tesseract"
+  for lib in "$appdir"/usr/lib/*; do
+    # shellcheck disable=SC2016
+    patchelf --set-rpath '$ORIGIN' "$lib"
+  done
+  doc="$appdir/usr/share/doc/popguy/tesseract"
+  mkdir -p "$doc"
+  { for lib in "$appdir"/usr/bin/tesseract "$appdir"/usr/lib/*; do printf '*/%s\n' "${lib##*/}"; done; } |
+    { xargs dpkg -S 2>/dev/null || true; } | cut -d: -f1 | tr ',' '\n' | tr -d ' ' | sort -u >"$doc/packages"
+  [[ -s $doc/packages ]] || { echo "package: no dpkg package found for the bundled tesseract files" >&2; exit 1; }
+  while read -r name; do
+    [[ ! -f /usr/share/doc/$name/copyright ]] || install -D -m 644 "/usr/share/doc/$name/copyright" "$doc/$name.copyright"
+  done <"$doc/packages"
+  {
+    echo "usr/bin/tesseract, usr/lib and usr/share/tesseract-ocr hold unmodified files of these Ubuntu 22.04 packages (only the rpath was changed). Their sources:"
+    # shellcheck disable=SC2016 # dpkg-query's fields
+    xargs dpkg-query -W -f '${Package} ${Version}: https://launchpad.net/ubuntu/+source/${source:Package}/${source:Version}\n' <"$doc/packages"
+  } >"$doc/SOURCE.txt"
+  rm "$doc/packages"
+}
+
+# package_in_vm, run in the VM: makes $APPIMAGE and $DEB in $ROOT/publish/package from the published app
+# ($ROOT/publish/$RID) and the icons scaled on the Mac ($ROOT/incoming/icons/<size>.png), then checks both. The AppImage
+# holds the app in usr/bin (AppRun starts usr/bin/PopGuy) with the bundled tesseract; the .deb holds it in /usr/lib/popguy
+# and relies on Depends for tesseract.
+package_in_vm() {
+  local work="$ROOT/publish/package" src="$ROOT/src" pub="$ROOT/publish/$RID" id=dinh.thi.PopGuy uuid=popguy-helper@coprimal.dev
+  local tool="$ROOT/cache/appimagetool-${APPIMAGETOOL_RELEASE##*/}-$APPIMAGE_ARCH"
+  local runtime="$ROOT/cache/appimage-runtime-${APPIMAGE_RUNTIME_RELEASE##*/}-$APPIMAGE_ARCH"
+  local appdir="$work/AppDir" deb="$work/deb" check="$work/check" icons="$ROOT/incoming/icons" tree f s list sq rc out
+  local conffiles=(/etc/apt/sources.list.d/popguy.sources /etc/apt/keyrings/popguy-archive-keyring.pgp)
+  local want=(usr/lib/popguy usr/lib/popguy/PopGuy usr/lib/popguy/popguy-edit usr/bin/popguy usr/bin/popguy-edit
+    "usr/share/applications/$id.desktop" "usr/share/metainfo/$id.metainfo.xml" "usr/share/gnome-shell/extensions/$uuid"
+    "usr/share/gnome-shell/extensions/$uuid/metadata.json" "${conffiles[@]#/}")
+  for s in "${ICON_SIZES[@]}"; do want+=("usr/share/icons/hicolor/${s}x$s/apps/$id.png"); done
+  fail() { echo "package: $*" >&2; exit 1; }
+  rm -rf "${work:?}"
+  mkdir -p "$appdir/usr/bin" "$deb/usr/lib" "$deb/usr/bin" "$deb/usr/share/gnome-shell/extensions" "$deb/DEBIAN"
+
+  # The app reports its assembly version, so read it from the built file.
+  list="$(python3 -I -c 'import sys
+data, key = open(sys.argv[1], "rb").read(), "Assembly Version".encode("utf-16-le")
+at = data.rindex(key) + len(key)
+print(data[at:at + 60].decode("utf-16-le").strip("\0").split("\0")[0])' "$pub/PopGuy.dll")"
+  echo "PopGuy.dll: version $list"
+  [[ $list == "$VERSION.0" ]] || fail "PopGuy.dll is $list, not $VERSION.0"
+
+  # The app folder: only this RID's natives; no symbols in a Release.
+  cp -a "$pub/." "$appdir/usr/bin/"
+  [[ ! -d $appdir/usr/bin/runtimes ]] || find "$appdir/usr/bin/runtimes" -mindepth 1 -maxdepth 1 ! -name "$RID" -exec rm -r {} +
+  [[ $CONFIG == Debug ]] || find "$appdir/usr/bin" -name '*.pdb' -delete
+  [[ -x $appdir/usr/bin/PopGuy && -x $appdir/usr/bin/popguy-edit ]] || fail "the publish folder has no PopGuy or popguy-edit"
+  cp -a "$appdir/usr/bin" "$deb/usr/lib/popguy"
+
+  for tree in "$appdir" "$deb"; do
+    install -D "$src/linux/packaging/$id.desktop" "$tree/usr/share/applications/$id.desktop"
+    install -D "$src/linux/packaging/$id.metainfo.xml" "$tree/usr/share/metainfo/$id.metainfo.xml"
+    for s in "${ICON_SIZES[@]}"; do
+      install -D "$icons/$s.png" "$tree/usr/share/icons/hicolor/${s}x$s/apps/$id.png"
+    done
+    install -D "$src/LICENSE" "$tree/usr/share/doc/popguy/copyright"
+  done
+
+  # The .deb: the system's tesseract (Depends), the GNOME extension in the system's folder, the launcher and the apt source.
+  [[ -d $deb/usr/lib/popguy/gnome-extension/$uuid ]] || fail "the publish folder has no gnome-extension/$uuid"
+  mv "$deb/usr/lib/popguy/gnome-extension/$uuid" "$deb/usr/share/gnome-shell/extensions/"
+  rmdir "$deb/usr/lib/popguy/gnome-extension"
+  install "$src/linux/packaging/deb/popguy" "$deb/usr/bin/popguy"
+  ln -s ../lib/popguy/popguy-edit "$deb/usr/bin/popguy-edit"
+  # Its apt source and keyring as conffiles: dpkg keeps a user's edit, "Enabled: no" or deletion; a purge removes them.
+  install -D -m 644 "$src/linux/packaging/deb/popguy.sources" "$deb/etc/apt/sources.list.d/popguy.sources"
+  install -D -m 644 "$src/linux/packaging/deb/popguy-archive-keyring.pgp" "$deb/etc/apt/keyrings/popguy-archive-keyring.pgp"
+  printf '%s\n' "${conffiles[@]}" >"$deb/DEBIAN/conffiles"
+
+  # The AppImage: AppRun, the desktop file and the icon at its root, the bundled tesseract.
+  install "$src/linux/packaging/AppRun" "$appdir/AppRun"
+  sed -i 's/^Exec=.*/Exec=AppRun %u/' "$appdir/usr/share/applications/$id.desktop"
+  cp "$appdir/usr/share/applications/$id.desktop" "$appdir/"
+  cp "$icons/256.png" "$appdir/$id.png"
+  cp "$icons/256.png" "$appdir/.DirIcon"
+  bundle_tesseract "$appdir"
+
+  for tree in "$appdir" "$deb"; do
+    find "$tree" -type d -exec chmod 755 {} +
+    find "$tree" -type f -exec chmod 644 {} +
+    for f in AppRun usr/bin/PopGuy usr/bin/popguy-edit usr/bin/createdump usr/bin/tesseract usr/bin/popguy \
+      usr/lib/popguy/PopGuy usr/lib/popguy/popguy-edit usr/lib/popguy/createdump; do
+      [[ ! -f $tree/$f ]] || chmod 755 "$tree/$f"
+    done
+    desktop-file-validate "$tree/usr/share/applications/$id.desktop"
+    appstreamcli validate --no-net "$tree/usr/share/metainfo/$id.metainfo.xml"
+  done
+  [[ -z "$(find "$appdir" -name 'libwayland*')" ]] || fail "libwayland must come from the system"
+
+  # The .deb.
+  sed -e "s/@VERSION@/$VERSION/" -e "s/@ARCH@/$ARCH/" -e "s/@INSTALLED_SIZE@/$(du -sk --exclude=DEBIAN "$deb" | cut -f1)/" \
+    "$src/linux/packaging/deb/control.in" >"$deb/DEBIAN/control"
+  cd "$work"
+  dpkg-deb --build --root-owner-group deb "$DEB"
+  dpkg-deb -I "$DEB"
+  list="$(dpkg-deb -c "$DEB")"
+  [[ "$(awk '{ print $2 }' <<<"$list" | sort -u)" == root/root ]] || fail "$DEB has files not owned by root"
+  [[ "$(dpkg-deb -I "$DEB" conffiles)" == "$(printf '%s\n' "${conffiles[@]}")" ]] || fail "$DEB conffiles are not ${conffiles[*]}"
+  for f in "${want[@]}"; do
+    awk -v p="./$f" '$6 == p || $6 == p "/" { found = 1 } END { exit !found }' <<<"$list" || fail "$DEB lists no $f"
+  done
+  for f in "${conffiles[@]}"; do
+    awk -v f=".$f" '$1 == "-rw-r--r--" && $2 == "root/root" && $6 == f { found = 1 } END { exit !found }' <<<"$list" ||
+      fail "$DEB lacks $f as -rw-r--r-- root/root"
+  done
+  awk '$6 == "./usr/lib/popguy/popguy-edit" && $1 ~ /^-..x/ { found = 1 } END { exit !found }' <<<"$list" ||
+    fail "/usr/lib/popguy/popguy-edit is not executable in $DEB"
+  ! grep -q 'tesseract' <<<"$list" || fail "$DEB bundles tesseract"
+
+  # The AppImage.
+  fetch_pinned "$APPIMAGETOOL_SHA256" "$APPIMAGETOOL_RELEASE/appimagetool-$APPIMAGE_ARCH.AppImage" "$tool"
+  fetch_pinned "$APPIMAGE_RUNTIME_SHA256" "$APPIMAGE_RUNTIME_RELEASE/runtime-$APPIMAGE_ARCH" "$runtime"
+  install "$tool" "$work/appimagetool"
+  clear_appimage_magic "$work/appimagetool"
+  # No FUSE in the VM. appstreamcli ran above: appimagetool looks only for *.appdata.xml.
+  ARCH="$APPIMAGE_ARCH" APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool --no-appstream --runtime-file "$runtime" AppDir "$APPIMAGE"
+  [[ "$(od -An -tx1 -j8 -N3 "$APPIMAGE" | tr -d ' \n')" == 414902 ]] || fail "$APPIMAGE has lost its AppImage magic"
+  grep -q "$FILE_ARCH" <<<"$(file -b "$APPIMAGE")" || fail "$APPIMAGE is not $FILE_ARCH: $(file -b "$APPIMAGE")"
+
+  # Checks on the files as shipped: the AppImage extracted from a copy (the amd64 VM runs through Rosetta, which can't
+  # run a file with the AppImage magic, so only this copy loses it), and the .deb unpacked.
+  mkdir -p "$check/appimage" "$check/deb"
+  cp "$APPIMAGE" "$check/appimage/$APPIMAGE"
+  [[ $ARCH != amd64 ]] || clear_appimage_magic "$check/appimage/$APPIMAGE"
+  chmod +x "$check/appimage/$APPIMAGE"
+  (cd "$check/appimage" && "./$APPIMAGE" --appimage-extract >/dev/null)
+  dpkg-deb -x "$DEB" "$check/deb"
+  sq="$check/appimage/squashfs-root"
+  for f in "$sq/usr/bin/PopGuy" "$sq/usr/bin/tesseract" "$check/deb/usr/lib/popguy/PopGuy"; do
+    grep -q "$FILE_ARCH" <<<"$(file -b "$f")" || fail "$f is not $FILE_ARCH: $(file -b "$f")"
+  done
+  for f in "$sq/usr/bin/popguy-edit" "$check/deb/usr/lib/popguy/popguy-edit"; do
+    [[ -x $f ]] || fail "$f is not executable"
+    rc=0
+    out="$("$f" 2>&1)" || rc=$?
+    [[ $rc -eq 2 && -n $out ]] || fail "$f with no argument exited $rc, not 2 with its usage line: $out"
+    echo "${f#"$check"/}: $out"
+  done
+  [[ -L $check/deb/usr/bin/popguy-edit && "$(readlink "$check/deb/usr/bin/popguy-edit")" == ../lib/popguy/popguy-edit ]] ||
+    fail "usr/bin/popguy-edit is not a symlink to ../lib/popguy/popguy-edit"
+  # shellcheck disable=SC2016 # the literal rpath
+  [[ "$(patchelf --print-rpath "$sq/usr/bin/tesseract")" == '$ORIGIN/../lib' ]] ||
+    fail "tesseract has the rpath $(patchelf --print-rpath "$sq/usr/bin/tesseract")"
+  for f in "$sq"/usr/lib/*; do
+    # shellcheck disable=SC2016
+    [[ "$(patchelf --print-rpath "$f")" == '$ORIGIN' ]] || fail "${f##*/} has the rpath $(patchelf --print-rpath "$f")"
+  done
+  list="$(ldd "$sq/usr/bin/tesseract")"
+  ! grep -q 'not found' <<<"$list" || fail "tesseract has unresolved libraries: $(grep 'not found' <<<"$list")"
+  for s in libtesseract liblept; do
+    # ldd prints the rpath as written ($ORIGIN/../lib), so the path is normalised before the comparison.
+    got="$(sed -nE "s/^[[:space:]]*${s}[^ ]* => ([^ ]+) .*/\1/p" <<<"$list" | head -n 1)"
+    [[ -n $got && "$(realpath -m "$got")" == "$sq"/usr/lib/* ]] || fail "ldd resolves $s outside $sq/usr/lib: $(grep "$s" <<<"$list")"
+  done
+  [[ "$(TESSDATA_PREFIX=$sq/usr/share/tesseract-ocr/tessdata "$sq/usr/bin/tesseract" --list-langs | grep -cx eng)" == 1 ]] ||
+    fail "the bundled tesseract does not list eng"
+  rm -rf "${check:?}"
+  ls -l "$work/$APPIMAGE" "$work/$DEB"
+}
+
+do_package() {
+  local f s icons="$OUT/incoming/icons-$ARCH" png="$OUT/incoming/AppIcon-$ARCH.png"
+  # The other arch's files stay and may be from an older run, so one arch never leaves checksums: only "all" writes them.
+  mkdir -p "$RELEASE_DIR"
+  (cd "$RELEASE_DIR" && rm -f -- "$APPIMAGE" "$DEB" SHA256SUMS-linux.txt)
+  # A commit's files have its time, which can be older than the output of a later development build: MSBuild would then
+  # take that output, made from other sources, as up to date.
+  [[ -z $COMMIT ]] || do_clean
+  do_sync
+  # The hicolor icons, scaled here (sips) so the VM needs no image tool.
+  rm -rf -- "${icons:?}"
+  mkdir -p "$icons"
+  if [[ -n $COMMIT ]]; then git -C "$TOP" show "$COMMIT:$ICON_SOURCE" >"$png"; else cp "$TOP/$ICON_SOURCE" "$png"; fi
+  for s in "${ICON_SIZES[@]}"; do
+    sips -z "$s" "$s" "$png" --out "$icons/$s.png" >/dev/null
+  done
+  (cd "$icons" && COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf "$OUT/incoming/icons-$ARCH.tar" ./*.png)
+  vmpal cp "$OUT/incoming/icons-$ARCH.tar" "$VM:$ROOT/incoming/icons.tar" >/dev/null
+  vm_root "rm -rf $ROOT/incoming/icons
+mkdir -p $ROOT/incoming/icons
+tar --warning=no-unknown-keyword -xf $ROOT/incoming/icons.tar -C $ROOT/incoming/icons
+chown -R $BUILD_USER:$BUILD_USER $ROOT/incoming"
+  vm_build "$NOT_ROOT
+$(publish_script "-p:PopGuyVersion=$VERSION")"
+  vm_build "$NOT_ROOT
+$(declare -p ROOT RID ARCH CONFIG VERSION APPIMAGE DEB APPIMAGE_ARCH FILE_ARCH ICON_SIZES APPIMAGETOOL_RELEASE \
+    APPIMAGETOOL_SHA256 APPIMAGE_RUNTIME_RELEASE APPIMAGE_RUNTIME_SHA256)
+$(declare -f fetch_pinned clear_appimage_magic bundle_tesseract package_in_vm)
+package_in_vm"
+  for f in "$APPIMAGE" "$DEB"; do
+    vmpal cp "$VM:$ROOT/publish/package/$f" "$RELEASE_DIR/$f" >/dev/null
+  done
+  # The published AppImage keeps its AppImage magic (bytes 8 to 10); only the in-VM copy loses it for Rosetta.
+  [[ "$(od -An -tx1 -j8 -N3 "$RELEASE_DIR/$APPIMAGE" | tr -d ' \n')" == 414902 ]] ||
+    { echo "package: $RELEASE_DIR/$APPIMAGE has no AppImage magic" >&2; exit 1; }
+  echo "$RELEASE_DIR"
 }
 
 do_smoke() {
@@ -408,4 +727,5 @@ case "$MODE" in
   smoke) do_smoke ;;
   spike) do_spike ;;
   clean) do_clean ;;
+  package) do_package ;;
 esac

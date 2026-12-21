@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PopGuy
+Comment=AI actions for the text you select, in any app
+Exec=/usr/bin/popguy %u
+Icon=dinh.thi.PopGuy
+Terminal=false
+StartupWMClass=PopGuy
+Categories=Utility;

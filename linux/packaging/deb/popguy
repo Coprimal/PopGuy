@@ -1,0 +1,3 @@
+#!/bin/sh
+# /usr/bin/popguy of the .deb.
+exec /usr/lib/popguy/PopGuy "$@"

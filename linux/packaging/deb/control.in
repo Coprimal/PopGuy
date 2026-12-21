@@ -1,0 +1,15 @@
+Package: popguy
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: Coprimal <Coprimal@users.noreply.github.com>
+Installed-Size: @INSTALLED_SIZE@
+Section: utils
+Priority: optional
+Homepage: https://popguy.coprimal.dev
+Depends: at-spi2-core, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, libc6 (>= 2.35), libespeak-ng1, espeak-ng-data, libexpat1, libfontconfig1, libfreetype6, libgcc-s1, libgl1, libglib2.0-0t64 | libglib2.0-0, libgomp1, libicu78 | libicu74 | libicu70, libpng16-16, libsecret-1-0, libssl3t64 | libssl3, libstdc++6, libuuid1, libx11-6, libxcursor1, libxext6, libxfixes3, libxi6, libxrandr2, libxrender1, libxres1, libxtst6, tesseract-ocr, tesseract-ocr-eng, zlib1g
+Recommends: gnome-shell-extension-appindicator, libgl1-mesa-dri, xdg-desktop-portal-gnome
+Description: AI actions for the text you select, in any app
+ PopGuy shows a floating toolbar next to the text you select and runs
+ AI-powered actions on it: improve, translate or your own custom actions,
+ with the local or cloud provider of your choice. The result is copied or
+ pasted back into the app it came from.

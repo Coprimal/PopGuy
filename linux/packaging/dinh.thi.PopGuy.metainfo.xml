@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dinh.thi.PopGuy</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-only</project_license>
+  <name>PopGuy</name>
+  <summary>AI actions for the text you select, in any app</summary>
+  <description>
+    <p>PopGuy shows a small floating toolbar next to the text you select in any application, with AI-powered actions you can run on it.</p>
+    <ul>
+      <li>Improve, translate or rewrite the selection with the AI or translation provider of your choice, local or cloud.</li>
+      <li>Add your own custom actions.</li>
+      <li>Copy the result or paste it back into the app it came from.</li>
+      <li>Your API keys stay in the system keyring.</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">dinh.thi.PopGuy.desktop</launchable>
+  <provides>
+    <binary>popguy</binary>
+  </provides>
+  <url type="homepage">https://popguy.coprimal.dev</url>
+  <developer id="dev.coprimal">
+    <name>Coprimal</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="1.5.5" date="2026-12-20" />
+  </releases>
+</component>
