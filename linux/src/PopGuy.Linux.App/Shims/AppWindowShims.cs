@@ -50,6 +50,25 @@ namespace PopGuy.Shims
             return xid != 0 ? xid : unchecked((nint)(PseudoBit | (long)id.Value));
         }
 
+        /// <summary>The XID of the registered window whose content is in <paramref name="root"/>; 0 when none is.</summary>
+        public static nint XidOf(XamlRoot? root)
+        {
+            if (root is null) return 0;
+            ulong? id = null;
+            lock (Gate)
+            {
+                foreach (var (key, weak) in Windows)
+                {
+                    if (weak.TryGetTarget(out var window) && window.Content?.XamlRoot == root)
+                    {
+                        id = key;
+                        break;
+                    }
+                }
+            }
+            return id is { } value ? Resolve(new WindowId { Value = value }) : 0;
+        }
+
         private static nint ResolveHandle(nint handle) =>
             ((long)handle & PseudoBit) == 0 ? handle : Resolve(new WindowId { Value = unchecked((ulong)((long)handle & ~PseudoBit)) });
 

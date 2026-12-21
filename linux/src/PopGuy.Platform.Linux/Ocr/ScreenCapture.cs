@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using PopGuy.Linux.Core.Session;
 using PopGuy.Platform.Interop;
 using PopGuy.Platform.Session;
 using Windows.Graphics.Imaging;
@@ -57,6 +58,27 @@ public static class ScreenCapture
     }
 
     /// <summary>
+    /// On GNOME Wayland, asks for the screenshot permission now, by taking one portal screenshot and deleting it. GNOME
+    /// shows the portal's access dialog only while the asking app has the focus, which a hotkey or tray capture never
+    /// has: call it while a PopGuy window is focused (turning OCR on in Settings). Once allowed, GNOME remembers it. Does
+    /// nothing elsewhere; runs off the calling thread and never throws.
+    /// </summary>
+    public static void RequestPermission()
+    {
+        if (!OperatingSystem.IsLinux() || LinuxSession.Kind != SessionKind.GnomeWayland) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                if (await Portal.ScreenshotAsync(CancellationToken.None).ConfigureAwait(false) is { } path) File.Delete(path);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        });
+    }
+
+    /// <summary>
     /// The pixels of each of <paramref name="rectsPx"/> (relative to the top-left of <paramref name="source"/>, a BGRA8
     /// bitmap such as <see cref="Capture"/>'s) as new bitmaps the caller disposes, in the same order. Only the part of a
     /// rect inside the source is copied; null for a rect whose part is empty, every one null when the source is not BGRA8.
@@ -71,9 +93,10 @@ public static class ScreenCapture
             var sourceStride = source.PixelWidth * 4;
             // Uno does not implement SoftwareBitmap.CopyToBuffer: the pixels come from the copy kept at creation.
             if (!Pixels.TryGetValue(source, out var pixels) || pixels.Length != checked(sourceStride * source.PixelHeight)) return crops;
+            var scale = Scales.TryGetValue(source, out var s) ? s : null;
             for (var i = 0; i < crops.Length; i++)
             {
-                var rect = Rectangle.Intersect(rectsPx[i], bounds);
+                var rect = Rectangle.Intersect(scale is null ? rectsPx[i] : scale.Apply(rectsPx[i]), bounds);
                 if (rect.Width <= 0 || rect.Height <= 0) continue;
                 var stride = rect.Width * 4;
                 var cropped = new byte[checked(stride * rect.Height)];
@@ -92,6 +115,23 @@ public static class ScreenCapture
 
     /// <summary>The BGRA8 pixels of every bitmap made here, for <see cref="Crop"/> (Uno cannot read them back); freed with the bitmap.</summary>
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareBitmap, byte[]> Pixels = new();
+
+    /// <summary>
+    /// Image pixels per X pixel of a bitmap whose pixels are not X pixels: the portal screenshot is in physical pixels,
+    /// the X root is not under a fractional scale (XWayland native scaling). <see cref="Crop"/> maps its rects with it.
+    /// </summary>
+    internal sealed record PixelScale(double X, double Y)
+    {
+        /// <summary><paramref name="rectPx"/> (X pixels) in image pixels, grown outward to whole pixels.</summary>
+        public Rectangle Apply(Rectangle rectPx) => Rectangle.FromLTRB(
+            (int)Math.Floor(rectPx.Left * X), (int)Math.Floor(rectPx.Top * Y),
+            (int)Math.Ceiling(rectPx.Right * X), (int)Math.Ceiling(rectPx.Bottom * Y));
+    }
+
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<SoftwareBitmap, PixelScale> Scales = new();
+
+    /// <summary>Records that <paramref name="bitmap"/> holds <paramref name="scale"/> image pixels per X pixel (see <see cref="Crop"/>).</summary>
+    internal static void SetScale(SoftwareBitmap bitmap, PixelScale scale) => Scales.AddOrUpdate(bitmap, scale);
 
     /// <summary>The BGRA8 pixels kept for a bitmap made here (null for any other bitmap).</summary>
     internal static byte[]? PixelsOf(SoftwareBitmap bitmap) => Pixels.TryGetValue(bitmap, out var pixels) ? pixels : null;

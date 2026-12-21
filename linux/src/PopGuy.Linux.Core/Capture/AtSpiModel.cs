@@ -73,6 +73,12 @@ public static class AtSpiModel
     }
 
     /// <summary>
+    /// Whether a Text interface's text stands in for child objects (U+FFFC, the embedded-object character): a browser
+    /// document reports each paragraph or link inside it that way, so the text is not what the user selected.
+    /// </summary>
+    public static bool HasEmbeddedObjects(string? text) => text?.Contains('\uFFFC') == true;
+
+    /// <summary>
     /// An application's text made safe to hand on: control characters other than new line and tab are dropped (an
     /// embedded NUL or escape must not reach a provider or the paste), line breaks become "\n", and the result is cut
     /// to <paramref name="maxLength"/> UTF-16 units without splitting a surrogate pair.

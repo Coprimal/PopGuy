@@ -79,8 +79,12 @@ namespace Windows.Storage.Pickers
         public IAsyncOperation<StorageFile?> PickSaveFileAsync() => Task.Run(async () =>
         {
             var name = SuggestedFileName;
-            if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(DefaultFileExtension) && Path.GetExtension(name).Length == 0)
-                name += DefaultFileExtension;
+            // As WinRT: without a default extension, the first file type's first extension names the file.
+            var extension = !string.IsNullOrEmpty(DefaultFileExtension)
+                ? DefaultFileExtension
+                : FileTypeChoices.Values.FirstOrDefault()?.FirstOrDefault();
+            if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(extension) && Path.GetExtension(name).Length == 0)
+                name += extension;
             var filters = FileTypeChoices.Select(c => (c.Key, PopGuy.Shims.PortalPickers.OneFilter(c.Value) is [var f] ? f.Globs : []))
                 .Where(c => c.Item2.Length > 0).ToList();
             var paths = await PopGuy.Shims.PortalPickers.ChooseAsync(true, false, false, CommitButtonText, name, filters,

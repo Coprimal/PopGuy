@@ -42,6 +42,9 @@ internal static class CommandInstaller
 
     private static string UserBin => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin");
 
+    /// <summary>The .deb's command: the package owns it, so the page offers no Remove (Linux-only; read by the shared page under HAS_UNO).</summary>
+    internal static bool ManagedByPackage => OperatingSystem.IsLinux() && IsDeb;
+
     private static bool IsDeb =>
         Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory) == DebAppDirectory && File.Exists(DebCommand);
 

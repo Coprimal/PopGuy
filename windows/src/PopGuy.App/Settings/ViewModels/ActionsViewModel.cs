@@ -250,7 +250,7 @@ internal sealed class ActionsViewModel
     {
         ActionIdentifierType.Builtin => Builtin(id.BuiltinKind!.Value).Title,
         ActionIdentifierType.Speak => "Speak",
-        ActionIdentifierType.Dictionary => "Dictionary",
+        ActionIdentifierType.Dictionary => "Look up",
         _ => Custom(settings, id)?.Title is { Length: > 0 } title ? title : "(untitled)",
     };
 

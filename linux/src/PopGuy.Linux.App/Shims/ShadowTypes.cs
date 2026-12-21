@@ -135,3 +135,31 @@ namespace Windows.ApplicationModel.DataTransfer
         }
     }
 }
+
+namespace Microsoft.UI.Xaml.Media.Imaging
+{
+    /// <summary>
+    /// SoftwareBitmapSource: Uno's constructor and SetBitmapAsync throw NotImplementedException, which broke the OCR overlay
+    /// and the toolbar's OCR thumbnail. This one shows the bitmap's kept BGRA pixels (bitmaps made by ScreenCapture) as a
+    /// PNG in a BitmapImage, and converts to it wherever an ImageSource is expected. Not a DependencyObject, so Uno's
+    /// bindable metadata does not list a second type of this name.
+    /// </summary>
+    public sealed class SoftwareBitmapSource : IDisposable
+    {
+        private readonly BitmapImage _image = new();
+
+        public async Task SetBitmapAsync(global::Windows.Graphics.Imaging.SoftwareBitmap softwareBitmap)
+        {
+            var png = await Task.Run(() => global::PopGuy.Platform.Ocr.OcrRecognizer.EncodePng(softwareBitmap))
+                ?? throw new NotSupportedException("The bitmap's pixels are not available.");
+            using var stream = new MemoryStream(png);
+            await _image.SetSourceAsync(stream.AsRandomAccessStream());
+        }
+
+        public static implicit operator ImageSource?(SoftwareBitmapSource? source) => source?._image;
+
+        public void Dispose()
+        {
+        }
+    }
+}

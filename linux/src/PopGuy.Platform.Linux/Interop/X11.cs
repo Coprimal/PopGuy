@@ -563,6 +563,7 @@ internal static unsafe class X11
     [DllImport(LibX11, ExactSpelling = true)] public static extern int XSetInputFocus(nint display, nint window, int revertTo, nint time);
     [DllImport(LibX11, ExactSpelling = true)] public static extern int XGetInputFocus(nint display, out nint focus, out int revertTo);
     [DllImport(LibX11, ExactSpelling = true)] public static extern byte XKeysymToKeycode(nint display, nint keysym);
+    [DllImport(LibX11, ExactSpelling = true)] public static extern nint XkbKeycodeToKeysym(nint display, byte keycode, int group, int level);
     [DllImport(LibX11, ExactSpelling = true)] public static extern nint XStringToKeysym([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
     [DllImport(LibX11, ExactSpelling = true)] public static extern int XGrabKey(nint display, int keycode, uint modifiers, nint window, int ownerEvents, int pointerMode, int keyboardMode);
     [DllImport(LibX11, ExactSpelling = true)] public static extern int XUngrabKey(nint display, int keycode, uint modifiers, nint window);

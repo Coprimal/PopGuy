@@ -37,15 +37,20 @@ public class KeySymMapTests
     [InlineData(0x70u, 0xFFBEu)]
     [InlineData(0x2Eu, 0xFFFFu)]
     [InlineData(0x60u, 0xFFB0u)]
+    [InlineData(0xBAu, 0x3Bu)] // VK_OEM_1: the emoji picker's default Ctrl+;
+    [InlineData(0xDEu, 0x27u)]
     public void KeysymRoundTrips(uint vk, uint keysym)
     {
         Assert.Equal(keysym, KeySymMap.ToKeysym(vk));
         Assert.Equal(vk, KeySymMap.FromKeysym(keysym));
     }
 
+    [Fact]
+    public void EmojiDefaultShortcutHasAnAccelerator() =>
+        Assert.Equal("<Control>semicolon", KeySymMap.ToAccelerator(Ctrl, 0xBA));
+
     [Theory]
-    [InlineData(0xBAu)] // VK_OEM_1: another character on each layout
-    [InlineData(0xBCu)]
+    [InlineData(0xE2u)] // VK_OEM_102: no US key
     [InlineData(0u)]
     [InlineData(0xFFFFFFFFu)]
     public void UnmappableKeysAreNull(uint vk)
@@ -64,14 +69,13 @@ public class KeySymMapTests
     [InlineData("<Control><Control>i")]
     [InlineData("<Hyper>i")]
     [InlineData("<Control>I")]
-    [InlineData("<Control>semicolon")]
+    [InlineData("<Control>Semicolon")]
     [InlineData("<Control>i<Alt>")]
     [InlineData("<Control")]
     public void OddAcceleratorsDoNotParse(string text)
     {
         Assert.False(KeySymMap.TryParseAccelerator(text, out var modifiers, out var vk));
         Assert.Equal((ShortcutModifiers.None, 0u), (modifiers, vk));
-        Assert.Null(KeySymMap.FromKeysym(0x3B)); // ';'
     }
 
     [Theory]

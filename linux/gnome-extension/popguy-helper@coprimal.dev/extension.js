@@ -32,7 +32,8 @@
 //                                                               GetFocusedWindow: {"window":<window>|null}
 //                                                               ReadPrimary: {"text"} (at most 10240 UTF-8 bytes)
 //                                                                 or {"tooLarge":true} (no text key)
-//                                                               SendKeys: {}
+//                                                               SendKeys: {} once sent (after any held modifier is
+//                                                                 released; still held after 1 s: "Failed", nothing sent)
 //   {"id":<id>|null,"error":"BadRequest"|"UnknownMethod"|"KeyNotAllowed"|"Failed"}
 //   {"signal":"ButtonPressed"|"ButtonReleased","button":"left"|"right"|"middle","x","y","t"}
 //   {"signal":"PrimaryOwnerChanged"|"ClipboardOwnerChanged","hasOwner":<bool>,"buttonDown":<bool>,"t"}
@@ -75,6 +76,14 @@ const BUTTONS = [
     ['middle', Clutter.ModifierType.BUTTON3_MASK],
 ];
 const BUTTONS_MASK = BUTTONS.reduce((all, [, mask]) => all | mask, 0);
+
+// Modifiers the user may still hold from the hotkey that asked for the keys (Ctrl+Alt+Shift+P): sent on top of them,
+// the virtual Ctrl+C would arrive as Ctrl+Alt+Shift+C. Lock and NumLock (MOD2) are not held keys and are ignored.
+const HELD_MODIFIERS = Clutter.ModifierType.SHIFT_MASK | Clutter.ModifierType.CONTROL_MASK |
+    Clutter.ModifierType.MOD1_MASK | Clutter.ModifierType.MOD4_MASK | Clutter.ModifierType.SUPER_MASK |
+    Clutter.ModifierType.HYPER_MASK | Clutter.ModifierType.META_MASK;
+const RELEASE_POLL_MS = 10;
+const RELEASE_WAIT_MS = 1000; // then the keys are not sent and the request fails
 
 // The whole key allowlist: modifiers first, then the key. Nothing else can be sent, whatever the request says.
 const KEYS = new Map([
@@ -429,8 +438,7 @@ export default class PopGuyHelper extends Extension {
                     client.send({id, error: 'KeyNotAllowed'});
                     break;
                 }
-                this._sendKeys(KEYS.get(req.key));
-                reply({});
+                this._sendKeysWhenReleased(client, id, KEYS.get(req.key), reply);
                 break;
             default:
                 client.send({id, error: 'UnknownMethod'});
@@ -460,6 +468,46 @@ export default class PopGuyHelper extends Extension {
                 client.send({id, result: {tooLarge: true}, t});
             else
                 client.send({id, result: {text: value}, t});
+        });
+    }
+
+    // Sends the keys once no modifier is held (at once when none is), then replies. Still held after RELEASE_WAIT_MS:
+    // nothing is sent and the request fails. One wait at a time; it ends with the client (_stopEvents).
+    _sendKeysWhenReleased(client, id, keyvals, reply) {
+        const send = () => {
+            try {
+                this._sendKeys(keyvals);
+                reply({});
+            } catch (e) {
+                console.error(`${LOG} SendKeys: ${e.message}`);
+                client.send({id, error: 'Failed'});
+            }
+        };
+        if ((global.get_pointer()[2] & HELD_MODIFIERS) === 0) {
+            send();
+            return;
+        }
+        if (this._releaseWaitId) {
+            client.send({id, error: 'Failed'});
+            return;
+        }
+        const deadline = GLib.get_monotonic_time() + RELEASE_WAIT_MS * 1000;
+        this._releaseWaitId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, RELEASE_POLL_MS, () => {
+            if (client !== this._client) {
+                this._releaseWaitId = 0;
+                return GLib.SOURCE_REMOVE;
+            }
+            if ((global.get_pointer()[2] & HELD_MODIFIERS) === 0) {
+                this._releaseWaitId = 0;
+                send();
+                return GLib.SOURCE_REMOVE;
+            }
+            if (GLib.get_monotonic_time() >= deadline) {
+                this._releaseWaitId = 0;
+                client.send({id, error: 'Failed'});
+                return GLib.SOURCE_REMOVE;
+            }
+            return GLib.SOURCE_CONTINUE;
         });
     }
 
@@ -499,6 +547,10 @@ export default class PopGuyHelper extends Extension {
     }
 
     _stopEvents() {
+        if (this._releaseWaitId) {
+            GLib.source_remove(this._releaseWaitId);
+            this._releaseWaitId = 0;
+        }
         if (this._pollId) {
             GLib.source_remove(this._pollId);
             this._pollId = 0;

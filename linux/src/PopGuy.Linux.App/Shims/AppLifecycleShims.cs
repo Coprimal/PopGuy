@@ -205,7 +205,10 @@ namespace PopGuy.Linux
         private static void WriteDesktopFile(string appImage)
         {
             var content = "[Desktop Entry]\nType=Application\nName=PopGuy\n"
-                + $"Exec={DesktopExec.Quote(appImage)}\nIcon=dinh.thi.PopGuy\nTerminal=false\nNoDisplay=true\n";
+                + $"Exec={DesktopExec.Quote(appImage)}\nIcon=dinh.thi.PopGuy\nTerminal=false\nNoDisplay=true\n"
+                // GNOME ties PopGuy's windows (WM_CLASS PopGuy) to this app id only through this key; without it the
+                // portals' "focused app" check fails and the Screenshot access dialog is refused (OCR on Wayland).
+                + "StartupWMClass=PopGuy\n";
             var dir = Path.Combine(DataHome(), "applications");
             var file = Path.Combine(dir, AppId + ".desktop");
             if (File.Exists(file) && File.ReadAllText(file) == content) return;

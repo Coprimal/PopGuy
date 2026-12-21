@@ -8,7 +8,7 @@ namespace PopGuy.Linux
     {
         /// <summary>
         /// The Linux entry point (the Windows one is not linked: Velopack, AppInstance and WinRT start-up are Windows-only;
-        /// the single-instance check arrives with 12.3). The App reads the command line through
+        /// single instance goes over the session bus, see the AppInstance shim). The App reads the command line through
         /// <c>Environment.GetCommandLineArgs</c>, as on Windows, so the arguments reach it without being handed over.
         /// </summary>
         [STAThread]
@@ -26,18 +26,62 @@ namespace PopGuy.Linux
             {
                 // A relaunch after an update (--wait-pid <pid>) first waits up to 10 s for the old process to exit, so this
                 // process, not the old one, owns the bus name.
-                if (PopGuy.Linux.Core.Update.UpdateInstall.ParseWaitPid(Environment.GetCommandLineArgs(), Environment.ProcessId)
-                    is { } previous)
-                    PopGuy.Linux.Core.Update.UpdateInstall.WaitForExit(previous, TimeSpan.FromSeconds(10));
-                _ = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("PopGuy");
+                // It never redirects: the old process is quitting, so handing over to it would leave no PopGuy running.
+                var previous = PopGuy.Linux.Core.Update.UpdateInstall.ParseWaitPid(
+                    Environment.GetCommandLineArgs(), Environment.ProcessId);
+                if (previous is { } pid)
+                    PopGuy.Linux.Core.Update.UpdateInstall.WaitForExit(pid, TimeSpan.FromSeconds(10));
+                var owner = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("PopGuy");
+                if (!owner.IsCurrent && previous is null && !IsHarnessRun(args))
+                {
+                    RedirectTo(owner);
+                    return;
+                }
+                if (owner.IsCurrent) owner.Activated += (_, _) => _app?.OnRelaunched();
                 _ = PopGuy.Linux.DesktopRegistration.RegisterAsync();
                 _ = Task.Run(PopGuy.Composer.CommandInstaller.RefreshIfInstalled);
             }
             var host = UnoPlatformHostBuilder.Create()
-                .App(() => smoke ? new SmokeApp() : new PopGuy.App())
+                .App(() => _app = smoke ? new SmokeApp() : new PopGuy.App())
                 .UseX11()
                 .Build();
             host.Run();
+        }
+
+        /// <summary>How long a second launch waits for the running instance to take its activation (Windows' value).</summary>
+        private static readonly TimeSpan RedirectTimeout = TimeSpan.FromSeconds(5);
+
+        /// <summary>The application, for later launches (their activation arrives on a thread-pool thread).</summary>
+        private static volatile PopGuy.App? _app;
+
+        /// <summary>
+        /// A later launch hands its arguments to the running instance (which brings Settings to the front) and exits,
+        /// also when the hand-over fails: a second resident PopGuy would double every hotkey and selection hook.
+        /// </summary>
+        private static void RedirectTo(Microsoft.Windows.AppLifecycle.AppInstance owner)
+        {
+            var activation = Microsoft.Windows.AppLifecycle.AppInstance.GetCurrent().GetActivatedEventArgs();
+            try
+            {
+                Task.Run(() => owner.RedirectActivationToAsync(activation).AsTask()).Wait(RedirectTimeout);
+            }
+            catch (AggregateException)
+            {
+                // The running instance did not take it: exit anyway.
+            }
+        }
+
+        /// <summary>
+        /// DEBUG harness runs (any argument starting with "--", as on Windows) keep running beside the resident instance:
+        /// an <c>--import-key</c> that redirected would exit without importing. They still own the bus name when it is free.
+        /// </summary>
+        private static bool IsHarnessRun(string[] args)
+        {
+#if DEBUG
+            return args.Any(a => a.StartsWith("--", StringComparison.Ordinal));
+#else
+            return false;
+#endif
         }
     }
 

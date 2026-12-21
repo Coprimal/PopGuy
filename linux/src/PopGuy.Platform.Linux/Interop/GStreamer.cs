@@ -66,19 +66,47 @@ internal static unsafe class GStreamer
         finally { Marshal.FreeCoTaskMem(p); }
     }
 
-    /// <summary>Sets the playbin uri through its GstURIHandler interface (non-variadic, unlike g_object_set).</summary>
+    /// <summary>
+    /// Sets the playbin's <c>uri</c> property through a string GValue (non-variadic, unlike g_object_set). playbin is not a
+    /// GstURIHandler: gst_uri_handler_set_uri on it fails its type check and returns FALSE, so no audio ever played.
+    /// </summary>
     public static bool SetUri(nint element, string uri)
     {
-        var p = Marshal.StringToCoTaskMemUTF8(uri);
+        var name = Marshal.StringToCoTaskMemUTF8("uri");
+        var value = Marshal.StringToCoTaskMemUTF8(uri);
+        // A GValue is a GType plus two 8-byte data words; zeroed before g_value_init.
+        var gvalue = stackalloc byte[24];
+        new Span<byte>(gvalue, 24).Clear();
         try
         {
-            var ok = UriHandlerSetUri(element, p, out var err);
-            if (err != 0)
-                GClearError(ref err);
-            return ok != 0;
+            if (GValueInit(gvalue, GTypeString) == 0)
+                return false;
+            GValueSetString(gvalue, value);
+            GObjectSetProperty(element, name, gvalue);
+            GValueUnset(gvalue);
+            return true;
         }
-        finally { Marshal.FreeCoTaskMem(p); }
+        finally
+        {
+            Marshal.FreeCoTaskMem(name);
+            Marshal.FreeCoTaskMem(value);
+        }
     }
+
+    /// <summary>G_TYPE_STRING: fundamental type 16, shifted by G_TYPE_FUNDAMENTAL_SHIFT (2).</summary>
+    private const nint GTypeString = 16 << 2;
+
+    [DllImport(GObjectLib, EntryPoint = "g_value_init")]
+    private static extern nint GValueInit(byte* value, nint gtype);
+
+    [DllImport(GObjectLib, EntryPoint = "g_value_set_string")]
+    private static extern void GValueSetString(byte* value, nint text);
+
+    [DllImport(GObjectLib, EntryPoint = "g_value_unset")]
+    private static extern void GValueUnset(byte* value);
+
+    [DllImport(GObjectLib, EntryPoint = "g_object_set_property")]
+    private static extern void GObjectSetProperty(nint obj, nint propertyName, byte* value);
 
     private static void GClearError(ref nint err)
     {
@@ -90,9 +118,6 @@ internal static unsafe class GStreamer
 
     [DllImport(Lib, EntryPoint = "gst_element_factory_make")]
     private static extern nint ElementFactoryMake(nint factory, nint name);
-
-    [DllImport(Lib, EntryPoint = "gst_uri_handler_set_uri")]
-    private static extern int UriHandlerSetUri(nint handler, nint uri, out nint error);
 
     [DllImport(Lib, EntryPoint = "gst_element_set_state")]
     public static extern int SetState(nint element, int state);

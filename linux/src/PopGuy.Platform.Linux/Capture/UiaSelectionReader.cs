@@ -177,6 +177,7 @@ public static class UiaSelectionReader
 
         var read = await AtSpi.ReadSelectionAsync(element, ct).ConfigureAwait(false);
         if (read is null) return UiaSelection.Failed with { FocusedElementHint = hint };
+        if (read.HasEmbeddedObjects) return UiaSelection.Unavailable with { FocusedElementHint = hint };
         var text = string.Join("\n", read.Texts);
         return string.IsNullOrWhiteSpace(text)
             ? new UiaSelection(UiaCaptureStatus.Empty, "", element.IsEditable, read.Rects, hint)

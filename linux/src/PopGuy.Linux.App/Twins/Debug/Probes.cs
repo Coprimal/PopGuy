@@ -505,9 +505,11 @@ namespace PopGuy.Debug
                     Emit("mouseUp", note: $"injected {mouse.Injected}, clicks {mouse.ClickCount}");
                 }
             };
-            using var cts = new CancellationTokenSource();
-            var tail = Task.Run(() => TailLog(logPath, cts.Token));
-            var watch = Task.Run(() => WatchToolbar(toolbar, controller, cts.Token));
+            // Not disposed here: Run returns at once and the tasks run until the timer cancels them.
+            var cts = new CancellationTokenSource();
+            var token = cts.Token;
+            var tail = Task.Run(() => TailLog(logPath, token));
+            var watch = Task.Run(() => WatchToolbar(toolbar, controller, token));
 
             var timer = dispatcher.CreateTimer();
             timer.Interval = TimeSpan.FromSeconds(seconds);
@@ -517,6 +519,7 @@ namespace PopGuy.Debug
                 X11Backend.DebugMouseObserver = null;
                 cts.Cancel();
                 Task.WaitAll([tail, watch], TimeSpan.FromSeconds(2));
+                cts.Dispose();
                 Emit("end", note: $"leftUps {Volatile.Read(ref _upsSeen)}, injected {Volatile.Read(ref _injectedUps)}");
                 Environment.ExitCode = 0;
                 exit();
@@ -555,8 +558,10 @@ namespace PopGuy.Debug
                 var mapped = false;
                 while (!ct.IsCancellationRequested)
                 {
+                    // Under XWayland a hidden toolbar stays mapped, moved off-screen (X11Windows.Hide): shown = mapped and not hidden.
                     var viewable = XGetWindowAttributes(display, xid, attributes) != 0
-                        && BitConverter.ToInt32(attributes, MapStateOffset) == ViewableMapState;
+                        && BitConverter.ToInt32(attributes, MapStateOffset) == ViewableMapState
+                        && !X11Windows.IsHidden(xid);
                     if (viewable && !mapped) OnMapped(hwnd, controller);
                     mapped = viewable;
                     Thread.Sleep(PollMs);

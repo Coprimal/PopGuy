@@ -225,7 +225,7 @@ public static class OcrRecognizer
     private static byte[]? PixelsOf(SoftwareBitmap bitmap) => ScreenCapture.PixelsOf(bitmap);
 
     /// <summary>An 8-bit RGB PNG of <paramref name="bitmap"/>; null when its pixels are not held or do not match its size.</summary>
-    private static byte[]? EncodePng(SoftwareBitmap bitmap)
+    internal static byte[]? EncodePng(SoftwareBitmap bitmap)
     {
         var (width, height) = (bitmap.PixelWidth, bitmap.PixelHeight);
         var bgra = PixelsOf(bitmap);

@@ -399,9 +399,16 @@ public sealed partial class CustomActionEditPanel : UserControl
     {
         var editor = MultiLine(_draft.ScriptSource, "", "Shell Script", 120, monospace: true);
         editor.TextChanged += (_, _) => Changed(a => a with { ScriptSource = editor.Text });
+#if HAS_UNO
+        // Linux scripts never get a shell key: only an imported script whose source is untouched may be a macOS one.
+        var zshNote = CautionLine(PopClipAdapter.WrittenForZshNote);
+        _updates.Add(() => zshNote.Visibility = Shown(
+            _original is { IsFromPlugin: true } && _original.ScriptSource == _draft.ScriptSource && _draft.Shell is null));
+#else
         // An imported macOS script keeps its zsh origin until its source is changed here.
         var zshNote = CautionLine(PopClipAdapter.WrittenForZshReason);
         _updates.Add(() => zshNote.Visibility = Shown(CustomActionEditing.ForSave(_original, _draft).Shell is null));
+#endif
         AddRow(VerticalCard(
             "Shell Script",
             CautionLine("Runs the shell script you write with your full user permissions. Only use scripts you trust."),

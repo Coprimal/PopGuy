@@ -7,9 +7,9 @@ namespace PopGuy.Linux.Core.Input;
 /// and as the GNOME/GTK accelerator string global shortcuts use (<c>&lt;Control&gt;&lt;Alt&gt;&lt;Shift&gt;i</c>), and back.
 /// Pure, no native calls; every method returns null or false for what it cannot map and never throws.
 /// <para>
-/// Only keys whose keysym does not depend on the keyboard layout are mapped: letters (lower case keysym), digits, F1-F24,
-/// the editing and navigation keys and the keypad. The punctuation (VK_OEM_*) keys are another character on each layout,
-/// so they are unmapped rather than bound to a key the user did not press.
+/// Letters (lower case keysym), digits, F1-F24, the editing and navigation keys and the keypad are mapped. The punctuation
+/// (VK_OEM_*) keys take the character of a US keyboard, as Windows labels them (VK_OEM_1 is <c>semicolon</c>), so the
+/// emoji picker's default Ctrl+; works; on another layout that character may sit on another key, like on Windows.
 /// </para>
 /// </summary>
 public static class KeySymMap
@@ -35,13 +35,17 @@ public static class KeySymMap
         (0x2E, 0xFFFF, "Delete"), (0x6A, 0xFFAA, "KP_Multiply"), (0x6B, 0xFFAB, "KP_Add"),
         (0x6D, 0xFFAD, "KP_Subtract"), (0x6E, 0xFFAE, "KP_Decimal"), (0x6F, 0xFFAF, "KP_Divide"),
         (0x91, 0xFF14, "Scroll_Lock"),
+        // VK_OEM_* as on a US keyboard.
+        (0xBA, 0x3B, "semicolon"), (0xBB, 0x3D, "equal"), (0xBC, 0x2C, "comma"), (0xBD, 0x2D, "minus"),
+        (0xBE, 0x2E, "period"), (0xBF, 0x2F, "slash"), (0xC0, 0x60, "grave"), (0xDB, 0x5B, "bracketleft"),
+        (0xDC, 0x5C, "backslash"), (0xDD, 0x5D, "bracketright"), (0xDE, 0x27, "apostrophe"),
     ];
 
     private static readonly Dictionary<uint, (uint Keysym, string Name)> ByVk = BuildByVk();
     private static readonly Dictionary<uint, uint> VkByKeysym = ByVk.ToDictionary(p => p.Value.Keysym, p => p.Key);
     private static readonly Dictionary<string, uint> VkByName = ByVk.ToDictionary(p => p.Value.Name, p => p.Key, StringComparer.Ordinal);
 
-    /// <summary>The X keysym of <paramref name="virtualKey"/>; null when it has no layout-independent one.</summary>
+    /// <summary>The X keysym of <paramref name="virtualKey"/>; null when it is unmapped.</summary>
     public static uint? ToKeysym(uint virtualKey) => ByVk.TryGetValue(virtualKey, out var key) ? key.Keysym : null;
 
     /// <summary>The virtual key of <paramref name="keysym"/>; null when it is not one this map produces.</summary>

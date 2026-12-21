@@ -148,6 +148,9 @@ public sealed partial class ComposerWindow : Window
         Editor.CopyingToClipboard += OnEditorCopyingToClipboard;
         Editor.CuttingToClipboard += OnEditorCuttingToClipboard;
         Editor.PreviewKeyDown += OnEditorPreviewKeyDown;
+#if HAS_UNO
+        PopGuy.Shims.UnoKeyInput.StopTextInputWhenHandled(Editor);
+#endif
         Editor.Loaded += OnEditorLoaded;
         Editor.SelectionChanged += OnEditorSelectionChanged;
         Editor.TextCompositionStarted += OnEditorCompositionStarted;
@@ -728,9 +731,15 @@ public sealed partial class ComposerWindow : Window
         }
         else
         {
+#if HAS_UNO
+            // LINUX: Uno's clipboard has no bitmaps: the PNG comes straight from the X selection.
+            if (content.Contains(StandardDataFormats.Text) && !ComposerImageStore.IsLoneUrl(await content.GetTextAsync())) return null;
+            if (await Task.Run(ClipboardGuard.ReadPng) is not { } png) return null;
+#else
             if (!content.Contains(StandardDataFormats.Bitmap)) return null;
             if (content.Contains(StandardDataFormats.Text) && !ComposerImageStore.IsLoneUrl(await content.GetTextAsync())) return null;
             var png = await EncodePng(await content.GetBitmapAsync());
+#endif
             if (await Task.Run(() => store.Save(png)) is not { } path) return null;
             paths = [path];
         }

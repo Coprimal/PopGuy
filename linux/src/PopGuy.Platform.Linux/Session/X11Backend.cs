@@ -337,13 +337,18 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
     public uint ClipboardSequence() => X11Selection.Get()?.Sequence(SelectionKind.Clipboard) ?? 0;
 
     /// <summary>
-    /// Types <paramref name="chord"/> into the focused window with XTEST: first releases any modifier key currently held
+    /// Types <paramref name="chord"/> into the focused window with XTEST: first waits (up to 1 s) for a held hotkey key to
+    /// come up, since its active grab would take the keys, then releases any modifier key currently held
     /// (a hotkey's Ctrl/Alt is usually still down, and Ctrl+Alt+V is not Ctrl+V), presses the chord's modifiers, taps the
     /// key, releases the modifiers in reverse. False (never an exception) when XTEST is missing, a keysym has no keycode
     /// in the current layout, or Xlib/XTEST fails. Every event is announced to <see cref="OwnSyntheticKeys"/> first.
     /// </summary>
     public bool SendKeys(KeyChord chord)
     {
+        // A hotkey's key still held keeps its grab active and the keys would reach PopGuy, not the focused window.
+        X11Input? input;
+        lock (_inputGate) input = _input;
+        input?.WaitHotkeyKeysUp(HotkeyKeysUpWaitMs);
         var ok = SendKeysCore(chord);
 #if DEBUG
         if (OperatingSystem.IsLinux()) WriteInputProbe(chord, ok);
@@ -352,6 +357,9 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
     }
 
     private static readonly object SendLock = new();
+
+    /// <summary>How long <see cref="SendKeys"/> waits for a held hotkey key to come up before it sends anyway.</summary>
+    private const int HotkeyKeysUpWaitMs = 1000;
 
     private static bool SendKeysCore(KeyChord chord)
     {

@@ -28,9 +28,16 @@ internal enum AtSpiStatus
 
 internal readonly record struct AtSpiFocus(AtSpiStatus Status, AtSpiElement? Element);
 
-/// <summary>What was selected in one text accessible; the texts are cleaned and capped, never logged.</summary>
+/// <summary>
+/// What was selected in one text accessible; the texts are cleaned and capped, never logged. <see cref="HasEmbeddedObjects"/>:
+/// the selection covers child objects (a browser document), so its text is not readable here and the texts are empty.
+/// </summary>
 internal sealed record AtSpiSelection(
-    IReadOnlyList<string> Texts, long Chars, bool Truncated, IReadOnlyList<Rectangle> Rects, int RangeCount);
+    IReadOnlyList<string> Texts, long Chars, bool Truncated, IReadOnlyList<Rectangle> Rects, int RangeCount,
+    bool HasEmbeddedObjects = false)
+{
+    public static readonly AtSpiSelection Embedded = new([], 0, false, [], 0, HasEmbeddedObjects: true);
+}
 
 /// <summary>
 /// The AT-SPI client: asks the session bus for the accessibility bus address (org.a11y.Bus.GetAddress), connects to
@@ -63,6 +70,23 @@ internal static class AtSpi
     private static long s_retryAtTicks;
     private static volatile AccessibleRef? s_focus;
 
+    /// <summary>
+    /// The last focused accessible of each application (by bus name), so a window that comes back to the front gets its
+    /// focus back: GTK sends no focus event for the widget that kept the focus inside a reactivated window. Read only after
+    /// <see cref="GetFocusedAsync"/> checked that it still has the focused state. At most <see cref="MaxRemembered"/> apps.
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, AccessibleRef> s_lastFocus = new();
+
+    private const int MaxRemembered = 64;
+
+    /// <summary>
+    /// A global hotkey's keyboard grab takes the focus from the app for a moment: GTK sends focused false, then about 30 ms
+    /// later focused true. A read that finds no focus this soon after one was lost waits for it (the rest of this window).
+    /// </summary>
+    private static readonly TimeSpan FocusBounce = TimeSpan.FromMilliseconds(250);
+
+    private static long s_focusLostAt = long.MinValue;
+
     /// <summary>A focus or window event as the reader (inside the message) saw it.</summary>
     private readonly record struct AtSpiEvent(string Sender, string Path, string Member, int Detail1);
 
@@ -76,7 +100,7 @@ internal static class AtSpi
         {
             var bus = await BusAsync().WaitAsync(RequestTimeout, ct).ConfigureAwait(false);
             if (bus is null) return new(AtSpiStatus.Unavailable, null);
-            var focus = s_focus;
+            var focus = s_focus ?? await WaitFocusBounceAsync(ct).ConfigureAwait(false);
             if (focus is null) return new(AtSpiStatus.Unavailable, null);
 
             var roleTask = CallAsync(bus, focus, AccessibleInterface, "GetRole", null, static (m, _) => m.GetBodyReader().ReadUInt32(), ct);
@@ -174,6 +198,8 @@ internal static class AtSpi
                         w.WriteInt32(a.Item2);
                     }, range, "ii", static (m, _) => m.GetBodyReader().ReadString(), ct).ConfigureAwait(false);
                 if (!text.Ok) return null;
+                // Embedded objects hide the selected text in child elements: unreadable here, the copy reads it.
+                if (AtSpiModel.HasEmbeddedObjects(text.Value)) return AtSpiSelection.Embedded;
                 var cleaned = AtSpiModel.CleanText(text.Value, remaining, out var cut);
                 chars += cleaned.Length;
                 truncated |= cut || raw.Value.End - raw.Value.Start > remaining;
@@ -517,24 +543,39 @@ internal static class AtSpi
                     s_bus = null;
                 }
                 s_focus = null;
+                s_lastFocus.Clear();
                 return;
             }
             var e = notification.Value;
             if (e.Sender.Length == 0 || e.Path.Length == 0) return;
             var current = s_focus;
-            switch (e.Member)
+            // GTK 3 names the window events Activate/Deactivate, GTK 4 activate/deactivate. An activation never clears the
+            // focus: GNOME Shell activates its own window right after a closed menu hands the focus back to the app (whose
+            // focused event came first). A stale focus is caught by the focused-state check before every read.
+            switch (e.Member.ToLowerInvariant())
             {
-                case "StateChanged" when e.Detail1 != 0:
-                    s_focus = new AccessibleRef(e.Sender, e.Path);
+                case "statechanged" when e.Detail1 != 0:
+                    var focused = new AccessibleRef(e.Sender, e.Path);
+                    s_focus = focused;
+                    if (s_lastFocus.Count >= MaxRemembered) s_lastFocus.Clear();
+                    s_lastFocus[e.Sender] = focused;
                     break;
-                case "StateChanged":
-                    if (current is not null && current.Bus == e.Sender && current.Path == e.Path) s_focus = null;
+                case "statechanged":
+                    if (current is not null && current.Bus == e.Sender && current.Path == e.Path)
+                    {
+                        Interlocked.Exchange(ref s_focusLostAt, Environment.TickCount64);
+                        s_focus = null;
+                    }
                     break;
-                case "Deactivate":
-                    if (current is not null && current.Bus == e.Sender) s_focus = null;
+                case "deactivate":
+                    if (current is not null && current.Bus == e.Sender)
+                    {
+                        Interlocked.Exchange(ref s_focusLostAt, Environment.TickCount64);
+                        s_focus = null;
+                    }
                     break;
-                case "Activate":
-                    if (current is not null && current.Bus != e.Sender) s_focus = null;
+                case "activate":
+                    if (current is null && s_lastFocus.TryGetValue(e.Sender, out var remembered)) s_focus = remembered;
                     break;
             }
         }
@@ -544,9 +585,22 @@ internal static class AtSpi
         }
     }
 
+    /// <summary>The focus that comes back within <see cref="FocusBounce"/> of one lost by its own event; null otherwise.</summary>
+    private static async Task<AccessibleRef?> WaitFocusBounceAsync(CancellationToken ct)
+    {
+        var until = Interlocked.Read(ref s_focusLostAt) + (long)FocusBounce.TotalMilliseconds;
+        while (Environment.TickCount64 < until)
+        {
+            await Task.Delay(15, ct).ConfigureAwait(false);
+            if (s_focus is { } back) return back;
+        }
+        return s_focus;
+    }
+
     private static void ForgetFocus(AccessibleRef seen)
     {
         // Only the entry that was seen: a newer focus event may already have replaced it.
         if (ReferenceEquals(s_focus, seen)) s_focus = null;
+        s_lastFocus.TryRemove(new KeyValuePair<string, AccessibleRef>(seen.Bus, seen));
     }
 }

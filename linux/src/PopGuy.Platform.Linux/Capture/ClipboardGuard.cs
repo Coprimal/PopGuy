@@ -354,6 +354,18 @@ public static class ClipboardGuard
     }
 
     /// <summary>
+    /// The clipboard's image/png bytes (a screenshot, a browser's "Copy Image"), or null if it offers none, it is over
+    /// 32 MiB, or the clipboard could not be read. Uno's own clipboard reads text, HTML and file lists only.
+    /// </summary>
+    public static byte[]? ReadPng()
+    {
+        var selection = X11Selection.Get();
+        if (selection is null) return null;
+        var read = selection.Read(SelectionKind.Clipboard, "image/png", SelectionTargets.MaxTargetBytes);
+        return read.Status == SelectionReadStatus.Ok && read.Format == 8 && read.Data is { Length: > 0 } data ? data : null;
+    }
+
+    /// <summary>
     /// Waits until the clipboard's sequence number differs from <paramref name="sequenceBefore"/>, polling every 10 ms
     /// for up to <paramref name="timeout"/> (500 ms by default). True if it changed. Blocks the caller.
     /// </summary>

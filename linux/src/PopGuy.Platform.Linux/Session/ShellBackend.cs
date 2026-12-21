@@ -435,8 +435,12 @@ public sealed class ShellBackend : ISessionBackend, IWindowProcessInfo
         }
         if (!OperatingSystem.IsLinux() || ShellHelper.State != ShellHelperState.Enabled) return false;
         // Its copy changes the owner too: never the user's chord (the quiet period covers the owner change landing late).
+        // The helper sends the keys only once the hotkey's modifiers are released (up to 1 s), so the period restarts
+        // when it answers.
         if (chord == KeyChord.CtrlC) lock (_chordGate) _chord.NotifyOwnCopy(Environment.TickCount64);
-        return Wait(ShellHelper.SendKeysAsync(key), RequestCapMs);
+        var sent = Wait(ShellHelper.SendKeysAsync(key), RequestCapMs);
+        if (sent && chord == KeyChord.CtrlC) lock (_chordGate) _chord.NotifyOwnCopy(Environment.TickCount64);
+        return sent;
     }
 
     // Unsupported on Wayland (no Enter key in the helper): Composer auto-submit and Enter-on-result are gaps.
@@ -457,15 +461,17 @@ public sealed class ShellBackend : ISessionBackend, IWindowProcessInfo
             if (!info.Exists || info.LinkTarget is not null || info.Length > 256L * 1024 * 1024) return null;
             var png = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
             var root = ScreenCapture.VirtualScreen();
+            ScreenCapture.PixelScale? scale = null;
             var decoded = ScreenCapture.TryDecodePngRegion(png, (width, height) =>
             {
                 if (root.Width <= 0 || root.Height <= 0 || (root.Width == width && root.Height == height)) return rectPx;
-                double sx = (double)width / root.Width, sy = (double)height / root.Height;
-                var left = (int)Math.Floor(rectPx.Left * sx);
-                var top = (int)Math.Floor(rectPx.Top * sy);
-                return Rectangle.FromLTRB(left, top, (int)Math.Ceiling(rectPx.Right * sx), (int)Math.Ceiling(rectPx.Bottom * sy));
+                scale = new((double)width / root.Width, (double)height / root.Height);
+                return scale.Apply(rectPx);
             }, out var rect, out var bgra);
-            return decoded ? ScreenCapture.CreateBitmap(bgra, rect.Width, rect.Height) : null;
+            var bitmap = decoded ? ScreenCapture.CreateBitmap(bgra, rect.Width, rect.Height) : null;
+            // The bitmap is in image pixels: a later crop by X pixels (the OCR overlay's selection) is scaled to them.
+            if (bitmap is not null && scale is not null) ScreenCapture.SetScale(bitmap, scale);
+            return bitmap;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException)
         {

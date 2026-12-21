@@ -60,6 +60,14 @@ public class AtSpiModelTests
         Assert.False(truncated);
     }
 
+    [Theory]
+    [InlineData("\uFFFC", true)]
+    [InlineData("see \uFFFC here", true)]
+    [InlineData("plain text", false)]
+    [InlineData(null, false)]
+    public void HasEmbeddedObjects_SpotsTheObjectReplacementCharacter(string? text, bool expected) =>
+        Assert.Equal(expected, AtSpiModel.HasEmbeddedObjects(text));
+
     [Fact]
     public void CleanText_TruncatesWithoutSplittingASurrogatePair()
     {

@@ -474,6 +474,13 @@ public sealed partial class ActionsPage : Page
             submitted = true;
             dialog.Hide();
         };
+#if HAS_UNO
+        // LINUX: Uno's TextBox types Return after KeyDown has bubbled, so the dialog would take it as Cancel first.
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter) e.Handled = true;
+        };
+#endif
         ThemeApplier.Apply(dialog, this);
         var result = await dialog.ShowAsync();
         var text = box.Text.Trim();

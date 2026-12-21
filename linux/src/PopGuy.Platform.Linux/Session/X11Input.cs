@@ -87,6 +87,8 @@ internal sealed unsafe class X11Input
     private int _hotkeyCount;
     private readonly Dictionary<int, (int Keycode, uint State)> _hotkeys = [];
     private readonly HashSet<int> _hotkeysHeld = [];
+    /// <summary>Set while no hotkey key is held (its grab is not active); see <see cref="WaitHotkeyKeysUp"/>.</summary>
+    private readonly ManualResetEventSlim _hotkeyKeysUp = new(true);
 
     /// <param name="onChord">
     /// Called on the input thread when the Ctrl+C+C chord completes (time, step): it must return at once. The chord reads the
@@ -578,6 +580,7 @@ internal sealed unsafe class X11Input
                         lock (_hotkeyGate) _hotkeyCount--;
                     }
                     _hotkeysHeld.Remove(request.Id);
+                    UpdateHotkeyKeysUp();
                 }
                 else
                 {
@@ -632,6 +635,7 @@ internal sealed unsafe class X11Input
         X11.TakeWatchedError();
         _hotkeys.Clear();
         _hotkeysHeld.Clear();
+        UpdateHotkeyKeysUp();
         // Nobody waits forever on a request the stopped thread will not serve.
         lock (_hotkeyGate)
         {
@@ -655,15 +659,34 @@ internal sealed unsafe class X11Input
             if (!isPress)
             {
                 if (!_hotkeysHeld.Remove(id)) continue;
+                UpdateHotkeyKeysUp();
                 return true;
             }
             if (hotState != masked) continue;
             // A repeat of the held key is no press (without detectable auto-repeat it arrives as release + press, see Setup).
-            if (_hotkeysHeld.Add(id)) _onHotkey?.Invoke(id);
+            if (_hotkeysHeld.Add(id))
+            {
+                UpdateHotkeyKeysUp();
+                _onHotkey?.Invoke(id);
+            }
             return true;
         }
         return false;
     }
+
+    /// <summary>Input thread, after every change of <see cref="_hotkeysHeld"/>.</summary>
+    private void UpdateHotkeyKeysUp()
+    {
+        if (_hotkeysHeld.Count == 0) _hotkeyKeysUp.Set();
+        else _hotkeyKeysUp.Reset();
+    }
+
+    /// <summary>
+    /// Waits up to <paramref name="timeoutMs"/> until no hotkey key is held. While one is, its passive grab is active and
+    /// the X server delivers every key event, XTEST ones included, to this connection instead of the focused window, so a
+    /// synthetic Ctrl+C sent right after a hotkey press would be lost. Any thread but the input thread. False on timeout.
+    /// </summary>
+    public bool WaitHotkeyKeysUp(int timeoutMs) => _hotkeyKeysUp.Wait(timeoutMs);
 
     // ---- Mouse ----
 

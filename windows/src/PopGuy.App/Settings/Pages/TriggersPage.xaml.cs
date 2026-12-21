@@ -52,6 +52,10 @@ public sealed partial class TriggersPage : Page
         Recorder.RecordingStarted += OnRecordingStarted;
         Recorder.RecordingEnded += OnRecordingEnded;
         OcrToggle.Toggled += (_, _) => Save("ocrEnabled", s => s with { OcrEnabled = OcrToggle.IsOn });
+#if HAS_UNO
+        // LINUX: GNOME Wayland shows the screenshot access dialog only while PopGuy has the focus, as Settings has now.
+        OcrToggle.Toggled += (_, _) => { if (!_syncing && OcrToggle.IsOn) PopGuy.Platform.Ocr.ScreenCapture.RequestPermission(); };
+#endif
         OcrClearButton.Click += (_, _) => Save("ocrShortcut", s => s with { OcrShortcut = null });
         OcrRecordButton.Click += (_, _) => OcrRecorder.Start();
         OcrRecorder.RecordingStarted += OnRecordingStarted;

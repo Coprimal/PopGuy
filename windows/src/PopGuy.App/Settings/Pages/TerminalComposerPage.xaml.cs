@@ -173,6 +173,12 @@ public sealed partial class TerminalComposerPage : Page
         CommandStatusText.Text = installed ? "Installed — popguy-edit is on your PATH." : "Not installed.";
         CommandButton.Content = installed ? "Remove" : "Install";
         CommandButton.IsEnabled = !_commandBusy;
+#if HAS_UNO
+        // The .deb ships /usr/bin/popguy-edit: the package owns it, so there is nothing to remove here.
+        var packaged = CommandInstaller.ManagedByPackage;
+        if (packaged) CommandStatusText.Text = "Installed with the PopGuy package — popguy-edit is on your PATH.";
+        CommandButton.Visibility = packaged ? Visibility.Collapsed : Visibility.Visible;
+#endif
     }
 
     /// <summary>
