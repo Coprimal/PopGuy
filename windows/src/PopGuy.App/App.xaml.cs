@@ -127,12 +127,19 @@ public partial class App : Application
     /// </summary>
     private void ShowFirstWindow(Action show)
     {
-        var timer = _dispatcher!.CreateTimer();
-        timer.Interval = TimeSpan.Zero;
-        timer.IsRepeating = false;
-        timer.Tick += (_, _) => show();
-        timer.Start();
+        // Kept in a field so it ticks; a second first window (tray failure, then the wizard) waits for the same turn.
+        _firstWindowTimer ??= _dispatcher!.CreateTimer();
+        _firstWindowTimer.Interval = TimeSpan.Zero;
+        _firstWindowTimer.IsRepeating = false;
+        _firstWindowTimer.Tick += (t, _) =>
+        {
+            t.Stop();
+            show();
+        };
+        _firstWindowTimer.Start();
     }
+
+    private DispatcherQueueTimer? _firstWindowTimer;
 
 #endif
     /// <summary>A later launch redirected here (any thread, see Program): Settings comes to the front.</summary>
