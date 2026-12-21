@@ -534,7 +534,11 @@ public sealed partial class ActionsPage : Page
                 message = status switch
                 {
                     HotkeyStatus.InUse => owner is null ? "Shortcut in use by another app" : $"Already used by {owner}",
+#if HAS_UNO
+                    HotkeyStatus.Invalid => "The system refused this shortcut",
+#else
                     HotkeyStatus.Invalid => "Windows refused this shortcut",
+#endif
                     _ => null,
                 };
             }

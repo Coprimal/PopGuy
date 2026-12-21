@@ -8,6 +8,9 @@ using PopGuy.Core.Settings;
 using PopGuy.Platform.Capture;
 using PopGuy.Platform.Input;
 using PopGuy.Services;
+#if HAS_UNO
+using PopGuy.Shims;
+#endif
 
 namespace PopGuy.Settings.Pages;
 
@@ -27,7 +30,11 @@ public sealed partial class TerminalComposerPage : Page
     /// <summary>The controls are being set from the settings: their change events are not the user's.</summary>
     private bool _syncing;
 
+#if HAS_UNO
+    private const string PowerShellSnippet = "export VISUAL=popguy-edit";
+#else
     private const string PowerShellSnippet = "setx VISUAL popguy-edit";
+#endif
     private const string ClaudeSnippet = "{ \"env\": { \"VISUAL\": \"popguy-edit\" } }";
     private const string GitSnippet = "git config --global core.editor popguy-edit";
 
@@ -61,6 +68,9 @@ public sealed partial class TerminalComposerPage : Page
         HoverTooltip.SetText(SnippetGitCopyButton, "Copy");
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+#if HAS_UNO
+        Loaded += (_, _) => LinuxUiText.Apply(this);
+#endif
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -241,7 +251,11 @@ public sealed partial class TerminalComposerPage : Page
         {
             XamlRoot = XamlRoot,
             Style = (Style)Application.Current.Resources["DefaultContentDialogStyle"],
+#if HAS_UNO
+            Title = "Set VISUAL=popguy-edit in your shell startup files?",
+#else
             Title = "Set VISUAL=popguy-edit for your user account?",
+#endif
             PrimaryButtonText = "Set",
             CloseButtonText = "Cancel",
             // Replacing the user's own editor: Enter keeps it.

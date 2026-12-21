@@ -24,6 +24,9 @@ public sealed partial class IconPicker : UserControl
     public IconPicker()
     {
         InitializeComponent();
+#if HAS_UNO
+        Loaded += (_, _) => PopGuy.Shims.LinuxUiText.Apply(this);
+#endif
         ModeBar.SelectionChanged += (_, _) => ShowMode();
         SearchBox.TextChanged += (_, _) => FillSymbols();
         EmojiBox.TextChanged += (_, _) =>

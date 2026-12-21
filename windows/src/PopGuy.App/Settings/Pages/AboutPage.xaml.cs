@@ -11,6 +11,9 @@ using PopGuy.Controls;
 using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Settings;
 using PopGuy.Services;
+#if HAS_UNO
+using PopGuy.Shims;
+#endif
 using Windows.Storage.Pickers;
 using WinRT.Interop;
 
@@ -50,10 +53,17 @@ public sealed partial class AboutPage : Page
         HoverTooltip.SetText(CheckButton, "Check for a newer version of PopGuy");
         HoverTooltip.SetText(UpdateNowButton, "Restart PopGuy into the new version");
         HoverTooltip.SetText(ExportLogsButton, "Save the log and app details to a text file");
+#if HAS_UNO
+        HoverTooltip.SetText(OpenLogFolderButton, "Show the log file in your file manager");
+#else
         HoverTooltip.SetText(OpenLogFolderButton, "Show the log file in File Explorer");
+#endif
         HoverTooltip.SetText(ReportIssueButton, "Open a new GitHub issue with your app details filled in");
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+#if HAS_UNO
+        Loaded += (_, _) => LinuxUiText.Apply(this);
+#endif
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -200,12 +210,19 @@ public sealed partial class AboutPage : Page
         var log = services.Log;
         try
         {
+#if HAS_UNO
+            // The log folder in the default file manager (a file manager cannot be told to select a file portably).
+            var open = new ProcessStartInfo("xdg-open") { UseShellExecute = false };
+            open.ArgumentList.Add(EnsuredFolder(log.FolderPath));
+            Process.Start(open)?.Dispose();
+#else
             // One raw argument string: Explorer parses /select, itself and mishandles a quoted whole token.
             var arguments = File.Exists(log.CurrentLogPath)
                 ? $"/select,\"{log.CurrentLogPath}\""
                 : $"\"{EnsuredFolder(log.FolderPath)}\"";
             var explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
             Process.Start(new ProcessStartInfo(explorer, arguments) { UseShellExecute = false })?.Dispose();
+#endif
         }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException or UnauthorizedAccessException)
         {

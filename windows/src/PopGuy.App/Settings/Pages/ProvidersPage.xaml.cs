@@ -134,13 +134,25 @@ public sealed partial class ProvidersPage : Page
         Add(AiCards, Card("Ollama", null, Row(Label("Base URL"), ollama.Box), Caption("Ollama does not require an API key.")));
 
         Add(AiCards, CliCardFor(
+#if HAS_UNO
+            ProviderKind.ClaudeCli, "Claude CLI (subscription)", "e.g. ~/.local/bin/claude",
+#else
             ProviderKind.ClaudeCli, "Claude CLI (subscription)", @"e.g. ~\.local\bin\claude.exe",
+#endif
             "Uses your Claude subscription login — no API key needed. Slower than the API providers."));
         Add(AiCards, CliCardFor(
+#if HAS_UNO
+            ProviderKind.CodexCli, "Codex CLI (subscription)", "e.g. ~/.npm-global/bin/codex",
+#else
             ProviderKind.CodexCli, "Codex CLI (subscription)", @"e.g. ~\AppData\Roaming\npm\codex.cmd",
+#endif
             "Uses your Codex subscription login — no API key needed. Slower than the API providers."));
         Add(AiCards, CliCardFor(
+#if HAS_UNO
+            ProviderKind.GeminiCli, "Gemini CLI (subscription)", "e.g. ~/.npm-global/bin/gemini",
+#else
             ProviderKind.GeminiCli, "Gemini CLI (subscription)", @"e.g. ~\AppData\Roaming\npm\gemini.cmd",
+#endif
             "Uses your Gemini subscription login — no API key needed. Slower than the API providers."));
 
         var custom = Field(

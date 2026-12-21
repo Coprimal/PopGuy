@@ -407,7 +407,11 @@ public sealed partial class CustomActionEditPanel : UserControl
             CautionLine("Runs the shell script you write with your full user permissions. Only use scripts you trust."),
             zshNote,
             editor,
+#if HAS_UNO
+            Caption("The selection is available as $POPGUY_TEXT (and $POPGUY_FULL_TEXT). Runs in bash.")));
+#else
             Caption("The selection is available as $env:POPGUY_TEXT (and $env:POPGUY_FULL_TEXT). Runs in PowerShell.")));
+#endif
         AfterRunRow();
     }
 

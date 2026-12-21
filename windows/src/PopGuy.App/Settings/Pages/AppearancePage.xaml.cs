@@ -62,6 +62,9 @@ public sealed partial class AppearancePage : Page
         ThemeBox.SelectionChanged += (_, _) => OnThemeChanged();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+#if HAS_UNO
+        Loaded += (_, _) => PopGuy.Shims.LinuxUiText.Apply(this);
+#endif
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)

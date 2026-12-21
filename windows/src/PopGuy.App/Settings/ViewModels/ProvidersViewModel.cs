@@ -217,7 +217,11 @@ internal sealed class ProvidersViewModel
         catch (Win32Exception e)
         {
             _log($"credentials: save failed for {id}, error {e.NativeErrorCode}");
+#if HAS_UNO
+            return "Could not save the key in the system keyring.";
+#else
             return "Could not save the key in Windows Credential Manager.";
+#endif
         }
         catch (ArgumentException)
         {

@@ -42,7 +42,11 @@ internal static class ShortcutRowStatus
         return status switch
         {
             HotkeyStatus.InUse => owner is null ? "Shortcut in use by another app" : $"Already used by {owner}",
+#if HAS_UNO
+            HotkeyStatus.Invalid => "The desktop refused this shortcut",
+#else
             HotkeyStatus.Invalid => "Windows refused this shortcut",
+#endif
             _ => null,
         };
     }

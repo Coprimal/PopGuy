@@ -1318,7 +1318,7 @@ namespace PopGuy.Debug
             foreach (var tag in SettingsPages)
             {
                 app.ProbeShowSettingsSection(tag);
-                await Delay(dispatcher, 600);
+                await Delay(dispatcher, 1500);
                 if (app.ProbeSettingsWindow?.Content is { } content) total += Dump("settings:" + tag, content, skipItems: tag == "History");
             }
             if (app.ProbeToolbarContent() is { } toolbar) total += Dump("toolbar", toolbar);
@@ -1344,6 +1344,7 @@ namespace PopGuy.Debug
         private static void Walk(DependencyObject node, Action<string, object?> emit, HashSet<DependencyObject> visited, bool skipItems)
         {
             if (!visited.Add(node)) return;
+            if (node is UIElement { Visibility: Visibility.Collapsed }) return; // what the user sees: a hidden element is not text
             if (skipItems && node is ItemsControl or ItemsRepeater) return;
             if (HoverTooltip.GetText(node) is { } tip) emit("tooltip", tip);
             switch (node)

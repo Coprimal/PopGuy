@@ -463,7 +463,11 @@ public sealed partial class IgnorePage : Page
     {
         if (XamlRoot?.ContentIslandEnvironment is not { } environment) return;
         var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder, ViewMode = PickerViewMode.List };
+#if HAS_UNO
+        picker.FileTypeFilter.Add("*");
+#else
         picker.FileTypeFilter.Add(".exe");
+#endif
         InitializeWithWindow.Initialize(picker, Win32Interop.GetWindowFromWindowId(environment.AppWindowId));
         var file = await picker.PickSingleFileAsync();
         if (file?.Path is { Length: > 0 } path) Add(path, path);

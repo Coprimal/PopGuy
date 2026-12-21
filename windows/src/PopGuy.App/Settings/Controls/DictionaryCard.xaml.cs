@@ -59,6 +59,9 @@ public sealed partial class DictionaryCard : UserControl
     public DictionaryCard()
     {
         InitializeComponent();
+#if HAS_UNO
+        Loaded += (_, _) => PopGuy.Shims.LinuxUiText.Apply(this);
+#endif
     }
 
     private bool IsLookup => _id.Type == ActionIdentifierType.Dictionary;
