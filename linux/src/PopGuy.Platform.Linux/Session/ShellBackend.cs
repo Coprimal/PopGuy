@@ -5,6 +5,7 @@ using PopGuy.Platform.Capture;
 using PopGuy.Linux.Core.Shell;
 using PopGuy.Core.Settings;
 using PopGuy.Platform.Input;
+using PopGuy.Platform.Ocr;
 using PopGuy.Platform.Interop;
 using PopGuy.Platform.SystemServices;
 using PopGuy.Platform.Windowing;
@@ -441,8 +442,41 @@ public sealed class ShellBackend : ISessionBackend, IWindowProcessInfo
     // Unsupported on Wayland (no Enter key in the helper): Composer auto-submit and Enter-on-result are gaps.
     public bool ArmEnter(nint expected, nint target) => false;
 
-    // LINUX-STUB: 15.1
-    public Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx) => Task.FromResult<SoftwareBitmap?>(null);
+    /// <summary>
+    /// The xdg-desktop-portal Screenshot of the whole screen, cut to <paramref name="rectPx"/> (X pixels of the root
+    /// window) here. The image is in physical pixels, so a rect is scaled by image size over root size when they differ
+    /// (a fractional scale under XWayland). The portal's temp file is always deleted. Null on denial or any failure.
+    /// </summary>
+    public async Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx)
+    {
+        var path = await Portal.ScreenshotAsync(CancellationToken.None).ConfigureAwait(false);
+        if (path is null) return null;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.LinkTarget is not null || info.Length > 256L * 1024 * 1024) return null;
+            var png = await File.ReadAllBytesAsync(path).ConfigureAwait(false);
+            var root = ScreenCapture.VirtualScreen();
+            var decoded = ScreenCapture.TryDecodePngRegion(png, (width, height) =>
+            {
+                if (root.Width <= 0 || root.Height <= 0 || (root.Width == width && root.Height == height)) return rectPx;
+                double sx = (double)width / root.Width, sy = (double)height / root.Height;
+                var left = (int)Math.Floor(rectPx.Left * sx);
+                var top = (int)Math.Floor(rectPx.Top * sy);
+                return Rectangle.FromLTRB(left, top, (int)Math.Ceiling(rectPx.Right * sx), (int)Math.Ceiling(rectPx.Bottom * sy));
+            }, out var rect, out var bgra);
+            return decoded ? ScreenCapture.CreateBitmap(bgra, rect.Width, rect.Height) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or OutOfMemoryException)
+        {
+            return null;
+        }
+        finally
+        {
+            try { File.Delete(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
 
     /// <summary>
     /// A hotkey press from the GlobalShortcuts portal (<see cref="GlobalHotKeys"/>): the id and nothing else, raised on the

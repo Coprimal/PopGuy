@@ -29,64 +29,6 @@ namespace PopGuy.Platform.Browser
     #endregion
 }
 
-namespace PopGuy.Platform.Ocr
-{
-    // LINUX-STUB: 15.2
-    #region OcrFailure, OcrOutcome, OcrRecognizer
-    public enum OcrFailure
-    {
-        NoLanguage,
-        Failed,
-    }
-
-    public sealed record OcrOutcome(string Text, OcrFailure? Failure = null, string? Message = null)
-    {
-        public bool Succeeded => Failure is null;
-    }
-
-    public static class OcrRecognizer
-    {
-        public static Task<OcrOutcome> RecognizeAsync(SoftwareBitmap bitmap) =>
-            Task.FromResult(new OcrOutcome("", OcrFailure.Failed, "linuxStub"));
-    }
-    #endregion
-
-    // LINUX-STUB: 15.1
-    #region ScreenCapture
-    public static class ScreenCapture
-    {
-        public static Rectangle VirtualScreen() => Rectangle.Empty;
-
-        public static SoftwareBitmap? Capture(Rectangle rectPx) => null;
-
-        public static SoftwareBitmap?[] Crop(SoftwareBitmap source, IReadOnlyList<Rectangle> rectsPx) =>
-            new SoftwareBitmap?[rectsPx.Count];
-    }
-    #endregion
-}
-
-namespace PopGuy.Platform.Speech
-{
-    // LINUX-STUB: 15.4
-    #region AudioPlayback
-    public sealed class AudioPlayback : IAudioPlayback
-    {
-        public Task PlayAsync(Stream audio, string contentType, Action started, CancellationToken ct) => Task.CompletedTask;
-    }
-    #endregion
-
-    // LINUX-STUB: 15.3
-    #region SystemTts
-    public sealed class SystemTts : ISystemTts
-    {
-        public IReadOnlyList<SystemVoice> Voices() => [];
-
-        public Task<Stream> SynthesizeAsync(string text, string? voiceId, float rate, float pitch, CancellationToken ct) =>
-            Task.FromResult<Stream>(Stream.Null);
-    }
-    #endregion
-}
-
 // Not PopGuy.Platform.System: that namespace would hide System for every System.-qualified name under PopGuy.Platform.
 namespace PopGuy.Platform.SystemServices
 {

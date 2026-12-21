@@ -17,6 +17,7 @@ internal static class Portal
     public const string Path = "/org/freedesktop/portal/desktop";
     public const string ShortcutsInterface = "org.freedesktop.portal.GlobalShortcuts";
     private const string FileChooserInterface = "org.freedesktop.portal.FileChooser";
+    private const string ScreenshotInterface = "org.freedesktop.portal.Screenshot";
     private const string RequestInterface = "org.freedesktop.portal.Request";
     private const string SessionInterface = "org.freedesktop.portal.Session";
 
@@ -219,6 +220,47 @@ internal static class Portal
                     paths.Add(uri.LocalPath);
             }
             return paths.Count == 0 ? null : [.. paths];
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The Screenshot portal (<c>interactive</c> false): the path of the PNG the portal wrote, from its <c>file://</c>
+    /// URI (any other scheme is refused). The first call makes GNOME ask the user for permission (only while a PopGuy
+    /// window is focused). Null when the user denied, the portal is missing or anything failed; never throws (apart from
+    /// cancellation). The caller deletes the file.
+    /// </summary>
+    public static async Task<string?> ScreenshotAsync(CancellationToken ct)
+    {
+        try
+        {
+            await EnsureRegisteredAsync(ct).ConfigureAwait(false);
+            var bus = await DBus.SessionAsync().ConfigureAwait(false);
+            if (bus is null) return null;
+            var (code, results) = await RequestAsync(bus, (ref MessageWriter writer, string token) =>
+            {
+                writer.WriteMethodCallHeader(Service, Path, ScreenshotInterface, "Screenshot", "sa{sv}", MessageFlags.None);
+                writer.WriteString(""); // parent_window
+                var options = writer.WriteDictionaryStart();
+                writer.WriteDictionaryEntryStart();
+                writer.WriteString("handle_token");
+                writer.WriteVariantString(token);
+                writer.WriteDictionaryEntryStart();
+                writer.WriteString("interactive");
+                writer.WriteVariantBool(false);
+                writer.WriteDictionaryEnd(options);
+            }, ct).ConfigureAwait(false);
+            if (code != 0 || !results.TryGetValue("uri", out var value)) return null;
+            return Uri.TryCreate(value.GetString(), UriKind.Absolute, out var uri) && uri.IsFile && !uri.IsUnc
+                ? uri.LocalPath
+                : null;
         }
         catch (OperationCanceledException)
         {

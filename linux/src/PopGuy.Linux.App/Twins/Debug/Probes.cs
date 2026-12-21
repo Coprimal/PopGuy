@@ -33,6 +33,7 @@ using PopGuy.Linux.Core.Input;
 using PopGuy.Linux.Core.Session;
 using PopGuy.Linux.Core.Shell;
 using PopGuy.Platform.Input;
+using PopGuy.Platform.Ocr;
 using PopGuy.Platform.Output;
 using PopGuy.Platform.Session;
 using PopGuy.Platform.Capture;
@@ -196,6 +197,10 @@ namespace PopGuy.Debug
                 }));
                 return;
             }
+            if (OperatingSystem.IsLinux() && (args.Contains("--probe-ocr-expect") || args.Contains("--probe-ocr-rect")))
+            {
+                if (OcrProbe.Start(args, dispatcher, exit)) return;
+            }
             var spike = Array.IndexOf(args, "--spike");
             if (spike >= 0)
             {
@@ -229,7 +234,7 @@ namespace PopGuy.Debug
         }
 
         /// <summary>--open-settings: the wizard is for a fresh profile, so the flag it sets is set before the start.</summary>
-        private static void MarkOnboarded()
+        internal static void MarkOnboarded()
         {
             try
             {
@@ -1438,6 +1443,109 @@ namespace PopGuy.Debug
             return done.Task;
         }
     }
+
+    /// <summary>
+    /// <c>--probe-ocr-expect &lt;file&gt;</c>: compares the next OCR result of the running app with the text in the file and
+    /// writes <c>media</c> {event:"ocr", cer, ms}. With <c>--probe-ocr-rect x,y,w,h</c> it instead captures that fixed
+    /// rectangle at start through <see cref="ScreenCapture"/>, recognizes it without the overlay and exits. Numbers only:
+    /// neither text is ever written.
+    /// </summary>
+    internal static class OcrProbe
+    {
+        private const int MaxExpectedChars = 200_000;
+
+        /// <summary>True when the harness took over the start (rect mode: it exits the app itself).</summary>
+        internal static bool Start(string[] args, DispatcherQueue dispatcher, Action exit)
+        {
+            var expected = ReadExpected(Value(args, "--probe-ocr-expect"));
+            var rect = ParseRect(Value(args, "--probe-ocr-rect"));
+            if (rect is null)
+            {
+                // Resident: the next OCR the user (or QA) triggers is compared.
+                OcrRecognizer.ProbeCompleted += (outcome, ms) => Report(outcome, ms, expected);
+                return false;
+            }
+            Probes.MarkOnboarded();
+            dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => _ = Task.Run(async () =>
+            {
+                var code = 1;
+                try
+                {
+                    using var bitmap = ScreenCapture.Capture(rect.Value);
+                    if (bitmap is null)
+                    {
+                        Probes.Write("media", new() { ["event"] = "ocr", ["error"] = "capture" });
+                    }
+                    else
+                    {
+                        var started = Stopwatch.GetTimestamp();
+                        var outcome = await OcrRecognizer.RecognizeAsync(bitmap);
+                        Report(outcome, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds, expected);
+                        code = outcome.Succeeded ? 0 : 1;
+                    }
+                }
+                catch (Exception e)
+                {
+                    Probes.Write("media", new() { ["event"] = "ocr", ["error"] = e.GetType().Name });
+                }
+                dispatcher.TryEnqueue(() =>
+                {
+                    Environment.ExitCode = code;
+                    exit();
+                });
+            }));
+            return true;
+        }
+
+        private static void Report(OcrOutcome outcome, long ms, string? expected)
+        {
+            var fields = new Dictionary<string, object?> { ["event"] = "ocr", ["ms"] = ms, ["ok"] = outcome.Succeeded };
+            if (expected is not null && outcome.Succeeded) fields["cer"] = Math.Round(Cer(expected, Normalize(outcome.Text)), 4);
+            Probes.Write("media", fields);
+        }
+
+        private static string? Value(string[] args, string name)
+        {
+            var i = Array.IndexOf(args, name);
+            return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+        }
+
+        private static string? ReadExpected(string? path)
+        {
+            if (path is null || !File.Exists(path) || new FileInfo(path).Length > MaxExpectedChars * 4L) return null;
+            var text = Normalize(File.ReadAllText(path));
+            return text.Length is > 0 and <= MaxExpectedChars ? text : null;
+        }
+
+        private static string Normalize(string text) => text.Replace("\r\n", "\n").Trim();
+
+        private static DRect? ParseRect(string? value)
+        {
+            var parts = value?.Split(',');
+            if (parts is not { Length: 4 }) return null;
+            var n = new int[4];
+            for (var i = 0; i < 4; i++)
+                if (!int.TryParse(parts[i], NumberStyles.Integer, CultureInfo.InvariantCulture, out n[i])) return null;
+            return n[2] > 0 && n[3] > 0 ? new DRect(n[0], n[1], n[2], n[3]) : null;
+        }
+
+        /// <summary>Character error rate: Levenshtein distance over the expected length.</summary>
+        internal static double Cer(string expected, string actual)
+        {
+            if (expected.Length == 0) return actual.Length == 0 ? 0 : 1;
+            var previous = new int[actual.Length + 1];
+            var current = new int[actual.Length + 1];
+            for (var j = 0; j <= actual.Length; j++) previous[j] = j;
+            for (var i = 1; i <= expected.Length; i++)
+            {
+                current[0] = i;
+                for (var j = 1; j <= actual.Length; j++)
+                    current[j] = Math.Min(Math.Min(current[j - 1], previous[j]) + 1, previous[j - 1] + (expected[i - 1] == actual[j - 1] ? 0 : 1));
+                (previous, current) = (current, previous);
+            }
+            return (double)previous[actual.Length] / expected.Length;
+        }
+    }
 }
 
 namespace PopGuy
@@ -1474,5 +1582,6 @@ namespace PopGuy
             typeof(PopGuy.Services.AppServices).GetField("_toolbar", BindingFlags.Instance | BindingFlags.NonPublic)
                 ?.GetValue(_services) is Window { Content: UIElement content } ? content : null;
     }
+
 }
 #endif

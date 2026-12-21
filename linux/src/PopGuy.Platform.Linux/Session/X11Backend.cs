@@ -8,6 +8,7 @@ using PopGuy.Linux.Core.Windowing;
 using PopGuy.Platform.Interop;
 using PopGuy.Platform.Capture;
 using PopGuy.Platform.Input;
+using PopGuy.Platform.Ocr;
 using PopGuy.Platform.SystemServices;
 using PopGuy.Platform.Windowing;
 using Windows.Graphics.Imaging;
@@ -480,8 +481,8 @@ public sealed class X11Backend : ISessionBackend, IWindowProcessInfo
     /// </summary>
     public bool ArmEnter(nint expected, nint target) => _input?.ArmEnter(expected, target) ?? false;
 
-    // LINUX-STUB: 15.1
-    public Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx) => Task.FromResult<SoftwareBitmap?>(null);
+    /// <summary>XGetImage on the root window, clamped to it and size-capped; null when it failed.</summary>
+    public Task<SoftwareBitmap?> ScreenshotArea(Rectangle rectPx) => Task.FromResult(ScreenCapture.GrabRoot(rectPx));
 
     /// <summary>
     /// A hotkey press (a grabbed key on the root window, see <see cref="X11Input.RegisterHotkey"/>): raised on the INPUT
