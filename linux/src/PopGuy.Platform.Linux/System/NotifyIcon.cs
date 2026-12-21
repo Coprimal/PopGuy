@@ -21,8 +21,9 @@ public sealed record NotifyIconMenuItem(string? Text, Action? Click = null, bool
 /// a left click and never calls it, so Clicked may never fire there (the menu's first item is what opens Settings).
 /// <see cref="MenuItems"/> is read each time the host asks for the menu.
 /// <para>
-/// Without a StatusNotifierWatcher (no tray host) the icon is simply absent: nothing throws and the later calls do
-/// nothing. Registration runs in the background; the constructor does not wait for the bus.
+/// Without a StatusNotifierWatcher (no tray host) the icon is absent until one starts (it is registered whenever the
+/// watcher gets an owner, also after the shell restarts): nothing throws meanwhile. Registration runs in the background;
+/// the constructor does not wait for the bus.
 /// </para>
 /// <para>
 /// Threading: events, menu builds and menu clicks run on thread-pool threads (not the UI thread); a handler that throws
@@ -49,6 +50,7 @@ public sealed class NotifyIcon : IDisposable
     private readonly Action<string>? _log;
     private readonly string _tooltip;
     private readonly CancellationTokenSource _cancel = new();
+    private readonly SemaphoreSlim _registering = new(1, 1);
     private string _iconPath;
     private bool _dimmed;
     private bool _badged;
@@ -196,47 +198,122 @@ public sealed class NotifyIcon : IDisposable
     private async Task RunAsync(CancellationToken ct)
     {
         DBusConnection? connection = null;
-        var watcher = false;
-        var registered = false;
         try
         {
             connection = await DBus.ConnectAsync(DBusAddress.Session ?? "").ConfigureAwait(false);
             if (connection is null) return;
-            var owned = await DBus.CallAsync(connection, static (ref MessageWriter w) =>
-            {
-                w.WriteMethodCallHeader("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", MessageFlags.None);
-                w.WriteString(WatcherName);
-            }, static (m, _) => m.GetBodyReader().ReadBool(), CallTimeout, ct).ConfigureAwait(false);
-            watcher = owned.Ok && owned.Value;
-            if (!watcher) return;
-
             var name = $"org.kde.StatusNotifierItem-{Environment.ProcessId}-{Interlocked.Increment(ref s_counter)}";
             connection.AddMethodHandler(new Handler(this, isMenu: false));
             connection.AddMethodHandler(new Handler(this, isMenu: true));
             if (!await connection.TryRequestNameAsync(name, RequestNameOptions.None).AsTask().WaitAsync(CallTimeout, ct).ConfigureAwait(false))
-                return;
-            var result = await DBus.CallAsync(connection, (ref MessageWriter w) =>
             {
-                w.WriteMethodCallHeader(WatcherName, "/StatusNotifierWatcher", WatcherName, "RegisterStatusNotifierItem", "s", MessageFlags.None);
-                w.WriteString(name);
-            }, static (_, _) => true, CallTimeout, ct).ConfigureAwait(false);
-            registered = result.Ok;
-            if (!registered) return;
+                Log("tray: bus name refused");
+                return;
+            }
             lock (_gate)
             {
                 if (_disposed) return;
                 _connection = connection;
             }
+            var kept = connection;
             connection = null; // Kept by the icon now.
+
+            // The watcher may start after PopGuy (autostart runs before the shell's AppIndicator host) or start again
+            // (the shell restarted): register each time it gets an owner. Watched before NameHasOwner, so a watcher
+            // that appears in between is not missed (registering twice is harmless). arg0 lets the bus send only the
+            // watcher's changes.
+            try
+            {
+                await kept.AddMatchAsync(new MatchRule
+                {
+                    Type = MessageType.Signal, Sender = "org.freedesktop.DBus", Path = "/org/freedesktop/DBus",
+                    Interface = "org.freedesktop.DBus", Member = "NameOwnerChanged", Arg0 = WatcherName,
+                },
+                    static (Message m, object? _) =>
+                    {
+                        try
+                        {
+                            var reader = m.GetBodyReader();
+                            var changed = reader.ReadString();
+                            reader.ReadString();
+                            return changed == WatcherName && reader.ReadString().Length > 0;
+                        }
+                        catch (Exception)
+                        {
+                            return false;
+                        }
+                    },
+                    (Notification<bool> notification) =>
+                    {
+                        // D-Bus thread: never throws (RegisterAsync only starts a task).
+                        if (notification.HasValue && notification.Value) _ = RegisterAsync(kept, name, ct);
+                    },
+                    false, ObserverFlags.None).ConfigureAwait(false);
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                Log($"tray: no watcher events ({e.GetType().Name})");
+            }
+
+            var owned = await DBus.CallAsync(kept, static (ref MessageWriter w) =>
+            {
+                w.WriteMethodCallHeader("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", "s", MessageFlags.None);
+                w.WriteString(WatcherName);
+            }, static (m, _) => m.GetBodyReader().ReadBool(), CallTimeout, ct).ConfigureAwait(false);
+            if (owned.Ok && owned.Value)
+            {
+                await RegisterAsync(kept, name, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                Log("tray: no StatusNotifierWatcher yet; the icon is added when one starts");
+                Probe(watcher: false, registered: false);
+            }
         }
-        catch (Exception e)
+        catch (Exception e) when (!ct.IsCancellationRequested)
         {
             Log($"tray: registration failed ({e.GetType().Name})");
+        }
+        catch (Exception)
+        {
+            // Disposed while starting.
         }
         finally
         {
             connection?.Dispose();
-            Probe(watcher, registered);
+        }
+    }
+
+    /// <summary>Registers the item with the watcher; one call at a time.</summary>
+    private async Task RegisterAsync(DBusConnection connection, string name, CancellationToken ct)
+    {
+        try
+        {
+            await _registering.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var result = await DBus.CallAsync(connection, (ref MessageWriter w) =>
+                {
+                    w.WriteMethodCallHeader(WatcherName, "/StatusNotifierWatcher", WatcherName, "RegisterStatusNotifierItem", "s", MessageFlags.None);
+                    w.WriteString(name);
+                }, static (_, _) => true, CallTimeout, ct).ConfigureAwait(false);
+                var registered = result.Ok;
+                if (ct.IsCancellationRequested) return; // Disposed meanwhile (a cancelled call reads as a timeout).
+                Log(registered ? "tray: registered" : "tray: the StatusNotifierWatcher did not register the icon");
+                Probe(watcher: true, registered);
+            }
+            finally
+            {
+                _registering.Release();
+            }
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            Log($"tray: registration failed ({e.GetType().Name})");
+        }
+        catch (Exception)
+        {
+            // Disposed meanwhile.
         }
     }
 
