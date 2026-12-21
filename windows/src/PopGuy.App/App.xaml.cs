@@ -96,10 +96,18 @@ public partial class App : Application
         {
             // Without the icon, Settings is the only way to see PopGuy and to quit it: it opens now, and closing it quits.
             _services.Log.Write($"tray: not created, error {e.NativeErrorCode}");
+#if HAS_UNO
+            ShowFirstWindow(ShowSettings);
+#else
             ShowSettings();
+#endif
         }
 
+#if HAS_UNO
+        if (!_services.Settings.Current.HasOnboarded) ShowFirstWindow(ShowOnboarding);
+#else
         if (!_services.Settings.Current.HasOnboarded) ShowOnboarding();
+#endif
         else if (!_services.Settings.Current.ProviderAdoptionDone) _ = AdoptProviderOnLaunchAsync(_services);
     }
 
@@ -112,6 +120,21 @@ public partial class App : Application
         ProviderReadinessSnapshot.AdoptOnLaunchAsync(
             services.Settings, services.Credentials, services.LocalModels.Downloader, services.Log.Write);
 
+#if HAS_UNO
+    /// <summary>
+    /// Uno paints a window made inside OnLaunched wrongly (blank, then no repaint); one dispatcher turn later it is
+    /// fine. Linux only: a window made while the app runs (the tray, a later launch) is not affected.
+    /// </summary>
+    private void ShowFirstWindow(Action show)
+    {
+        var timer = _dispatcher!.CreateTimer();
+        timer.Interval = TimeSpan.Zero;
+        timer.IsRepeating = false;
+        timer.Tick += (_, _) => show();
+        timer.Start();
+    }
+
+#endif
     /// <summary>A later launch redirected here (any thread, see Program): Settings comes to the front.</summary>
     internal void OnRelaunched()
     {
