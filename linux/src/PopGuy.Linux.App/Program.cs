@@ -26,6 +26,7 @@ namespace PopGuy.Linux
             {
                 _ = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("PopGuy");
                 _ = PopGuy.Linux.DesktopRegistration.RegisterAsync();
+                _ = Task.Run(PopGuy.Composer.CommandInstaller.RefreshIfInstalled);
             }
             var host = UnoPlatformHostBuilder.Create()
                 .App(() => smoke ? new SmokeApp() : new PopGuy.App())

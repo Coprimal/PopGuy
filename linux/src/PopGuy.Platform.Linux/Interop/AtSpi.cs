@@ -220,6 +220,136 @@ internal static class AtSpi
         }
     }
 
+    /// <summary>AT-SPI's combo box role: Firefox reports its address field (id urlbar-input) with it, not as an entry.</summary>
+    private const uint RoleComboBox = 11;
+
+    /// <summary>The roles a browser's address bar can have (an entry; some toolkits say plain text; Firefox a combo box).</summary>
+    private static bool IsAddressBarRole(uint role) => role is AtSpiModel.RoleEntry or AtSpiModel.RoleText or RoleComboBox;
+
+    /// <summary>Roles whose subtree is page content (document frames and their kinds): never searched for the address bar.</summary>
+    private static bool IsDocumentRole(uint role) => role is 82 or (>= 92 and <= 96);
+
+    /// <summary>
+    /// The text of the address bar in the application that has the focused accessible: a bounded breadth-first walk from
+    /// the application's root (at most <paramref name="maxNodes"/> accessibles, <paramref name="maxDepth"/> levels, page
+    /// documents skipped) for an entry that <paramref name="isAddressBar"/> accepts from its object attributes and name.
+    /// The text is untrusted and private: the caller extracts what it needs and never logs it. Null when there is no
+    /// a11y bus, no focus, no such entry, or nothing answered in time.
+    /// </summary>
+    public static async Task<string?> ReadAddressBarAsync(
+        Func<IReadOnlyDictionary<string, string>, string, bool> isAddressBar, int maxNodes, int maxDepth, CancellationToken ct)
+    {
+        try
+        {
+            var bus = await BusAsync().WaitAsync(RequestTimeout, ct).ConfigureAwait(false);
+            if (bus is null || s_focus is not { } focus)
+            {
+                ProbeUrlBar(bus is not null, false, 0, false);
+                return null;
+            }
+            var root = new AccessibleRef(focus.Bus, "/org/a11y/atspi/accessible/root");
+            var queue = new Queue<(AccessibleRef Ref, int Depth)>();
+            queue.Enqueue((root, 0));
+            var visited = 0;
+            while (queue.Count > 0 && visited < maxNodes)
+            {
+                ct.ThrowIfCancellationRequested();
+                var (node, depth) = queue.Dequeue();
+                visited++;
+                var role = await CallAsync(bus, node, AccessibleInterface, "GetRole", null,
+                    static (m, _) => m.GetBodyReader().ReadUInt32(), ct).ConfigureAwait(false);
+                if (!role.Ok) continue;
+                if (IsAddressBarRole(role.Value))
+                {
+                    if (await ReadIfAddressBarAsync(bus, node, isAddressBar, ct).ConfigureAwait(false) is { } text)
+                    {
+                        ProbeUrlBar(true, true, visited, true);
+                        return text;
+                    }
+                    // An entry or plain text is a leaf; a combo box that is not the address bar may hold one.
+                    if (role.Value != RoleComboBox) continue;
+                }
+                if (depth >= maxDepth || IsDocumentRole(role.Value)) continue;
+                var children = await CallAsync(bus, node, AccessibleInterface, "GetChildren", null, static (m, _) =>
+                {
+                    var reader = m.GetBodyReader();
+                    var list = new List<AccessibleRef>();
+                    var array = reader.ReadArrayStart(DBusType.Struct);
+                    while (reader.HasNext(array) && list.Count < 512)
+                    {
+                        reader.AlignStruct();
+                        var bus = reader.ReadString();
+                        list.Add(new AccessibleRef(bus, reader.ReadObjectPathAsString()));
+                    }
+                    return list;
+                }, ct).ConfigureAwait(false);
+                if (!children.Ok || children.Value is not { } found) continue;
+                foreach (var child in found) queue.Enqueue((child, depth + 1));
+            }
+            ProbeUrlBar(true, true, visited, false);
+            return null;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>DEBUG-only numbers of an address-bar walk (never the address): whether a focus was known and how far the walk got.</summary>
+    [System.Diagnostics.Conditional("DEBUG")]
+    private static void ProbeUrlBar(bool bus, bool focus, int visited, bool found)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        try
+        {
+            PopGuy.Linux.Core.Diagnostics.ProbeLog.Write("browser", new Dictionary<string, object?>
+            {
+                ["event"] = "urlbar", ["bus"] = bus, ["focus"] = focus, ["visited"] = visited, ["found"] = found,
+            });
+        }
+        catch (Exception)
+        {
+            // A probe never breaks the read.
+        }
+    }
+
+    private static async Task<string?> ReadIfAddressBarAsync(
+        DBusConnection bus, AccessibleRef node, Func<IReadOnlyDictionary<string, string>, string, bool> isAddressBar, CancellationToken ct)
+    {
+        var attributes = await CallAsync(bus, node, AccessibleInterface, "GetAttributes", null,
+            static (m, _) =>
+            {
+                // a{ss}: capped, as the walk's other lists.
+                var reader = m.GetBodyReader();
+                var map = new Dictionary<string, string>();
+                var array = reader.ReadArrayStart(DBusType.DictEntry);
+                while (reader.HasNext(array) && map.Count < 64)
+                {
+                    reader.AlignStruct();
+                    var key = reader.ReadString();
+                    map[key] = reader.ReadString();
+                }
+                return map;
+            }, ct).ConfigureAwait(false);
+        var name = await CallAsync(bus, node, PropertiesInterface, "Get", static (ref MessageWriter w, int _) =>
+            {
+                w.WriteString(AccessibleInterface);
+                w.WriteString("Name");
+            }, 0, "ss", static (m, _) => m.GetBodyReader().ReadVariantValue().GetString(), ct).ConfigureAwait(false);
+        IReadOnlyDictionary<string, string> attributeMap = attributes.Ok && attributes.Value is { } map ? map : new Dictionary<string, string>();
+        if (!isAddressBar(attributeMap, name.Ok ? name.Value ?? "" : "")) return null;
+        var text = await CallAsync(bus, node, TextInterface, "GetText", static (ref MessageWriter w, (int, int) a) =>
+            {
+                w.WriteInt32(a.Item1);
+                w.WriteInt32(a.Item2);
+            }, (0, -1), "ii", static (m, _) => m.GetBodyReader().ReadString(), ct).ConfigureAwait(false);
+        // End offset -1 reads to the end: Firefox answers an empty string when the end lies past the text's length.
+        return text.Ok && text.Value is { Length: <= MaxAddressChars } value ? value : null;
+    }
+
+    /// <summary>The longest address read from an address bar; anything longer has no host a person could mean.</summary>
+    private const int MaxAddressChars = 2048;
+
     private static async Task<int?> SelectionCountAsync(DBusConnection bus, AccessibleRef element, CancellationToken ct)
     {
         var count = await CallAsync(bus, element, TextInterface, "GetNSelections", null,

@@ -197,6 +197,11 @@ namespace PopGuy.Debug
                 }));
                 return;
             }
+            if (OperatingSystem.IsLinux() && args.Contains("--probe-apps"))
+            {
+                AppsProbe.Start(dispatcher, exit);
+                return;
+            }
             if (OperatingSystem.IsLinux() && (args.Contains("--probe-ocr-expect") || args.Contains("--probe-ocr-rect")))
             {
                 if (OcrProbe.Start(args, dispatcher, exit)) return;
@@ -1441,6 +1446,43 @@ namespace PopGuy.Debug
             timer.Tick += (_, _) => done.TrySetResult();
             timer.Start();
             return done.Task;
+        }
+    }
+
+    /// <summary>
+    /// <c>--probe-apps</c>: lists the running apps with <see cref="AppIcons"/>, loads each one's icon, writes
+    /// <c>services</c> {event:"apps", running, withIcon, withName, ms} and exits. Counts only: no app name or path is written.
+    /// </summary>
+    internal static class AppsProbe
+    {
+        internal static void Start(DispatcherQueue dispatcher, Action exit)
+        {
+            Probes.MarkOnboarded();
+            dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => _ = Task.Run(() =>
+            {
+                try
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    var apps = AppIcons.RunningApps();
+                    var withIcon = 0;
+                    var withName = 0;
+                    foreach (var app in apps)
+                    {
+                        if (!string.Equals(app.DisplayName, app.Exe, StringComparison.OrdinalIgnoreCase)) withName++;
+                        if (app.Path is { } path && AppIcons.Load(path) is { Width: > 0, Height: > 0 }) withIcon++;
+                    }
+                    Probes.Write("services", new()
+                    {
+                        ["event"] = "apps", ["running"] = apps.Count, ["withIcon"] = withIcon, ["withName"] = withName,
+                        ["ms"] = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
+                    });
+                }
+                catch (Exception e)
+                {
+                    Probes.Write("services", new() { ["event"] = "apps", ["error"] = e.GetType().Name });
+                }
+                dispatcher.TryEnqueue(() => exit());
+            }));
         }
     }
 
