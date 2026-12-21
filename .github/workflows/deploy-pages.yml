@@ -7,7 +7,9 @@ name: Deploy Pages
 #     a mirror in dinhanhthi/dinhanhthi.github.io synced by scripts/sync-feed-mirror.sh.
 #     The old domain pg.dinhanhthi.com 301s here (Cloudflare). Every deploy replaces the
 #     whole site, so both must always ship in the same artifact.
-# Only website/dist and appcast.xml are published; docs/ and the app source never are.
+#   - the Linux update feed linux/update-feed.json + .sig (committed by linux/scripts/release.sh),
+#     served at https://popguy.coprimal.dev/linux/; copied on every deploy for the same reason.
+# Only website/dist, appcast.xml and the Linux feed are published; docs/ and the app source never are.
 # Requires Settings → Pages → Source = "GitHub Actions" and custom domain popguy.coprimal.dev.
 
 on:
@@ -15,6 +17,8 @@ on:
     branches: [main]
     paths:
       - 'appcast.xml'
+      - 'linux/update-feed.json'
+      - 'linux/update-feed.json.sig'
       - 'website/**'
       - '.github/workflows/deploy-pages.yml'
   workflow_dispatch:
@@ -57,6 +61,17 @@ jobs:
             cp website/dist/index.html "website/dist/$route.html"
           done
           cp website/dist/index.html website/dist/404.html
+      - name: Add the Linux update feed
+        run: |
+          # Both files or none: a feed without its signature (or the reverse) must never go live.
+          feed=linux/update-feed.json
+          if [[ -f "$feed" && -f "$feed.sig" ]]; then
+            mkdir -p website/dist/linux
+            cp "$feed" "$feed.sig" website/dist/linux/
+          elif [[ -f "$feed" || -f "$feed.sig" ]]; then
+            echo "::error::only one of $feed and $feed.sig exists"
+            exit 1
+          fi
       - uses: actions/upload-pages-artifact@v5
         with:
           path: website/dist

@@ -1,19 +1,23 @@
 ## Before
 
-This is a **version bump + changelog + ship** workflow for PopGuy. macOS and Windows share
+This is a **version bump + changelog + ship** workflow for PopGuy. macOS, Windows and Linux share
 **one version and one GitHub release**: tag `vX.Y.Z`, marked *Latest*, holding the macOS zip +
-DMG and the Windows packages (Setup.exe, Portable.zip, full nupkg and Velopack feed, for **x64
-and ARM64**). The release is driven **from this machine** by `scripts/ship.sh`: the macOS app is built, signed and notarized here (the local archive uses
-a warm SPM/Metal cache, far faster than an always-clean CI runner), while the Windows app is
-built by GitHub Actions (`windows-release.yml`, started by the tag push), never on this Mac.
-`deploy-pages.yml` then publishes the website and `appcast.xml` to Pages.
+DMG, the Windows packages (Setup.exe, Portable.zip, full nupkg and Velopack feed, for **x64
+and ARM64**) and the Linux packages (`PopGuy-linux-{x86_64,aarch64}.AppImage`,
+`PopGuy-linux-{amd64,arm64}.deb`, `SHA256SUMS-linux.txt`). The release is driven **from this machine** by `scripts/ship.sh`: the macOS app is built, signed and notarized here (the local archive uses
+a warm SPM/Metal cache, far faster than an always-clean CI runner), the Windows app is
+built by GitHub Actions (`windows-release.yml`, started by the tag push), never on this Mac, and
+the Linux app is built by `ship.sh`'s Linux leg (`scripts/linux-leg.sh`) in the Linux build VMs
+(arm64 and amd64), then published to the release, the apt repository
+(https://apt.coprimal.dev/popguy/) and the signed AppImage update feed (`linux/update-feed.json`).
+`deploy-pages.yml` then publishes the website, `appcast.xml` and the Linux feed to Pages.
 
 This **Before** section handles prep (commits → version → changelogs → file updates). The
 **After** section runs the release.
 
 **Fully autonomous — never ask the user anything.** Running `/cf-ship` is the approval for
-the whole flow: version bump, both changelogs, commit, push to `main`, and `scripts/ship.sh`
-(public GitHub Release + appcast). Do not ask to confirm the version, do not ask to review
+the whole flow: version bump, the three changelogs, commit, push to `main`, and `scripts/ship.sh`
+(public GitHub Release + appcast + apt + Linux feed). Do not ask to confirm the version, do not ask to review
 the changelogs, do not ask before pushing or before `ship.sh`. Decide with the rules below and
 keep going. These overrides beat the generic cf-ship rules:
 
@@ -24,9 +28,14 @@ keep going. These overrides beat the generic cf-ship rules:
 - **Never create a PR** — skip cf-ship's PR step.
 - A version in the hint (e.g. `/cf-ship 1.5.0`) is used as-is, skipping Step B2's classification.
 - The only stops are hard failures you cannot fix: a test that still fails after one re-run,
-  a build/notarize/publish script exiting non-zero, a failed Windows CI run, the branch is not
-  `main`, no user-facing commits on either platform (Step B1), or a feature/fix that exists
-  on only one platform (the parity gate in Step B1).
+  a build/notarize/publish script exiting non-zero, a failed Windows CI run, a failed Linux leg,
+  the branch is not `main`, no user-facing commits on any platform (Step B1), or a feature/fix
+  that is missing on a platform (the parity gate in Step B1).
+- **Waiting is not a stop.** `ship.sh` stopping before the tag with "wait and re-run, or pass
+  --no-linux" (`linux-leg.sh` exited 75: the Linux lock is held, or another project's Linux VM
+  runs) means wait about 20 minutes (ScheduleWakeup) and re-run `scripts/ship.sh`; nothing was
+  tagged or published. Use `scripts/ship.sh --no-linux` only when
+  the user asked for a release without Linux.
   A test that fails once and passes on re-run is flaky: record it with `capture-later.sh`
   and continue.
 
@@ -84,16 +93,19 @@ git rev-parse --abbrev-ref HEAD   # must be main (see above)
 LAST_TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo "")
 echo "Last tag: $LAST_TAG"
 
-# macOS commits — exclude website/, appcast, the Windows app, and meta commits
+# macOS commits — exclude website/, appcast, the Windows and Linux apps, and meta commits
 git log ${LAST_TAG:+"$LAST_TAG..HEAD"} --oneline --no-merges \
-  -- ':!website/' ':!appcast.xml' ':!windows/' ':!.github/workflows/windows*.yml'
+  -- ':!website/' ':!appcast.xml' ':!windows/' ':!.github/workflows/windows*.yml' ':!linux/'
 
 # Windows commits — the Windows app and its packaging
 git log ${LAST_TAG:+"$LAST_TAG..HEAD"} --oneline --no-merges \
   -- windows/ .github/workflows/windows*.yml
+
+# Linux commits — the Linux app (it also builds the shared windows/src/PopGuy.App sources)
+git log ${LAST_TAG:+"$LAST_TAG..HEAD"} --oneline --no-merges -- linux/
 ```
 
-Read both outputs. Ignore commits that are **not app-facing**:
+Read the three outputs. Ignore commits that are **not app-facing**:
 
 - Message starts with `release:`, `chore: bump`, or `release: appcast` (infrastructure).
 - Conventional-commit scope is `website` — `feat(website):`, `fix(website):`, `chore(website):`, etc.
@@ -107,35 +119,39 @@ Read both outputs. Ignore commits that are **not app-facing**:
   `No changes on macOS; this version ships with the Windows update.` entry (Step B3).
 - Windows: only the app (`windows/src/`) and its packaging (`windows-release.yml`) are
   user-facing. Tests, `windows/scripts/`, `windows/tools/` and `windows/README.md` are not.
+- Linux: the app (`linux/src/`, `linux/gnome-extension/`) and its packaging are user-facing, and
+  so is a user-facing change in the shared `windows/src/PopGuy.App` or `windows/src/PopGuy.Core`
+  sources (the Linux app links them). Tests, `linux/scripts/`, `linux/README.md` and the feed
+  commits `chore(release): linux feed vX.Y.Z` are not.
 
 **Website work never counts as a reason to bump or as changelog material.**
-`website/` deploys independently via Pages. It does not belong in either changelog
+`website/` deploys independently via Pages. It does not belong in any changelog
 (GitHub Release notes, Sparkle appcast notes) — the app's only changelogs since the website's
 changelog modal (`ChangelogModal.jsx` + `changelog.js`) was removed in `5d522f3`
 ("simplify landing, actions, and docs pages"). The website has no release-notes
-UI to update; the two `CHANGELOG.md` files are the sole source of truth now.
+UI to update; the three `CHANGELOG.md` files are the sole source of truth now.
 
-If **neither platform** has user-facing app commits after filtering, stop with
-`"No user-facing changes since $LAST_TAG — nothing to ship."`. If only one platform has them,
-the release still ships both apps (every release carries both platforms' assets, so the
+If **no platform** has user-facing app commits after filtering, stop with
+`"No user-facing changes since $LAST_TAG — nothing to ship."`. If only some platforms have them,
+the release still ships all three apps (every release carries every platform's assets, so the
 website's and the updaters' links to the Latest release never break).
 
-**Parity gate (blocks the release).** Every user-facing feature or fix must exist on **both**
-macOS and Windows before it ships. For each `feat`/`fix` in the macOS list, find its
-equivalent in the Windows list (and in Windows code already on `main`), and vice versa.
+**Parity gate (blocks the release).** Every user-facing feature or fix must exist on macOS,
+Windows **and** Linux before it ships. For each `feat`/`fix` in one platform's list, find its
+equivalent in the other two lists (and in their code already on `main`).
 Stop **before** bumping anything when one is missing, with
 `"Parity gap: <feature> exists on <platform> only — implement it on <other platform> before releasing."`,
 listing every gap. "Only one platform has user-facing commits" above is never an excuse for
 a gap. The only exceptions, which do not stop the release:
 - The user explicitly said, in this session or a durable rule, to skip that platform for it.
 - The change cannot apply there: a quirk of one OS or one source app (e.g. a Cursor/AX
-  positioning fix, a macOS TCC limit, a Windows UIA quirk) or an OS-specific API. Name it in
-  the summary.
+  positioning fix, a macOS TCC limit, a Windows UIA quirk, a GNOME Wayland limit) or an
+  OS-specific API. Name it in the summary.
 When in doubt whether it applies, treat it as a gap and stop.
 
 ### Step B2: Determine version bump level
 
-Classify the filtered commits of **both platforms together** (one version, one bump level),
+Classify the filtered commits of **all three platforms together** (one version, one bump level),
 using conventional commit prefixes:
 
 | Commits | Level |
@@ -150,7 +166,7 @@ Rules:
   behavior users rely on).
 - Count **features**, not commits: several `feat:` commits for the same feature (plan phases,
   follow-up `fix:` on it) count as one. Model-list refreshes and new catalog entries are
-  one feature each, not many. The same feature shipped on both platforms counts once.
+  one feature each, not many. The same feature shipped on several platforms counts once.
 - 1 or 2 new features with no breaking change → **PATCH** (e.g. v1.1.1 shipped one new option
   as a patch).
 - `*(website):` commits do **not** count as `feat:` (or any other prefix) for the bump.
@@ -175,10 +191,11 @@ New version     : X.Y+1.0 / X.Y.Z+1
 
 ### Step B3: Synthesize the changelogs
 
-**Two outputs, one heading:** a `## [X.Y.Z] - YYYY-MM-DD` section in `macos/CHANGELOG.md`
-and one with the **same heading** in `windows/CHANGELOG.md`. `publish-release.sh` composes
-the GitHub Release body from both (`## macOS` + the macOS section, `## Windows` + the Windows
-section + the install notes); the Sparkle appcast notes get the macOS section only.
+**Three outputs, one heading:** a `## [X.Y.Z] - YYYY-MM-DD` section in `macos/CHANGELOG.md`
+and one with the **same heading** in `windows/CHANGELOG.md` and in `linux/CHANGELOG.md`.
+`publish-release.sh` composes the GitHub Release body from all three (`## macOS` + the macOS
+section, `## Windows` + the Windows section + the install notes, `## Linux` + the Linux section
++ the Linux install notes); the Sparkle appcast notes get the macOS section only.
 
 Format: [Keep a Changelog](https://keepachangelog.com/) — technical but clear.
 Grouped by Added / Changed / Fixed. Use the actual commit messages as source material
@@ -209,31 +226,35 @@ A platform with **no user-facing change** still gets its section, with one entry
 - No changes on Windows; this version ships with the macOS update.
 ```
 
-(or `No changes on macOS; this version ships with the Windows update.` in `macos/CHANGELOG.md`).
+(or `No changes on macOS; this version ships with the Windows update.` in `macos/CHANGELOG.md`,
+and `No changes on Linux; this version ships with the macOS and Windows updates.` in
+`linux/CHANGELOG.md`; name the platforms that do have changes).
 
 **Never mention `website/` changes in the changelogs.** Only app behavior the user sees after
 they download or update. A landing-page redesign, docs restyle, or provider-logo tweak on the
 site is not a release-note item — even when the same git range includes those commits.
 
 **Never write install or SmartScreen notes in `windows/CHANGELOG.md`:** `publish-release.sh`
-appends `windows/scripts/install-notes.md` to the release body itself.
+appends `windows/scripts/install-notes.md` to the release body itself. The same goes for
+`linux/CHANGELOG.md` and `linux/scripts/install-notes.md`.
 
-If `## [Unreleased]` in `macos/CHANGELOG.md` already has entries, they belong to this release:
-move them into the new section and add any missing commits. Print both final sections in the
-chat for the record, then continue — do not wait for review.
+If `## [Unreleased]` in `macos/CHANGELOG.md` or `linux/CHANGELOG.md` already has entries, they
+belong to this release: move them into the new section (leave `## [Unreleased]` empty) and add
+any missing commits. Print the three final sections in the chat for the record, then continue —
+do not wait for review.
 
 ### Step B4: Update files
 
 **1. Update the changelogs** — prepend the new `## [X.Y.Z]` section after `## [Unreleased]` in
-`macos/CHANGELOG.md`, and above the previous version in `windows/CHANGELOG.md`. Keep existing
-entries intact.
+`macos/CHANGELOG.md` and `linux/CHANGELOG.md`, and above the previous version in
+`windows/CHANGELOG.md`. Keep existing entries intact.
 
 **2. Bump version** using the project script:
 ```bash
 scripts/bump-version.sh X.Y.Z
 ```
 This sets `MARKETING_VERSION` and increments `CURRENT_PROJECT_VERSION` in `project.pbxproj`,
-and sets `<Version>` in the App csproj (both apps, one version). Verify the diff:
+and sets `<Version>` in the App csproj (the Linux app reads the same one). Verify the diff:
 ```bash
 git diff macos/PopGuy.xcodeproj/project.pbxproj windows/src/PopGuy.App/PopGuy.App.csproj
 ```
@@ -246,6 +267,7 @@ Use `release: vX.Y.Z` as the commit message.
 **Files to stage (by explicit path):**
 - `macos/CHANGELOG.md`
 - `windows/CHANGELOG.md`
+- `linux/CHANGELOG.md`
 - `macos/PopGuy.xcodeproj/project.pbxproj`
 - `windows/src/PopGuy.App/PopGuy.App.csproj`
 
@@ -257,6 +279,10 @@ Run the release **after** the `release: vX.Y.Z` commit is on `main` (Step B5 pus
 Prereqs (one-time): Developer ID cert in the login Keychain, the
 `apple-notary` notarytool profile, Xcode 26+, Metal Toolchain, `gh` CLI authenticated with push
 rights on the Homebrew tap `Coprimal/homebrew-tap` (`ship.sh` checks it before the tag push).
+For Linux: the SSD `/Volumes/Thi2TB` mounted, the Linux build VMs in the registry, the feed key
+(Keychain service `popguy-linux-update-key`) and the shared apt key (service
+`coprimal-apt-signing-key`), and the `cloudflare` CLI signed in; `scripts/linux-leg.sh preflight`
+checks them all before the tag.
 
 ### Step A0: Check the notary profile (before the tag push)
 
@@ -279,51 +305,90 @@ scripts/ship.sh
 ```
 
 No prompts. It runs, in order:
-1. **Checks** — clean tree for every release path (`macos`, `windows`, `scripts`, `appcast.xml`,
-   `LICENSE`, `windows-release.yml`), pbxproj `MARKETING_VERSION` == App csproj `<Version>`, both
-   changelogs have `## [X.Y.Z]`, branch `main`, tag `vX.Y.Z` absent on this Mac and on origin,
-   `gh` authenticated, push rights on the Homebrew tap `Coprimal/homebrew-tap`.
+1. **Checks** — clean tree for every release path (`macos`, `windows`, `linux`, `scripts`,
+   `appcast.xml`, `LICENSE`, `windows-release.yml`), pbxproj `MARKETING_VERSION` == App csproj
+   `<Version>`, the three changelogs have `## [X.Y.Z]`, branch `main`, tag `vX.Y.Z` absent on this
+   Mac and on origin, `gh` authenticated, push rights on the Homebrew tap `Coprimal/homebrew-tap`.
+   Then `scripts/linux-leg.sh preflight` and `scripts/linux-leg.sh lock vX.Y.Z` (the Linux lock;
+   the first Linux release prints a "seed" line: the apt index is built from scratch). Their exit
+   75 stops `ship.sh` before the tag (it exits 75 too) with "wait and re-run, or pass
+   --no-linux": wait about 20 minutes and re-run `scripts/ship.sh` (see the top of Before). Any
+   other failure of these two also stops it before the tag; nothing was tagged.
 2. **Tag first** — creates the annotated tag `vX.Y.Z` at HEAD and pushes it. The push starts
-   `windows-release.yml` on GitHub Actions (x64 and ARM64, in parallel with the Mac build).
+   `windows-release.yml` on GitHub Actions (x64 and ARM64, in parallel with the Mac build), and
+   `ship.sh` starts the Linux leg in the background (`linux-leg.sh start`: `buildvm.sh all package`
+   of the tag's commit in the Linux build VMs, arm64 then amd64, log in
+   `/Volumes/Thi2TB/vmpal-build/PopGuy/logs/vX.Y.Z.linux-leg.log`). The amd64 build runs through Rosetta and is slow:
+   expect tens of minutes; it overlaps with the Mac and Windows builds.
 3. `build-and-notarize.sh` — archive → Developer ID sign → notarize + staple → DMG
    (~15-25 min), then checks that HEAD and the release paths did not change meanwhile.
 4. `windows/scripts/fetch-release.sh` — waits for the Windows run of the tag's commit, downloads
    both architectures' packages to `build/windows-release/X.Y.Z/` and checks each has its
    Setup.exe, Portable.zip, full nupkg and `releases.win-<arch>.json` naming this version.
-5. `publish-release.sh --windows <dir> <zip>` (non-interactive) — reuses the pushed tag only if it
+   Then `linux-leg.sh finish vX.Y.Z` waits for the Linux leg (it may still be in the amd64
+   build), checks the 5 files in `/Volumes/Thi2TB/vmpal-build/PopGuy/release/vX.Y.Z/` with
+   `linux/scripts/release.sh --check`; `linux-leg.sh release` then frees the Linux lock and stops
+   the build VMs.
+5. `publish-release.sh --windows <dir> --linux /Volumes/Thi2TB/vmpal-build/PopGuy/release/vX.Y.Z <zip>`
+   (non-interactive) — reuses the pushed tag only if it
    points at HEAD locally and on origin, creates the release as a **draft** with the zip and the
-   composed notes, uploads the DMG and the Windows packages, then publishes it as **Latest**.
-   Nothing is public until every asset is in place. It also writes the Sparkle notes file
-   (macOS section only).
+   composed notes, uploads the DMG, the Windows packages and the 5 Linux assets, then publishes
+   it as **Latest**. Nothing is public until every asset is in place. It also writes the Sparkle
+   notes file (macOS section only).
 6. `publish-appcast.sh` — generates the appcast, commits + pushes `appcast.xml` (the push
    redeploys Pages, with the new version in the website header). It also syncs the old-feed
    mirror (`scripts/sync-feed-mirror.sh`), then waits (up to 10 min) until
    https://popguy.coprimal.dev/appcast.xml lists `/vX.Y.Z/`.
-7. `publish-cask.sh` — writes `Casks/popguy.rb` to the tap `Coprimal/homebrew-tap` (`brew install --cask coprimal/tap/popguy`) through
+7. `linux/scripts/release.sh --publish vX.Y.Z` — checks the Linux files against the published
+   release, publishes the two .debs to the apt repository (`apt-publish.sh`; the first Linux
+   release builds the index from scratch, "seed mode", by itself), then renders, signs, commits
+   (`chore(release): linux feed vX.Y.Z`) and pushes `linux/update-feed.json` and its `.sig` on
+   `main` and waits (up to 20 min) until https://popguy.coprimal.dev/linux/update-feed.json serves
+   X.Y.Z with a verifying signature. It runs before the cask, so a cask failure never leaves the
+   Linux assets without apt or a feed.
+8. `publish-cask.sh` — writes `Casks/popguy.rb` to the tap `Coprimal/homebrew-tap` (`brew install --cask coprimal/tap/popguy`) through
    the GitHub API, with the sha256 GitHub reports for the release DMG; does nothing when the tap
    already has it. The release is complete by then, so `ship.sh` never undoes anything here.
 
-If Keychain prompts appear during notarization or appcast signing, click **Always Allow**.
+If Keychain prompts appear during notarization, appcast, feed or apt signing, click **Always Allow**.
+
+`scripts/ship.sh --no-linux` (only when the user asked for it) skips every Linux step and writes
+`/Volumes/Thi2TB/vmpal-build/PopGuy/release/vX.Y.Z.no-linux`, so `clean-local.sh` does not wait for
+Linux assets; the release then has no Linux packages and the website's Linux links 404 until the
+next release with Linux.
 
 On a failure after the tag push, what to do depends on whether the release is already public:
 
 - **Before `publish-release.sh` has published it** (a failed Windows CI run, notarization,
-  `fetch-release.sh`, or the draft's upload or publish): report the failing job or step, run
+  `fetch-release.sh`, a failed Linux build or `linux-leg.sh finish` check, or the draft's upload
+  or publish): report the failing job or step (for Linux, the log
+  `/Volumes/Thi2TB/vmpal-build/PopGuy/logs/vX.Y.Z.linux-leg.log`; when the Linux build still
+  runs, `ship.sh` first waits for it to end (not on Ctrl-C, which aborts it), then releases the
+  Linux lock and keeps the Linux outputs; nothing Linux is published), run
   the printed undo so the tag does not dangle, and stop. Before any `gh release delete`, run
   `gh release view vX.Y.Z --json isDraft`: delete the release only when it is a draft
   (`"isDraft": true`); when no release exists, delete only the tag; when it says `false`, the
   release is public, so follow the next bullet instead. Do not resume the draft with the
-  printed `--clobber` upload. The `release: vX.Y.Z` commit stays on `main`; a later `ship.sh`
-  run tags it again.
+  printed `--clobber` upload (its hint lists the 5 Linux assets too). The `release: vX.Y.Z`
+  commit stays on `main`; a later `ship.sh` run tags it again.
 - **After `publish-release.sh` has published it** (`ship.sh` says the release is published but
   the appcast step did not finish: appcast commit/push, old-feed mirror sync, Pages deploy or
-  feed check): the macOS zip and DMG, the Windows installers and the Velopack feed are already
-  public. The only automatic action is **one** re-run of
+  feed check): the macOS zip and DMG, the Windows installers and the Velopack feed, and the 5
+  Linux assets are already public. The only automatic action is **one** re-run of
   `scripts/publish-appcast.sh build/export/PopGuy-X.Y.Z.zip` (safe to re-run: it commits only
   when `appcast.xml` changed, retries the push and the mirror sync, and waits for the live
-  feed again); if it fails again, stop and report the error it prints.
+  feed again); if it fails again, stop and report the error it prints. When it succeeds, the
+  Linux step and the cask never ran: run **one** `linux/scripts/release.sh --publish vX.Y.Z`
+  (next bullet), then the cask re-run (last bullet).
   **Never delete a published release or its tag**, even though `ship.sh` also prints the full
   undo: that one is for a human deciding to pull a bad release.
+- **Only the Linux step failed** (`ship.sh` says the release and appcast are out but the Linux
+  step (`linux/scripts/release.sh --publish`) did not finish: apt publish, feed signing, the feed
+  commit/push, the Pages deploy or the up-to-20-min feed wait): the Linux assets are already on
+  the release. **One** re-run of `linux/scripts/release.sh --publish vX.Y.Z` (idempotent: it
+  skips what is done and waits for the live feed again), then the cask re-run below (the cask
+  comes after the Linux step, so it never ran); if it fails again, stop and report its error. Never add `--republish` on your
+  own: it is for a human re-publishing a pulled feed.
 - **Only the Homebrew cask failed** (`ship.sh` says the release and appcast are out but the cask
   was not updated): **one** re-run of `GH_REPO=Coprimal/PopGuy scripts/publish-cask.sh X.Y.Z` (safe to re-run, needs
   no local file); if it fails again, stop and report its error. Check the cask before the summary
@@ -333,8 +398,9 @@ On a failure after the tag push, what to do depends on whether the release is al
 
 ### Step A1b: Delete this Mac's orphan builds
 
-Last, once the release, the live feed and the cask are all out (the script refuses otherwise),
-delete the builds that pile up on this Mac. Never run it after a failed or partial release.
+Last, once the release (with its 5 Linux assets), the live feed and the cask are all out (the
+script refuses otherwise), delete the builds that pile up on this Mac and in the Linux build VMs.
+Never run it after a failed or partial release.
 
 ```bash
 scripts/clean-local.sh
@@ -342,9 +408,13 @@ scripts/clean-local.sh
 
 It deletes `build/windows-release/<v>` of every version but this one, `build/appcast-archives/`,
 `build/export/dmg-stage`, `build/export/PopGuy.app`, `build/ship-*.log` and stale `PopGuy-*`
-DerivedData folders (their `WorkspacePath` is gone). It keeps `build/PopGuy.xcarchive`, this
-version's zip, DMG and notes, and the main checkout's DerivedData. A failure here is reported in
-the summary, never a reason to touch the release. Report the size line it prints.
+DerivedData folders (their `WorkspacePath` is gone), and on the SSD
+`/Volumes/Thi2TB/vmpal-build/PopGuy/` the older `release/v*`, every `release/test-*` and
+`publish/`. When the Linux lock is free it also empties both Linux build VMs' build output
+(`buildvm.sh <arm64|amd64> clean`, lock taken as `clean-vX.Y.Z` and released on exit); a held
+lock only skips that part. It keeps `build/PopGuy.xcarchive`, this version's zip, DMG and notes,
+`release/vX.Y.Z` on the SSD, and the main checkout's DerivedData. A failure here is reported in
+the summary, never a reason to touch the release. Report the size lines it prints.
 
 ### Step A2: Print summary
 
@@ -355,7 +425,10 @@ Shipped PopGuy vX.Y.Z — one release, Latest:
             Appcast: https://popguy.coprimal.dev/appcast.xml
             Homebrew: brew install --cask coprimal/tap/popguy
   Windows — Setup.exe + Portable.zip for x64 and ARM64 (or: no changes, ships with the macOS update)
-  This Mac — orphan builds deleted: build/ {before} MB → {after} MB
+  Linux: published (AppImage + .deb, x64 + arm64, apt)  (or: skipped with --no-linux)
+            Feed: https://popguy.coprimal.dev/linux/update-feed.json
+            apt: https://apt.coprimal.dev/popguy/
+  This Mac — orphan builds deleted: build/ {before} MB → {after} MB, SSD {before} MB → {after} MB
 ```
 
 ---
@@ -366,9 +439,9 @@ Shipped PopGuy vX.Y.Z — one release, Latest:
 - **Never create a PR** — releases go straight to `main`.
 - **Never auto-bump MAJOR** — MAJOR only when the user passes it in the hint.
 - **Prefer PATCH** — MINOR only for 3+ distinct new features or a breaking change.
-- **One version, one release** — both apps always ship together under `vX.Y.Z`, published as
-  *Latest* with both platforms' assets (the website's and README's `/releases/latest` links and
-  the Windows updater depend on it). Never publish the draft without the Windows packages: a
+- **One version, one release** — the three apps always ship together under `vX.Y.Z`, published as
+  *Latest* with every platform's assets (the website's and README's `/releases/latest` links and
+  the Windows and Linux updaters depend on it). Never publish the draft without the Windows packages: a
   Velopack feed needs its nupkg in the same release.
 - **Release from this Mac with `ship.sh`** — never pre-create or push the tag yourself; `ship.sh`
   tags the version-bumped commit at HEAD, and that tag push is what starts the Windows build.
@@ -382,17 +455,21 @@ Shipped PopGuy vX.Y.Z — one release, Latest:
 - **Website changes never go in release notes** — ignore `website/` and
   `*(website):` commits for bump classification and the changelogs. The website
   has had no release-notes UI since `5d522f3` removed its changelog modal.
-- **Always print both changelog sections** in the chat (Step B3) — for the record, not for review.
+- **Always print the three changelog sections** in the chat (Step B3) — for the record, not for review.
 - **Verify the archive after pbxproj changes** — a normal build can pass while `archive` fails
   (e.g. the MLX bundle symlink → `cp -RL` fix). Only `xcodebuild archive` catches it.
 - **If a step is unclear, pick the most conservative option and continue** (e.g. PATCH over
   MINOR). Mention the choice in the final summary, then update this SKILL.md to encode it so
   the same doubt never comes up again.
 - **Only commit these files per release:** `macos/CHANGELOG.md`, `windows/CHANGELOG.md`,
-  `macos/PopGuy.xcodeproj/project.pbxproj`, `windows/src/PopGuy.App/PopGuy.App.csproj` (and
-  `appcast.xml`, which `publish-appcast.sh` commits; `publish-cask.sh` commits only to the tap
+  `linux/CHANGELOG.md`, `macos/PopGuy.xcodeproj/project.pbxproj`,
+  `windows/src/PopGuy.App/PopGuy.App.csproj` (and `appcast.xml`, which `publish-appcast.sh`
+  commits, and `linux/update-feed.json` + `linux/update-feed.json.sig`, which
+  `linux/scripts/release.sh --publish` commits; `publish-cask.sh` commits only to the tap
   `Coprimal/homebrew-tap`). Never stage build artifacts
   (`build/export/`, `build/windows-release/`), secrets, or `ExportOptions.plist`.
+- **Linux release builds only in the Linux build VMs**, through `ship.sh`'s Linux leg — never on
+  this Mac, in OrbStack, in a test VM or on GitHub Actions. Never write VM names or ids anywhere.
 - **Windows release builds only on GitHub Actions** (until the local release leg lands) — never `vpk`/release
   `dotnet publish` on this Mac or in a VM; dev builds use `windows/scripts/vm-build.sh`.
 - **Windows is not code-signed** (no Azure Trusted Signing outside the US/Canada): every release
