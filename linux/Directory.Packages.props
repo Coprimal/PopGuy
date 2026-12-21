@@ -2,6 +2,9 @@
   <Import Project="$(MSBuildThisFileDirectory)../windows/Directory.Packages.props" />
   <ItemGroup>
     <!-- MIT licence. D-Bus client for AT-SPI (and, in Phase 14, the StatusNotifierItem tray). -->
+    <!-- Ed25519 for the update feed's signature (signed by tools/FeedSigner, checked by Linux.Core's UpdateFeed):
+         .NET 10 has no public Ed25519 API (dotnet/runtime#63174). MIT, managed only. -->
+    <PackageVersion Include="BouncyCastle.Cryptography" Version="2.7.0" />
     <PackageVersion Include="Tmds.DBus.Protocol" Version="0.95.2" />
   </ItemGroup>
 </Project>

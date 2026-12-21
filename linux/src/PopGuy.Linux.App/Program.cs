@@ -24,6 +24,11 @@ namespace PopGuy.Linux
             // entry and the portal app id (AppImage runs only) follow, before the first hotkey or tray registration.
             if (!smoke && OperatingSystem.IsLinux())
             {
+                // A relaunch after an update (--wait-pid <pid>) first waits up to 10 s for the old process to exit, so this
+                // process, not the old one, owns the bus name.
+                if (PopGuy.Linux.Core.Update.UpdateInstall.ParseWaitPid(Environment.GetCommandLineArgs(), Environment.ProcessId)
+                    is { } previous)
+                    PopGuy.Linux.Core.Update.UpdateInstall.WaitForExit(previous, TimeSpan.FromSeconds(10));
                 _ = Microsoft.Windows.AppLifecycle.AppInstance.FindOrRegisterForKey("PopGuy");
                 _ = PopGuy.Linux.DesktopRegistration.RegisterAsync();
                 _ = Task.Run(PopGuy.Composer.CommandInstaller.RefreshIfInstalled);
