@@ -182,17 +182,28 @@ describe("website routes", () => {
   });
 
   it("keeps the Linux downloads as note links, x64 by default, for other visitors", () => {
-    renderAt("/");
+    // jsdom puts the host OS in its user agent, so a Linux CI runner would look like a Linux visitor.
+    const userAgent = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+    });
+    try {
+      renderAt("/");
 
-    expect(hero().queryByRole("link", { name: /^Download for Linux/ })).not.toBeInTheDocument();
-    expect(hero().getByRole("link", { name: "AppImage" })).toHaveAttribute(
-      "href",
-      "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-x86_64.AppImage"
-    );
-    expect(hero().getByRole("link", { name: ".deb" })).toHaveAttribute(
-      "href",
-      "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-amd64.deb"
-    );
+      expect(hero().queryByRole("link", { name: /^Download for Linux/ })).not.toBeInTheDocument();
+      expect(hero().getByRole("link", { name: "AppImage" })).toHaveAttribute(
+        "href",
+        "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-x86_64.AppImage"
+      );
+      expect(hero().getByRole("link", { name: ".deb" })).toHaveAttribute(
+        "href",
+        "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-amd64.deb"
+      );
+    } finally {
+      if (userAgent) Object.defineProperty(window.navigator, "userAgent", userAgent);
+      else delete window.navigator.userAgent;
+    }
   });
 
   it("lists the Linux builds on the docs page", () => {
