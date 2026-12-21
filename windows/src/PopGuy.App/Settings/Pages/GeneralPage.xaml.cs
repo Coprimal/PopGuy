@@ -8,6 +8,9 @@ using PopGuy.Controls;
 using PopGuy.Core.Text;
 using PopGuy.Platform.SystemServices;
 using PopGuy.Services;
+#if HAS_UNO
+using PopGuy.Shims;
+#endif
 
 namespace PopGuy.Settings.Pages;
 
@@ -58,6 +61,9 @@ public sealed partial class GeneralPage : Page
         PromptBox.LostFocus += (_, _) => SavePrompt();
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+#if HAS_UNO
+        LinuxSetup();
+#endif
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -223,4 +229,24 @@ public sealed partial class GeneralPage : Page
 
     private static bool IsRegistryError(Exception e) =>
         e is IOException or UnauthorizedAccessException or SecurityException or InvalidOperationException;
+#if HAS_UNO
+    // Linux: the Windows wording is replaced once loaded, and a Wayland session gets the GNOME Shell helper's state.
+
+    private Action? _untrackHelper;
+
+    private void LinuxSetup()
+    {
+        Loaded += (_, _) => LinuxUiText.Apply(this);
+        if (!LinuxUiText.ShowsHelper) return;
+        AppTab.Children.Add(LinuxUiText.HelperStatusCard(out var status));
+        Loaded += (_, _) =>
+            _untrackHelper ??= LinuxUiText.TrackHelper(DispatcherQueue, s => status.Text = LinuxUiText.HelperStateText(s));
+        Unloaded += (_, _) =>
+        {
+            if (IsLoaded) return;
+            _untrackHelper?.Invoke();
+            _untrackHelper = null;
+        };
+    }
+#endif
 }

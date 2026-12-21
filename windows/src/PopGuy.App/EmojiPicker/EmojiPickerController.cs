@@ -113,13 +113,19 @@ internal sealed class EmojiPickerController
     /// <summary>The catalog capped at what the system font draws, its index and the model. Thread pool.</summary>
     private static LoadedCatalog Build(string usageFile)
     {
+#if HAS_UNO
+        // Linux has no Windows build number or registry: the catalog is capped at what the Noto emoji font of the supported distros draws.
+        const double maxVersion = 15.0;
+#else
         var maxVersion = EmojiCatalog.MaxEmojiVersion(Environment.OSVersion.Version.Build, ReadUbr());
+#endif
         var index = new CatalogIndex(EmojiCatalog.Load(maxVersion, hideCountryFlags: true));
         var frecency = new EmojiFrecency(usageFile);
         var model = new EmojiPickerModel(new PickerCatalog(index), new EmojiSearch(index), frecency);
         return new LoadedCatalog(model, frecency, index.Emojis.Count, maxVersion);
     }
 
+#if !HAS_UNO
     /// <summary>The Windows update build revision (the font updates ship in cumulative updates); 0 when unreadable.</summary>
     private static int ReadUbr()
     {
@@ -133,6 +139,7 @@ internal sealed class EmojiPickerController
             return 0;
         }
     }
+#endif
 
     /// <summary>
     /// Hides the picker, cancels an opening in flight, frees the catalog and closes the window (the feature was turned

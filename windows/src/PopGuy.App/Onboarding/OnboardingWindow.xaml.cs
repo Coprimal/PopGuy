@@ -18,6 +18,11 @@ using PopGuy.Services;
 using Windows.Graphics;
 using VirtualKey = Windows.System.VirtualKey;
 using DrawingPoint = System.Drawing.Point;
+#if HAS_UNO
+using PopGuy.Linux.Core.Session;
+using PopGuy.Platform.Session;
+using PopGuy.Shims;
+#endif
 
 namespace PopGuy.Onboarding;
 
@@ -101,6 +106,9 @@ public sealed partial class OnboardingWindow : Window
             EmojiStep(),
             FinishStep(),
         ];
+#if HAS_UNO
+        LinuxSteps();
+#endif
         _dots = new Ellipse[StepCount];
         for (var i = 0; i < StepCount; i++)
         {
@@ -619,6 +627,70 @@ public sealed partial class OnboardingWindow : Window
     private Style Res(string key) => (Style)RootGrid.Resources[key];
 
     private static Style AppStyle(string key) => (Style)Application.Current.Resources[key];
+#if HAS_UNO
+    // Linux: the Windows wording is replaced in the built steps, and a Wayland session gets the GNOME Shell helper card
+    // on the "How PopGuy Reads Text" step (nothing extra on X11).
+
+    private void LinuxSteps()
+    {
+        if (LinuxHelperCard() is { } card) ((StackPanel)_steps[1]).Children.Add(card);
+        foreach (var step in _steps) LinuxUiText.Apply((FrameworkElement)step);
+        RootGrid.Loaded += (_, _) => LinuxUiText.Apply(RootGrid);
+    }
+
+    private UIElement? LinuxHelperCard()
+    {
+        if (!LinuxUiText.ShowsHelper) return null;
+        var gnome = LinuxSession.Kind == SessionKind.GnomeWayland;
+        var intro = Secondary(
+            "On Wayland, apps can't see your selection or press keys in other apps. PopGuy installs a small GNOME Shell " +
+            "helper extension for that; it only talks to PopGuy.");
+        var status = new TextBlock { TextWrapping = TextWrapping.Wrap };
+        var progress = Secondary("");
+        var install = new Button();
+        var relogin = Secondary("Log out and back in once: GNOME Shell on Wayland loads new extensions only at log in.");
+        var consent = new CheckBox
+        {
+            Content = "Also turn on GNOME's user extensions. This turns on all your other user extensions too.",
+        };
+        var turnOn = new Button { Content = "Turn on user extensions", IsEnabled = false };
+        consent.Checked += (_, _) => turnOn.IsEnabled = true;
+        consent.Unchecked += (_, _) => turnOn.IsEnabled = false;
+
+        async void Run(bool turnOnUserExtensions)
+        {
+            install.IsEnabled = false;
+            turnOn.IsEnabled = false;
+            progress.Text = "Working...";
+            progress.Visibility = Visibility.Visible;
+            var ok = await ShellHelper.InstallAsync(
+                turnOnUserExtensions, line => DispatcherQueue.TryEnqueue(() => progress.Text = line));
+            if (!ok) progress.Text = "The helper could not be set up. " + progress.Text;
+            install.IsEnabled = true;
+            turnOn.IsEnabled = consent.IsChecked == true;
+        }
+        install.Click += (_, _) => Run(false);
+        turnOn.Click += (_, _) => Run(true);
+
+        void Show(ShellHelperState state)
+        {
+            var unsupported = state == ShellHelperState.UnsupportedShell;
+            status.Text = LinuxUiText.HelperStateText(state);
+            intro.Visibility = gnome && !unsupported ? Visibility.Visible : Visibility.Collapsed;
+            install.Content = state == ShellHelperState.Disabled ? "Enable helper" : "Install helper";
+            install.Visibility = gnome && state is ShellHelperState.NotInstalled or ShellHelperState.Disabled
+                ? Visibility.Visible : Visibility.Collapsed;
+            var needsConsent = gnome && state == ShellHelperState.UserExtensionsOff;
+            consent.Visibility = turnOn.Visibility = needsConsent ? Visibility.Visible : Visibility.Collapsed;
+            relogin.Visibility = gnome && state == ShellHelperState.NeedsRelogin ? Visibility.Visible : Visibility.Collapsed;
+            progress.Visibility = progress.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        var untrack = LinuxUiText.TrackHelper(DispatcherQueue, Show);
+        Closed += (_, _) => untrack();
+        return Card(intro, status, install, consent, turnOn, relogin, progress);
+    }
+#endif
 
     // Lifetime.
 

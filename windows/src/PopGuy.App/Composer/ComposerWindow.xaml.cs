@@ -391,6 +391,9 @@ public sealed partial class ComposerWindow : Window
     /// </summary>
     private void ForceForeground()
     {
+#if HAS_UNO
+        ToolbarWindowStyle.ForceForeground(Hwnd);
+#else
         var foreground = ToolbarWindowStyle.ForegroundWindow();
         var foregroundThread = foreground == 0 ? 0 : GetWindowThreadProcessId(foreground, 0);
         var thread = GetCurrentThreadId();
@@ -403,6 +406,7 @@ public sealed partial class ComposerWindow : Window
         {
             if (attached) AttachThreadInput(thread, foregroundThread, false);
         }
+#endif
     }
 
     /// <summary>
@@ -1186,6 +1190,7 @@ public sealed partial class ComposerWindow : Window
         selection.ScrollIntoView(PointOptions.None);
     }
 
+#if !HAS_UNO
     // Win32: the foreground-unlock lever (not in PopGuy.Platform's CsWin32 set).
 
     [DllImport("user32.dll", ExactSpelling = true)]
@@ -1197,4 +1202,5 @@ public sealed partial class ComposerWindow : Window
 
     [DllImport("kernel32.dll", ExactSpelling = true)]
     private static extern uint GetCurrentThreadId();
+#endif
 }
