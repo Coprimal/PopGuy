@@ -18,6 +18,13 @@ Thanks for your interest — contributions are welcome!
      [Local build in the Windows VM](windows/README.md#local-build-in-the-windows-vm).
   3. UI text is English only; tooltips go through the app's `HoverTooltip`, never the default WinUI tooltip.
 
+- **Changing the Linux port (`linux/`)?**
+  1. Every change ships on all three platforms: `macos/`, `windows/` and `linux/`. Check whether the other apps have the same bug or lack the feature, and skip a side only when the change cannot apply there.
+  2. Linux compiles the Windows app's WinUI sources (an Uno head), so shared files under `windows/` stay shared. A platform difference goes in a Linux twin under `linux/src/PopGuy.Linux.App/Twins`, or, in shared code-behind, behind `#if HAS_UNO`. Shared XAML is never edited for Linux.
+  3. Run the gates. The Windows tests on the Mac: `dotnet test windows/tests/PopGuy.Tests/PopGuy.Tests.csproj`. Then `linux/scripts/buildvm.sh gate` for both `arm64` and `amd64` in the Linux build VMs (build and tests run there, never on the Mac, and never in a test VM). Also check that the shared `windows/` files are byte-identical to the original with `HAS_UNO` off: run them through `unifdef` (the `HAS_UNO` branches removed) and compare.
+  4. GUI checks run in the test VMs by role: the Wayland test VM (GNOME 50) and the X11 test VM (Ubuntu on Xorg). The build VMs are build-only. Only one Linux VM runs at a time, under the lock described in [linux/README.md](linux/README.md).
+  5. UI text is English only; tooltips go through the shared `HoverTooltip`.
+
 ## Update feed
 
 - New macOS builds (1.4.12 and later) read the Sparkle feed https://popguy.coprimal.dev/appcast.xml. It is deployed

@@ -1,8 +1,17 @@
-import { DOWNLOAD_URL, WINDOWS_DOWNLOAD_ARM64, WINDOWS_DOWNLOAD_X64, WINDOWS_PORTABLE_ARM64, WINDOWS_PORTABLE_X64 } from "../constants";
+import {
+  DOWNLOAD_URL,
+  LINUX_APPIMAGE_ARM64,
+  LINUX_APPIMAGE_X64,
+  LINUX_APT_URL,
+  LINUX_DEB_ARM64,
+  LINUX_DEB_X64,
+  WINDOWS_DOWNLOAD_ARM64, WINDOWS_DOWNLOAD_X64, WINDOWS_PORTABLE_ARM64, WINDOWS_PORTABLE_X64
+} from "../constants";
 
 export const docsSections = [
   "Installation",
   "Windows",
+  "Linux",
   "Action Types",
   "Create an Action",
   "Create a Plugin",
@@ -71,6 +80,43 @@ export const docsContent = {
           "In apps that don't share their selected text, use Ctrl+C+C or a shortcut instead of Show on Text Selection",
           "Local models run with llama.cpp and need the Visual C++ Runtime, which the installer adds"
         ]
+      }
+    ]
+  },
+  Linux: {
+    summary: "PopGuy for Linux: the same toolbar, actions and providers, for X11 and GNOME 50 Wayland.",
+    sections: [
+      {
+        title: "Install",
+        steps: [
+          "Download `PopGuy-linux-x86_64.AppImage` for most PCs.",
+          "Or `PopGuy-linux-aarch64.AppImage` for Arm PCs.",
+          "Or the package: `PopGuy-linux-amd64.deb` for most PCs.",
+          "Or `PopGuy-linux-arm64.deb` for Arm PCs.",
+          "Run an AppImage after `chmod +x`: it updates itself. Install a package with `sudo apt install ./PopGuy-linux-amd64.deb`."
+        ],
+        stepLinks: [LINUX_APPIMAGE_X64, LINUX_APPIMAGE_ARM64, LINUX_DEB_X64, LINUX_DEB_ARM64]
+      },
+      {
+        title: "Install with apt",
+        steps: [
+          "Add the signing keyring and the PopGuy source, following the one-liner on the apt page.",
+          "Then `sudo apt install popguy`, and updates arrive with the rest of your system."
+        ],
+        stepLinks: [LINUX_APT_URL]
+      },
+      {
+        title: "Requirements",
+        bullets: [
+          "glibc 2.35 or newer (Ubuntu 22.04 or newer), x64 or ARM64",
+          "X11, or GNOME 50 Wayland with the PopGuy GNOME helper",
+          "GNOME 46 Wayland (the Ubuntu 24.04 default) is unsupported: choose the Ubuntu on Xorg session at the login screen",
+          "Local models on ARM64 need glibc 2.38 or newer"
+        ]
+      },
+      {
+        title: "The GNOME helper",
+        body: "On Wayland an app cannot read the selection or the pointer position of other apps. PopGuy ships a small GNOME helper for GNOME 50 that reports the selection and where to show the toolbar. Without it PopGuy's keyboard shortcuts still work, but it cannot see your selection or place the toolbar next to it. On X11 no helper is needed."
       }
     ]
   },
