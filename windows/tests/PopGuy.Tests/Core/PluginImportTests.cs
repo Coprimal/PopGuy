@@ -64,7 +64,7 @@ public class PluginImportTests
         Assert.Equal(
             [
                 ("Alfred", "icon 'bowler.png' not supported, using default icon"),
-                ("Alfred", PopClipAdapter.NotRunnableOnWindowsReason),
+                ("Alfred", PopClipAdapter.NotRunnableReason),
             ],
             Notes(result));
     }
@@ -98,19 +98,19 @@ public class PluginImportTests
         Assert.Equal(CustomActionType.ShellScript, shell.Action.Type);
         Assert.Equal("echo \"$POPGUY_TEXT\" | tr a-z A-Z; echo $POPCLIP_URLS", shell.Action.ScriptSource);
         Assert.Equal(AfterRunBehavior.PasteResult, shell.Action.AfterRun);
-        // zsh origin: no PowerShell shell, imported disabled, as the native JSON import does.
+        // zsh origin: no PowerShell shell; disabled on Windows (as the native JSON import does), enabled on Linux (bash).
         Assert.Null(shell.Action.Shell);
         Assert.True(shell.WrittenForMacShell);
-        Assert.False(shell.Action.IsEnabled);
+        Assert.Equal(OperatingSystem.IsLinux(), shell.Action.IsEnabled);
         Assert.Equal(CustomActionType.RunShortcut, shortcut.Action.Type);
         Assert.Equal("Send Mail", shortcut.Action.ScriptSource);
         Assert.Equal(
             [
                 ("Upper", "uses PopClip variable(s) not translated: POPCLIP_URLS"),
-                ("Upper", PopClipAdapter.WrittenForZshReason),
+                ("Upper", PopClipAdapter.WrittenForZshNote),
                 ("Hello", "JavaScript actions are not supported"),
                 ("Mail", "requirement 'url' not enforced"),
-                ("Mail", PopClipAdapter.NotRunnableOnWindowsReason),
+                ("Mail", PopClipAdapter.NotRunnableReason),
                 ("Mixed", "Plugin options are not supported (actions imported without options)"),
             ],
             Notes(result));

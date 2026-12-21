@@ -163,6 +163,9 @@ public sealed partial class FollowUpWindow : Window
         CopyButton.Click += OnCopyClick;
         PutBackButton.Click += OnPutBackClick;
         InputBox.PreviewKeyDown += OnInputPreviewKeyDown;
+#if HAS_UNO
+        PopGuy.Shims.UnoKeyInput.StopTextInputWhenHandled(InputBox);
+#endif
         InputBox.TextChanged += OnInputTextChanged;
         InputBox.TextCompositionStarted += OnInputCompositionStarted;
         InputBox.TextCompositionEnded += OnInputCompositionEnded;

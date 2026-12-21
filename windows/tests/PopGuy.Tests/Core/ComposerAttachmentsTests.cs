@@ -10,6 +10,7 @@ public sealed class ComposerAttachmentsTests
     [Fact]
     public void FindsPathQuotedPathAndCliImageItemsWithUtf16Ranges()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Drive-letter paths are Windows/macOS rules; Linux takes POSIX paths.");
         // The emoji is 2 UTF-16 units, so every range after it is shifted by 2.
         var text = "😀 " + @"@C:\tmp\a.png @""C:\tmp\my shots\b.JPG"" [Image #12] x@C:/c.png @C:\d.txt @rel\e.png [Pasted image #3]";
 
@@ -31,6 +32,7 @@ public sealed class ComposerAttachmentsTests
     [Fact]
     public void OnlyAbsoluteLocalDrivePathsQualify()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Drive-letter paths are Windows/macOS rules; Linux takes POSIX paths.");
         Assert.Equal([@"C:\x.png"], ComposerAttachments.Parse(@"@C:\x.png").Select(i => i.Path));
         Assert.Equal(["C:/x.png"], ComposerAttachments.Parse("@C:/x.png").Select(i => i.Path));
         string[] rejected =
@@ -72,5 +74,16 @@ public sealed class ComposerAttachmentsTests
         Assert.Equal(expected, ComposerImagePath.NormalizedDrivePath(path));
         // On Windows (CI) the framework's normalization agrees on every accepted path.
         if (expected is not null && OperatingSystem.IsWindows()) Assert.Equal(expected, Path.GetFullPath(path));
+    }
+
+    [Fact]
+    public void OnLinuxPosixAbsoluteAndHomePathsQualify()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux path rules.");
+
+        var items = ComposerAttachments.Parse("@/home/u/a.png @\"/home/u/my shots/b.JPG\" @~/c.png @C:\\d.png @rel/e.png @/f.txt");
+
+        Assert.Equal(["/home/u/a.png", "/home/u/my shots/b.JPG", "~/c.png"], items.Select(i => i.Path));
+        Assert.All(items, item => Assert.Equal(ComposerAttachmentKind.File, item.Kind));
     }
 }

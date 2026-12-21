@@ -58,6 +58,14 @@ public sealed record CustomAction
     public bool RunnableOnWindows => Type is not (CustomActionType.AppleScript or CustomActionType.RunShortcut);
 
     /// <summary>
+    /// Whether this OS can run it. Linux also refuses a PowerShell script (a script with no shell key runs with bash);
+    /// every other OS keeps <see cref="RunnableOnWindows"/>.
+    /// </summary>
+    public bool RunnableHere => OperatingSystem.IsLinux()
+        ? RunnableOnWindows && !(Type == CustomActionType.ShellScript && Shell == "powershell")
+        : RunnableOnWindows;
+
+    /// <summary>
     /// Whether the editor may save it (macOS <c>isSaveable</c>, spec-3 §2.8): a non-blank title, plus a non-blank system
     /// prompt for AI and a non-blank script source for the scriptable types.
     /// </summary>

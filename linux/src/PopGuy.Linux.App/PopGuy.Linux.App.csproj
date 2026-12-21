@@ -1,0 +1,94 @@
+<Project Sdk="Uno.Sdk">
+  <!-- PopGuy for Linux: Uno head (Skia desktop, X11 host) compiling the Windows app's sources, linked from
+       windows/src/PopGuy.App. Linux-only files sit next to this file: Program.cs, Shims/ (Windows API shims and shadow
+       types, Linux parts of shared partial classes) and Twins/ (the Linux twins of the Windows files that call
+       Windows-only APIs). The shared App sources and XAML are never edited for Linux. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0-desktop</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <UnoSingleProject>true</UnoSingleProject>
+    <!-- /proc/<pid>/exe basename is PopGuy. -->
+    <AssemblyName>PopGuy</AssemblyName>
+    <!-- Not PopGuy.App: the shared App class is PopGuy.App, and a namespace of that name would hide it. -->
+    <RootNamespace>PopGuy.Linux</RootNamespace>
+    <ApplicationTitle>PopGuy</ApplicationTitle>
+    <ApplicationId>dinh.thi.PopGuy</ApplicationId>
+    <!-- The shared app version (linux/Directory.Build.props). Uno's DevServer drops the version attributes from Debug
+         builds (a hot-reload workaround; the assembly would be 0.0.0.0), and this head uses no hot reload, so Debug
+         builds keep them too. -->
+    <Version>$(PopGuyVersion)</Version>
+    <UnoDisableGenerateAssemblyInfoWorkaround>true</UnoDisableGenerateAssemblyInfoWorkaround>
+    <!-- Development-time packages built against Uno 6's assemblies (uno#24297); not wanted in the app. -->
+    <UnoDisableHotDesign>true</UnoDisableHotDesign>
+    <UnoDisableMCPSupport>true</UnoDisableMCPSupport>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);HAS_UNO</DefineConstants>
+    <!-- Shims/: shadow types with the same full name as Uno's not-implemented types (CS0436 by design). CA1416: the
+         shared App calls platform-attributed Core APIs. The nullable set: Uno's generated code is less annotated than
+         WinAppSDK's. -->
+    <NoWarn>$(NoWarn);CS0436;CA1416;CS8600;CS8602;CS8603;CS8604;CS8625</NoWarn>
+    <AppSrc>$(MSBuildThisFileDirectory)../../../windows/src/PopGuy.App/</AppSrc>
+  </PropertyGroup>
+
+  <!-- Windows App files not compiled on Linux: the entry point (Program.cs here), the five Windows-only twins
+       (Twins/), and the DEBUG harness (Twins/Debug/Probes.cs) with the DEBUG spike toolbar it drives. -->
+  <ItemGroup>
+    <LinuxReplaced Include="Program.cs" />
+    <LinuxReplaced Include="Services/UpdateService.cs" />
+    <LinuxReplaced Include="Composer/ComposerPipeServer.cs" />
+    <LinuxReplaced Include="Composer/CommandInstaller.cs" />
+    <LinuxReplaced Include="Composer/EditorVariable.cs" />
+    <LinuxReplaced Include="Composer/ComposeSource.cs" />
+    <LinuxReplaced Include="Debug/Probes.cs" />
+    <LinuxReplaced Include="Debug/SpikeToolbarWindow.xaml.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="$(AppSrc)**/*.cs" Exclude="$(AppSrc)bin/**;$(AppSrc)obj/**;@(LinuxReplaced->'$(AppSrc)%(Identity)')"
+      Link="%(RecursiveDir)%(Filename)%(Extension)" />
+    <ApplicationDefinition Include="$(AppSrc)App.xaml" Link="App.xaml" />
+    <Page Include="$(AppSrc)**/*.xaml" Exclude="$(AppSrc)App.xaml;$(AppSrc)Debug/SpikeToolbarWindow.xaml;$(AppSrc)bin/**;$(AppSrc)obj/**"
+      Link="%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- ms-appx:///Assets/... and the file paths the App reads next to the binary. -->
+    <Content Include="$(AppSrc)Assets/**" Link="Assets/%(RecursiveDir)%(Filename)%(Extension)" />
+    <Content Include="Licenses/ThirdPartyNotices.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The GNOME Shell helper extension, installed by ShellHelper from gnome-extension/<uuid> next to the binary. -->
+    <Content Include="../../gnome-extension/popguy-helper@coprimal.dev/**" Link="gnome-extension/popguy-helper@coprimal.dev/%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- The link globs must match the App's sources: a moved or renamed App folder would silently compile nothing. -->
+  <Target Name="PopGuyCheckAppLinks" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_PopGuyLinkedCs Include="@(Compile)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$([System.IO.Path]::GetFullPath($(AppSrc)))'))" />
+    </ItemGroup>
+    <ItemGroup>
+      <_PopGuyLinkedXaml Include="@(Page)" Condition="$([System.String]::Copy('%(FullPath)').StartsWith('$([System.IO.Path]::GetFullPath($(AppSrc)))'))" />
+    </ItemGroup>
+    <Error Condition="'@(_PopGuyLinkedCs)' == ''" Text="No App sources linked from $(AppSrc): the .cs link glob matched 0 files." />
+    <Error Condition="'@(_PopGuyLinkedXaml)' == ''" Text="No App XAML linked from $(AppSrc): the .xaml link glob matched 0 files." />
+  </Target>
+
+  <!-- Uno.Sdk's implicit global usings that WinUI does not have: they make AppInstance and FileAttributes ambiguous
+       (CS0104). Removed in a target, since the SDK adds them after the project file is read. -->
+  <Target Name="PopGuyRemoveUnoUsings" BeforeTargets="GenerateGlobalUsings">
+    <ItemGroup>
+      <Using Remove="Windows.ApplicationModel" />
+      <Using Remove="Windows.Storage" />
+      <Using Remove="Windows.Networking.Connectivity" />
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../windows/src/PopGuy.Core/PopGuy.Core.csproj" />
+    <!-- Also brings LLamaSharp.Backend.Cpu's build props, which copy this RuntimeIdentifier's llama.cpp natives. -->
+    <ProjectReference Include="../../../windows/src/PopGuy.LocalLLM/PopGuy.LocalLLM.csproj" />
+    <!-- popguy-edit, the Terminal Composer's $VISUAL editor: its executable, dll, deps.json and runtimeconfig.json land
+         next to the PopGuy binary (ReferenceOutputAssembly=false would copy the apphost without the dll). The alias keeps
+         its linked copies of three Core Composer files out of this project's global namespace (CS0433). -->
+    <ProjectReference Include="../../../windows/src/PopGuy.Edit/PopGuy.Edit.csproj" Aliases="PopGuyEdit" />
+    <ProjectReference Include="../PopGuy.Linux.Core/PopGuy.Linux.Core.csproj" />
+    <ProjectReference Include="../PopGuy.Platform.Linux/PopGuy.Platform.Linux.csproj" />
+    <ProjectReference Include="../../ThirdParty/CommunityToolkit.SettingsControls/CommunityToolkit.SettingsControls.csproj" />
+  </ItemGroup>
+</Project>

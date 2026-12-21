@@ -27,7 +27,7 @@ public static class CustomActionEditing
         };
         if (changed.IsScriptable)
             changed = changed with { AfterRun = AfterRunBehavior.CloseToolbar };
-        if (type == CustomActionType.ShellScript)
+        if (type == CustomActionType.ShellScript && !OperatingSystem.IsLinux())
             changed = changed with { Shell = PowerShell };
         if (type == CustomActionType.Dictionary && changed.DictionaryConfig.Provider == DictionaryProviderKind.MacOSBuiltin)
             changed = changed with { DictionaryConfig = changed.DictionaryConfig with { Provider = DictionaryProviderKind.Minhqnd } };
@@ -39,7 +39,7 @@ public static class CustomActionEditing
     /// opened (an imported macOS zsh script) keeps its origin.
     /// </summary>
     public static CustomAction ForSave(CustomAction? original, CustomAction draft) =>
-        draft.Type == CustomActionType.ShellScript && draft.Shell is null
+        !OperatingSystem.IsLinux() && draft.Type == CustomActionType.ShellScript && draft.Shell is null
         && (original is null || original.ScriptSource != draft.ScriptSource)
             ? draft with { Shell = PowerShell }
             : draft;

@@ -100,3 +100,6 @@ website/.hallmark/
 windows/**/bin/
 windows/**/obj/
 windows/**/publish/
+linux/**/bin/
+linux/**/obj/
+linux/**/publish/

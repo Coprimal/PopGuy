@@ -67,6 +67,7 @@ public class ActionImportTests
     [Fact]
     public void MacOnlyActionsAreKeptButNotRunnableAndZshScriptsAreDisabled()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows semantics: a script with no shell key is a macOS zsh script");
         var result = ActionImport.SanitizeImported(Encode([
             Action(CustomActionType.AppleScript),
             Action(CustomActionType.RunShortcut),
@@ -88,6 +89,30 @@ public class ActionImportTests
         Assert.False(powershell.WrittenForMacShell);
         Assert.True(powershell.Action.IsEnabled);
         Assert.Equal("powershell", powershell.Action.Shell);
+    }
+
+    [Fact]
+    public void LinuxKeepsAScriptWithNoShellKeyEnabled()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only");
+        var imported = Assert.Single(ActionImport.SanitizeImported(Encode([Action(CustomActionType.ShellScript)])).Actions);
+
+        Assert.True(imported.WrittenForMacShell);
+        Assert.True(imported.Action.IsEnabled);
+        Assert.True(imported.Action.RunnableHere);
+    }
+
+    [Fact]
+    public void LinuxImportsAPowerShellScriptDisabled()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only");
+        var imported = Assert.Single(ActionImport.SanitizeImported(
+            Encode([Action(CustomActionType.ShellScript) with { Shell = "powershell" }])).Actions);
+
+        Assert.False(imported.WrittenForMacShell);
+        Assert.False(imported.Action.IsEnabled);
+        Assert.Equal("powershell", imported.Action.Shell);
+        Assert.False(imported.Action.RunnableHere);
     }
 
     [Fact]

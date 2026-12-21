@@ -50,11 +50,13 @@ public sealed class ActionLibraryTests
     {
         Assert.Equal(MacPresetIds.Except(ExcludedOnWindows), ActionLibrary.AllPresets().Select(p => p.Id));
 
-        // 46 Open URL (search, websites, maps, AI and translate launchers), 2 AI, 31 text/dev transforms.
+        // 46 Open URL (search, websites, maps, AI and translate launchers), 2 AI, 31 text/dev transforms (PowerShell on
+        // Windows, bash with no shell key on Linux).
         var actions = ActionLibrary.AllPresets().Select(p => p.Make()).ToList();
         Assert.Equal(46, actions.Count(a => a.Type == CustomActionType.OpenUrl));
         Assert.Equal(2, actions.Count(a => a.Type == CustomActionType.Ai));
-        Assert.Equal(31, actions.Count(a => a.Type == CustomActionType.ShellScript && a.Shell == "powershell"));
+        Assert.Equal(31, actions.Count(a => a.Type == CustomActionType.ShellScript
+            && a.Shell == (OperatingSystem.IsLinux() ? null : "powershell")));
         Assert.Equal(79, actions.Count);
     }
 
@@ -70,6 +72,13 @@ public sealed class ActionLibraryTests
             }
             else if (action.Type == CustomActionType.ShellScript)
             {
+                if (OperatingSystem.IsLinux())
+                {
+                    Assert.Contains("POPGUY_TEXT", action.ScriptSource, StringComparison.Ordinal);
+                    // "eval(" is a call; ast.parse(..., mode="eval") in the calculator only builds a tree that a whitelist walker evaluates.
+                    Assert.DoesNotMatch(@"\beval\b(?!"")|\beval\(|\{text\}|\bexec\(|\bsource\b", action.ScriptSource);
+                    continue;
+                }
                 Assert.Contains("$env:POPGUY_TEXT", action.ScriptSource, StringComparison.Ordinal);
                 Assert.DoesNotMatch(@"(?i)invoke-expression|\biex\b|scriptblock|\.invoke\(|\{text\}", action.ScriptSource);
             }
@@ -77,7 +86,7 @@ public sealed class ActionLibraryTests
     }
 
     [Fact]
-    public void InstallableActionTagsThePresetAndKeepsPowerShellEnabled()
+    public void InstallableActionTagsThePresetAndKeepsItsShellEnabled()
     {
         var preset = ActionLibrary.Find("text.uppercase")!;
 
@@ -86,7 +95,7 @@ public sealed class ActionLibraryTests
         Assert.False(action.IsFromPlugin);
         Assert.Equal("text.uppercase", action.LibraryPresetId);
         Assert.True(action.IsEnabled);
-        Assert.Equal("powershell", action.Shell);
+        Assert.Equal(OperatingSystem.IsLinux() ? null : "powershell", action.Shell);
         // Installed is keyed by the preset id, not by an equal script.
         Assert.True(ActionLibrary.IsInstalled(preset, [action]));
         Assert.False(ActionLibrary.IsInstalled(preset, [preset.Make()]));
@@ -119,5 +128,40 @@ public sealed class ActionLibraryTests
         var result = await new ScriptActionEngine().RunAsync(action, text, text, TestContext.Current.CancellationToken);
 
         Assert.Equal(expected, result.Text);
+    }
+
+    // The Linux presets, run under /bin/bash with the selection only in POPGUY_TEXT (as the engine runs them).
+    [Theory]
+    [InlineData("text.uppercase", "Héllo Wörld", "HÉLLO WÖRLD")]
+    [InlineData("dev.base64decode", "SMOpbGxvIFfDtnJsZA==", "Héllo Wörld")]
+    [InlineData("dev.jsonprettyprint", "{\"b\":[1,{}],\"a\":\"x\"}", "{\n   \"a\" : \"x\",\n   \"b\" : [\n      1,\n      {}\n   ]\n}")]
+    [InlineData("dev.calculate", "2^10", "1024")]
+    // The calculator only walks an arithmetic AST: names, calls and division by zero are errors, never run as code.
+    [InlineData("dev.calculate", "__import__('os').system('id')", "", 1)]
+    [InlineData("dev.calculate", "1/0", "", 1)]
+    public async Task LinuxPresetsMatchTheExpectedOutput(string id, string text, string expected, int exitCode = 0)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Bash presets with GNU tools run on Linux only.");
+        var action = ActionLibrary.InstallableAction(ActionLibrary.Find(id)!, new AppSettings())!;
+        var info = new System.Diagnostics.ProcessStartInfo("/bin/bash")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            StandardOutputEncoding = System.Text.Encoding.UTF8,
+        };
+        info.ArgumentList.Add("-c");
+        info.ArgumentList.Add(action.ScriptSource);
+        info.Environment["POPGUY_TEXT"] = text;
+        using var process = System.Diagnostics.Process.Start(info)!;
+        var output = await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        var error = await process.StandardError.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(process.ExitCode == exitCode, error);
+        if (exitCode == 0)
+            Assert.Equal(expected, output.Trim());
+        else
+            Assert.Equal("", output.Trim());
     }
 }

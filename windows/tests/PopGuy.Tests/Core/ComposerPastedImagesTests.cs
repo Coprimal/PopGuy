@@ -15,6 +15,7 @@ public sealed class ComposerPastedImagesTests
     [Fact]
     public void CollapsesStoreMentionsAndExpandsThemBackUnchanged()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Drive-letter paths are Windows/macOS rules; Linux takes POSIX paths.");
         var first = Store + @"\1.png";
         var second = Store + @"\2.png";
         // A comma right after a quoted mention stays glued on the way back: the round trip is exact.
@@ -31,6 +32,7 @@ public sealed class ComposerPastedImagesTests
     [Fact]
     public void CollapseAndExpandParsePastTheStripsItemLimit()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Drive-letter paths are Windows/macOS rules; Linux takes POSIX paths.");
         // More mentions than the strip shows: a badge past the limit must still expand, or it leaves the composer literal.
         var count = ComposerAttachments.MaxItems + 5;
         var text = string.Join(" ", Enumerable.Range(1, count).Select(i => $"@\"{Store}\\{i}.png\""));
@@ -46,6 +48,7 @@ public sealed class ComposerPastedImagesTests
     [Fact]
     public void ExpandSeparatesAMentionFromTextAroundItsBadge()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Drive-letter paths are Windows/macOS rules; Linux takes POSIX paths.");
         // A mention counts only after whitespace, and an unquoted one runs to the next whitespace.
         var path = @"C:\shots\x.png";
         var mapping = new Dictionary<int, string> { [1] = path };
@@ -56,6 +59,7 @@ public sealed class ComposerPastedImagesTests
     [Fact]
     public void NumberingContinuesFromTheSessionMappingAndReusesKnownPaths()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Drive-letter paths are Windows/macOS rules; Linux takes POSIX paths.");
         var known = Store + @"\known.png";
         var mapping = new Dictionary<int, string> { [4] = known };
 

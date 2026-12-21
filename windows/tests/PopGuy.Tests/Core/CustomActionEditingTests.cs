@@ -48,6 +48,7 @@ public sealed class CustomActionEditingTests
     [Fact]
     public void AScriptableTypeClosesTheToolbarAndAShellScriptIsPowerShell()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows writes shell powershell; Linux writes no shell key");
         var draft = Draft(CustomActionType.Ai) with { AfterRun = AfterRunBehavior.ShowResult };
 
         var url = CustomActionEditing.WithType(draft, CustomActionType.OpenUrl);
@@ -58,6 +59,16 @@ public sealed class CustomActionEditingTests
         Assert.Equal(AfterRunBehavior.CloseToolbar, shell.AfterRun);
         Assert.Equal("powershell", shell.Shell);
         Assert.Equal(AfterRunBehavior.ShowResult, CustomActionEditing.WithType(draft, CustomActionType.Speech).AfterRun);
+    }
+
+    [Fact]
+    public void LinuxWritesNoShellKey()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only");
+        var draft = Draft(CustomActionType.ShellScript, script: "echo hi");
+
+        Assert.Null(CustomActionEditing.WithType(Draft(CustomActionType.Ai), CustomActionType.ShellScript).Shell);
+        Assert.Null(CustomActionEditing.ForSave(null, draft).Shell);
     }
 
     [Fact]
@@ -79,6 +90,7 @@ public sealed class CustomActionEditingTests
     [Fact]
     public void AZshScriptBecomesPowerShellOnlyWhenItsSourceChanged()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows writes shell powershell; Linux writes no shell key");
         var zsh = Draft(CustomActionType.ShellScript, script: "open -R \"$POPGUY_TEXT\"");
 
         Assert.Null(CustomActionEditing.ForSave(zsh, zsh with { Title = "Renamed" }).Shell);

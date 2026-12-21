@@ -139,7 +139,15 @@ public sealed partial class ShortcutRecorder : UserControl
     {
         if (!IsRecording) return;
         e.Handled = true;
+#if HAS_UNO
+        // Uno maps the shifted keysym (Shift+2 is "at": no virtual key); only then is the physical key read, from the
+        // X keycode Uno puts in the scan code.
+        var key = (uint)e.Key;
+        if (key is 0 or > 0xFE) key = PopGuy.Platform.Input.KeyboardLayout.UnshiftedVirtualKey(e.KeyStatus.ScanCode) ?? key;
+        var outcome = Core.Settings.Shortcut.Interpret(key, HeldModifiers(), out var recorded);
+#else
         var outcome = Core.Settings.Shortcut.Interpret((uint)e.Key, HeldModifiers(), out var recorded);
+#endif
         if (outcome != ShortcutKeyOutcome.Ignore) End(outcome, recorded);
     }
 

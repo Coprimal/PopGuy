@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using PopGuy.Core.Composer;
 
 namespace PopGuy.Tests.Core;
@@ -48,5 +49,25 @@ public sealed class ComposerDraftStoreTests : IDisposable
         store.Prune();
 
         Assert.Equal([recent], DraftsOnDisk());
+    }
+
+    [Fact]
+    [SupportedOSPlatform("linux")]
+    public void OnLinuxDraftFilesAreOwnerOnly()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Unix file modes.");
+        var store = new ComposerDraftStore(_directory);
+        var id = Guid.NewGuid();
+        var path = Path.Combine(_directory, id + ".txt");
+
+        store.SaveNow(id, "secret");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+
+        // A wider file left by an older version is replaced by a private one.
+        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        store.SaveNow(id, "secret 2");
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(path));
+        Assert.Equal("secret 2", File.ReadAllText(path));
+        Assert.Single(Directory.EnumerateFiles(_directory));
     }
 }

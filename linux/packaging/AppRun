@@ -1,0 +1,16 @@
+#!/bin/sh
+# Entry point of the PopGuy AppImage: starts the app, or, with --popguy-edit first, the bundled popguy-edit helper (the
+# $VISUAL command of the terminal composer). The other arguments go through unchanged.
+#
+# Never set or change APPDIR, APPIMAGE or LD_LIBRARY_PATH: the updater trusts the runtime's values, and the bundled
+# tesseract finds its libraries through its rpath.
+set -eu
+
+here="$(dirname "$(readlink -f "$0")")"
+
+if [ "${1:-}" = --popguy-edit ]; then
+  shift
+  exec "$here/usr/bin/popguy-edit" "$@"
+fi
+
+exec "$here/usr/bin/PopGuy" "$@"

@@ -6,6 +6,9 @@ using PopGuy.Core.Actions;
 using PopGuy.Core.Settings;
 using PopGuy.Platform.Input;
 using PopGuy.Services;
+#if HAS_UNO
+using PopGuy.Shims;
+#endif
 
 namespace PopGuy.Settings.Pages;
 
@@ -49,6 +52,10 @@ public sealed partial class TriggersPage : Page
         Recorder.RecordingStarted += OnRecordingStarted;
         Recorder.RecordingEnded += OnRecordingEnded;
         OcrToggle.Toggled += (_, _) => Save("ocrEnabled", s => s with { OcrEnabled = OcrToggle.IsOn });
+#if HAS_UNO
+        // LINUX: GNOME Wayland shows the screenshot access dialog only while PopGuy has the focus, as Settings has now.
+        OcrToggle.Toggled += (_, _) => { if (!_syncing && OcrToggle.IsOn) PopGuy.Platform.Ocr.ScreenCapture.RequestPermission(); };
+#endif
         OcrClearButton.Click += (_, _) => Save("ocrShortcut", s => s with { OcrShortcut = null });
         OcrRecordButton.Click += (_, _) => OcrRecorder.Start();
         OcrRecorder.RecordingStarted += OnRecordingStarted;
@@ -59,6 +66,9 @@ public sealed partial class TriggersPage : Page
         HoverTooltip.SetText(OcrRecordButton, "Record shortcut");
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
+#if HAS_UNO
+        LinuxSetup();
+#endif
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -255,4 +265,32 @@ public sealed partial class TriggersPage : Page
             Refresh();
         }
     }
+#if HAS_UNO
+    // Linux: the Windows wording is replaced once loaded; a Wayland session without a running GNOME Shell helper cannot
+    // watch selections, so the selection trigger gets a note.
+
+    private Action? _untrackHelper;
+
+    private void LinuxSetup()
+    {
+        Loaded += (_, _) => LinuxUiText.Apply(this);
+        if (!LinuxUiText.ShowsHelper) return;
+        var note = LinuxUiText.NoteCard(
+            "Selection capture without the helper",
+            "Without the GNOME Shell helper, PopGuy cannot see what you select on Wayland, so this trigger does not fire. " +
+            "Copy the text with Ctrl+C+C (or your replacement shortcut) instead; PopGuy then reads it from the clipboard.");
+        SelectionTab.Children.Insert(0, note);
+        Loaded += (_, _) => _untrackHelper ??= LinuxUiText.TrackHelper(DispatcherQueue, state =>
+            note.Visibility = state is PopGuy.Platform.SystemServices.ShellHelperState.Enabled
+                or PopGuy.Platform.SystemServices.ShellHelperState.Checking
+                ? Visibility.Collapsed
+                : Visibility.Visible);
+        Unloaded += (_, _) =>
+        {
+            if (IsLoaded) return;
+            _untrackHelper?.Invoke();
+            _untrackHelper = null;
+        };
+    }
+#endif
 }

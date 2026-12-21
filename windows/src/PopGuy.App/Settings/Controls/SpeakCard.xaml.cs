@@ -60,6 +60,9 @@ public sealed partial class SpeakCard : UserControl
     public SpeakCard()
     {
         InitializeComponent();
+#if HAS_UNO
+        Loaded += (_, _) => PopGuy.Shims.LinuxUiText.Apply(this);
+#endif
     }
 
     private bool IsSpeak => _id.Type == ActionIdentifierType.Speak;

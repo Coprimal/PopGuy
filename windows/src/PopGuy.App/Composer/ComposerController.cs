@@ -7,6 +7,10 @@ using PopGuy.Platform.Capture;
 using PopGuy.Platform.Output;
 using PopGuy.Platform.SystemServices;
 using PopGuy.Platform.Windowing;
+#if HAS_UNO
+using PopGuy.Linux.Core.Session;
+using PopGuy.Platform.Session;
+#endif
 
 namespace PopGuy.Composer;
 
@@ -398,6 +402,14 @@ internal sealed class ComposerController
                 _log("composer: auto-submit skipped (a composer is open)");
                 return;
             }
+#if HAS_UNO
+            // GNOME Wayland (and any non-X11 session) cannot send Enter to another app: the text stays pasted for the user.
+            if (LinuxSession.Kind != SessionKind.X11)
+            {
+                _log("composer: auto-submit skipped (not an X11 session): Pasted. Press Enter to send.");
+                return;
+            }
+#endif
             if (!await ActivateAsync(source))
             {
                 _log("composer: auto-submit skipped (source not the foreground)");

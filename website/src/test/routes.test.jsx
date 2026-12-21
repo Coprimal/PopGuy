@@ -30,7 +30,7 @@ describe("website routes", () => {
     ).toBeInTheDocument();
   });
 
-  it("renders the docs table of contents with the six main sections", () => {
+  it("renders the docs table of contents with the seven main sections", () => {
     renderAt("/docs");
 
     const docsNavigation = screen.getByRole("navigation", {
@@ -41,12 +41,13 @@ describe("website routes", () => {
     expect(links.map((link) => link.textContent)).toEqual([
       "Installation",
       "Windows",
+      "Linux",
       "Action Types",
       "Create an Action",
       "Create a Plugin",
       "PopClip Extensions"
     ]);
-    expect(links[2]).toHaveAttribute("href", "#action-types");
+    expect(links[3]).toHaveAttribute("href", "#action-types");
     expect(
       links.filter((link) => link.getAttribute("aria-current") === "true")
     ).toHaveLength(1);
@@ -141,6 +142,72 @@ describe("website routes", () => {
       else delete window.navigator.userAgent;
       delete window.navigator.userAgentData;
     }
+  });
+
+  it("shows the Linux downloads for a Linux visitor, without a beta label", async () => {
+    const userAgent = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
+    Object.defineProperty(window.navigator, "userAgent", {
+      configurable: true,
+      value: "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+    });
+    try {
+      renderAt("/");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+
+      const downloads = hero().getAllByRole("link", { name: /^Download for/ });
+      expect(downloads.map((link) => link.textContent)).toEqual([
+        "Download for Linux (AppImage)",
+        "Download for Linux (.deb)",
+        "Download for macOS",
+        "Download for Windows"
+      ]);
+      expect(downloads[0]).toHaveClass("button--primary");
+      expect(downloads[0]).toHaveAttribute(
+        "href",
+        "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-aarch64.AppImage"
+      );
+      expect(downloads[1]).toHaveAttribute(
+        "href",
+        "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-arm64.deb"
+      );
+      expect(hero().getByRole("link", { name: "apt" })).toHaveAttribute("href", "https://apt.coprimal.dev/popguy/");
+      expect(hero().getByText(/glibc 2\.35\+/)).toBeInTheDocument();
+      expect(hero().queryByText(/beta|preview/i)).not.toBeInTheDocument();
+    } finally {
+      if (userAgent) Object.defineProperty(window.navigator, "userAgent", userAgent);
+      else delete window.navigator.userAgent;
+    }
+  });
+
+  it("keeps the Linux downloads as note links, x64 by default, for other visitors", () => {
+    renderAt("/");
+
+    expect(hero().queryByRole("link", { name: /^Download for Linux/ })).not.toBeInTheDocument();
+    expect(hero().getByRole("link", { name: "AppImage" })).toHaveAttribute(
+      "href",
+      "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-x86_64.AppImage"
+    );
+    expect(hero().getByRole("link", { name: ".deb" })).toHaveAttribute(
+      "href",
+      "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-amd64.deb"
+    );
+  });
+
+  it("lists the Linux builds on the docs page", () => {
+    renderAt("/docs");
+
+    const hrefs = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
+    for (const asset of [
+      "PopGuy-linux-x86_64.AppImage",
+      "PopGuy-linux-aarch64.AppImage",
+      "PopGuy-linux-amd64.deb",
+      "PopGuy-linux-arm64.deb"
+    ]) {
+      expect(hrefs).toContain(`https://github.com/Coprimal/PopGuy/releases/latest/download/${asset}`);
+    }
+    expect(hrefs).toContain("https://apt.coprimal.dev/popguy/");
   });
 
   it("lists the portable Windows builds on the docs page", () => {

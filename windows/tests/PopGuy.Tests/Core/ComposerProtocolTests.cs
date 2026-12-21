@@ -148,6 +148,75 @@ public sealed class ComposerProtocolTests
         }
     }
 
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    public void EndpointDirectoryIsCreatedPrivate()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only");
+        var runtime = MakeTempDir();
+        try
+        {
+            var path = ComposerEndpoint.PreparePath(runtime);
+            Assert.Equal(Path.Combine(runtime, "popguy", "composer.sock"), path);
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute,
+                File.GetUnixFileMode(Path.Combine(runtime, "popguy")));
+            Assert.Equal(path, ComposerEndpoint.PreparePath(runtime));
+        }
+        finally { Directory.Delete(runtime, recursive: true); }
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    public void EndpointRefusesSymlinkedWideAndMissingRuntimeDirectories()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only");
+        var runtime = MakeTempDir();
+        try
+        {
+            var elsewhere = Directory.CreateDirectory(Path.Combine(runtime, "elsewhere"));
+            elsewhere.UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Directory.CreateSymbolicLink(Path.Combine(runtime, "popguy"), elsewhere.FullName);
+            Assert.Equal(ComposerEndpointError.DirectoryIsSymlink,
+                Assert.Throws<ComposerEndpointException>(() => ComposerEndpoint.PreparePath(runtime)).Error);
+
+            File.Delete(Path.Combine(runtime, "popguy"));
+            var wide = Directory.CreateDirectory(Path.Combine(runtime, "popguy"));
+            wide.UnixFileMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute;
+            Assert.Equal(ComposerEndpointError.ModeTooWide,
+                Assert.Throws<ComposerEndpointException>(() => ComposerEndpoint.PreparePath(runtime)).Error);
+
+            Assert.Equal(ComposerEndpointError.NoRuntimeDirectory,
+                Assert.Throws<ComposerEndpointException>(() => ComposerEndpoint.PreparePath(null)).Error);
+            Assert.Equal(ComposerEndpointError.NoRuntimeDirectory,
+                Assert.Throws<ComposerEndpointException>(() => ComposerEndpoint.PreparePath("relative/dir")).Error);
+        }
+        finally { Directory.Delete(runtime, recursive: true); }
+    }
+
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("linux")]
+    public void EndpointPeerCheckAcceptsTheSameUser()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only");
+        var runtime = MakeTempDir();
+        try
+        {
+            var path = ComposerEndpoint.PreparePath(runtime);
+            var endPoint = new System.Net.Sockets.UnixDomainSocketEndPoint(path);
+            using var listener = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+                System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+            listener.Bind(endPoint);
+            listener.Listen(1);
+            using var client = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.Unix,
+                System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Unspecified);
+            client.Connect(endPoint);
+            using var accepted = listener.Accept();
+            Assert.True(ComposerEndpoint.PeerIsSameUser(accepted));
+        }
+        finally { Directory.Delete(runtime, recursive: true); }
+    }
+
     private static ComposerFileError ReadError(string path) =>
         Assert.Throws<ComposerFileException>(() => ComposerFileRules.Read(path)).Error;
 

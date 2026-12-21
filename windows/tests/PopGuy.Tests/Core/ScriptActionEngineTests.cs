@@ -59,6 +59,7 @@ public sealed class ScriptActionEngineTests
     [InlineData(CustomActionType.ShellScript, "zsh")]
     public async Task MacOSActionsAreRefused(CustomActionType type, string? shell)
     {
+        if (OperatingSystem.IsLinux()) Assert.Skip("Linux runs shell scripts and refuses macOS-only actions with its own message.");
         var error = await Assert.ThrowsAsync<ScriptActionError>(
             () => Engine().RunAsync(
                 Action(type, "Write-Output $env:POPGUY_TEXT", shell), "text", "text", TestContext.Current.CancellationToken));
@@ -109,5 +110,44 @@ public sealed class ScriptActionEngineTests
                 TestContext.Current.CancellationToken));
 
         Assert.Equal("The script printed more than 1 MB of output and was stopped.", error.Message);
+    }
+
+    [Fact]
+    public async Task LinuxScriptGetsTheSelectionUnevaluatedInPopguyText()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux shell scripts run on Linux only.");
+        const string text = "$(echo pwned) `id` \"quoted\" 'single'; rm -rf /";
+
+        var result = await new ScriptActionEngine().RunAsync(
+            Action(CustomActionType.ShellScript, "printf '%s' \"$POPGUY_TEXT\"", null), text, text,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(text, result.Text);
+    }
+
+    [Fact]
+    public async Task LinuxRefusesPowerShellScripts()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux message, checked on Linux only.");
+
+        var error = await Assert.ThrowsAsync<ScriptActionError>(
+            () => Engine().RunAsync(
+                Action(CustomActionType.ShellScript, "Write-Output 1", "powershell"), "text", "text",
+                TestContext.Current.CancellationToken));
+
+        Assert.Equal("This action was made for Windows and can't run on Linux.", error.Message);
+    }
+
+    [Fact]
+    public async Task LinuxRefusesAJavascriptUrl()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux message, checked on Linux only.");
+
+        var error = await Assert.ThrowsAsync<ScriptActionError>(
+            () => Engine().RunAsync(
+                Action(CustomActionType.OpenUrl, "javascript:alert({text})"), "x", "x", TestContext.Current.CancellationToken));
+
+        Assert.Empty(_launched);
+        Assert.Equal("Only http and https URLs can be opened on Linux.", error.Message);
     }
 }

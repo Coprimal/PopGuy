@@ -110,6 +110,7 @@ public sealed class TriggerLogicTests
     [Fact]
     public void BareClickNeverFallsBackToCtrlC()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows exe names; Linux uses comm names.");
         // 4 px of travel stays under the 3 DIP threshold at 150 % scale (4.5 px).
         var bareClick = Anchor(new Point(504, 400), scale: 1.5);
         var drag = Anchor(new Point(505, 400), scale: 1.5);
@@ -129,6 +130,7 @@ public sealed class TriggerLogicTests
     [Fact]
     public void WeChatCopiesOnDragAndDoubleClick()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows exe names; Linux uses comm names.");
         var doubleClick = SelectionGesture.Anchor(new Point(500, 400), new Point(500, 400), 1000, 2, 1100, 1.0);
         var bareClick = SelectionGesture.Anchor(new Point(500, 400), new Point(500, 400), 1000, 1, 1100, 1.0);
         var weixin = SelectionGesture.UsesCopyOnlySelection("Weixin.exe");

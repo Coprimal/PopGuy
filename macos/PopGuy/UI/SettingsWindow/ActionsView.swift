@@ -601,7 +601,7 @@ struct ActionsView: View {
         case .builtin(.prompt):    return "Prompt"
         case .builtin(.translate): return "Translate"
         case .speak:               return "Speak"
-        case .dictionary:          return "Dictionary"
+        case .dictionary:          return "Look up"
         case .custom(let uuid):
             return settings.customActions.first(where: { $0.id == uuid })?.title ?? ""
         }

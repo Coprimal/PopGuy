@@ -12,3 +12,11 @@ export const WINDOWS_DOWNLOAD_ARM64 = `${RELEASES_URL}/latest/download/PopGuy-wi
 export const WINDOWS_PORTABLE_X64 = `${RELEASES_URL}/latest/download/PopGuy-win-x64-Portable.zip`;
 export const WINDOWS_PORTABLE_ARM64 = `${RELEASES_URL}/latest/download/PopGuy-win-arm64-Portable.zip`;
 
+
+// PopGuy for Linux: the same Latest release holds one AppImage and one .deb per architecture. The apt source serves
+// the same .deb with updates through the system's package manager.
+export const LINUX_APT_URL = "https://apt.coprimal.dev/popguy/";
+export const LINUX_APPIMAGE_X64 = `${RELEASES_URL}/latest/download/PopGuy-linux-x86_64.AppImage`;
+export const LINUX_APPIMAGE_ARM64 = `${RELEASES_URL}/latest/download/PopGuy-linux-aarch64.AppImage`;
+export const LINUX_DEB_X64 = `${RELEASES_URL}/latest/download/PopGuy-linux-amd64.deb`;
+export const LINUX_DEB_ARM64 = `${RELEASES_URL}/latest/download/PopGuy-linux-arm64.deb`;

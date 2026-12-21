@@ -7,7 +7,10 @@ namespace PopGuy.Core.Library;
 // result goes to stdout, which the engine trims.
 public static partial class ActionLibrary
 {
-    private static LibraryPreset[] TextPresets() =>
+    // The Linux set (bash) on Linux, the PowerShell set elsewhere; same ids, titles and icons.
+    private static LibraryPreset[] TextPresets() => OperatingSystem.IsLinux() ? LinuxTextPresets() : PowerShellTextPresets();
+
+    private static LibraryPreset[] PowerShellTextPresets() =>
     [
         PowerShell("text.uppercase", LibraryCategory.TextTransform, "UPPERCASE", "characters.uppercase",
             AfterRunBehavior.PasteResult, "Convert the selected text to UPPERCASE.",
@@ -153,6 +156,122 @@ public static partial class ActionLibrary
             while ($enumerator.MoveNext()) { $elements.Add($enumerator.GetTextElement()) }
             $elements.Reverse()
             Write-Output ($elements -join '')
+            """),
+    ];
+
+    // Linux: the macOS zsh transforms in bash (GNU coreutils, python3 for what needs Unicode). The selection is read
+    // only from $POPGUY_TEXT; python3 runs in isolated UTF-8 mode (-I -X utf8) and reads it from its environment.
+    private static LibraryPreset[] LinuxTextPresets() =>
+    [
+        Bash("text.uppercase", LibraryCategory.TextTransform, "UPPERCASE", "characters.uppercase",
+            AfterRunBehavior.PasteResult, "Convert the selected text to UPPERCASE.",
+            """
+            python3 -I -X utf8 -c 'import os,sys; sys.stdout.write(os.environ["POPGUY_TEXT"].upper())'
+            """),
+        Bash("text.lowercase", LibraryCategory.TextTransform, "lowercase", "characters.lowercase",
+            AfterRunBehavior.PasteResult, "Convert the selected text to lowercase.",
+            """
+            python3 -I -X utf8 -c 'import os,sys; sys.stdout.write(os.environ["POPGUY_TEXT"].lower())'
+            """),
+        Bash("text.titlecase", LibraryCategory.TextTransform, "Title Case", "textformat",
+            AfterRunBehavior.PasteResult, "Convert the selected text to Title Case (every word capitalised).",
+            """
+            python3 -I -X utf8 -c '
+            import os, re, sys
+            sys.stdout.write(re.sub(r"\w+", lambda m: m.group()[:1].upper() + m.group()[1:].lower(), os.environ["POPGUY_TEXT"]))
+            '
+            """),
+        Bash("text.capitalize", LibraryCategory.TextTransform, "Capitalize Words", "textformat",
+            AfterRunBehavior.PasteResult, "Capitalise the first letter of each word; preserve the rest.",
+            """
+            python3 -I -X utf8 -c '
+            import os, re, sys
+            # Each line: blank-separated words, rejoined with one space; a blank line stays as it is.
+            lines = []
+            for line in re.split(r"\r?\n", os.environ["POPGUY_TEXT"]):
+                words = [w for w in re.split(r"[ \t]+", line) if w]
+                lines.append(" ".join(w[:1].upper() + w[1:] for w in words) if words else line)
+            sys.stdout.write("\n".join(lines))
+            '
+            """),
+        Bash("text.sentencecase", LibraryCategory.TextTransform, "Sentence Case", "textformat",
+            AfterRunBehavior.PasteResult, "Convert to sentence case: first letter of each sentence is capitalised.",
+            """
+            python3 -I -X utf8 -c '
+            import os, re, sys
+            text = os.environ["POPGUY_TEXT"].lower()
+            sys.stdout.write(re.sub(r"(?m)([.!?]\s+|^\s*)(\w)", lambda m: m.group(1) + m.group(2).upper(), text))
+            '
+            """),
+        Bash("text.slugify", LibraryCategory.TextTransform, "Slugify", "link",
+            AfterRunBehavior.PasteResult, "Convert text to a URL-safe slug (lowercase, accents removed, spaces to hyphens).",
+            """
+            python3 -I -X utf8 -c '
+            import os, re, sys, unicodedata
+            text = unicodedata.normalize("NFD", os.environ["POPGUY_TEXT"])
+            text = "".join(c for c in text if not unicodedata.category(c).startswith("M")).lower()
+            sys.stdout.write(re.sub(r"[^a-z0-9]+", "-", text).strip("-"))
+            '
+            """),
+        Bash("text.hyphenate", LibraryCategory.TextTransform, "Hyphenate", "minus",
+            AfterRunBehavior.PasteResult, "Replace spaces with hyphens.",
+            """
+            printf '%s' "$POPGUY_TEXT" | tr ' ' '-'
+            """),
+        Bash("text.underscore", LibraryCategory.TextTransform, "Underscore", "minus",
+            AfterRunBehavior.PasteResult, "Replace spaces with underscores.",
+            """
+            printf '%s' "$POPGUY_TEXT" | tr ' ' '_'
+            """),
+        Bash("text.removespaces", LibraryCategory.TextTransform, "Remove Spaces", "arrow.left.and.right",
+            AfterRunBehavior.PasteResult, "Remove all whitespace characters from the selected text.",
+            """
+            printf '%s' "$POPGUY_TEXT" | tr -d '[:space:]'
+            """),
+        Bash("text.joinlines", LibraryCategory.TextTransform, "Join Lines", "arrow.down.to.line",
+            AfterRunBehavior.PasteResult, "Join all lines into a single line, separated by spaces.",
+            """
+            printf '%s' "$POPGUY_TEXT" | paste -sd' ' -
+            """),
+        Bash("text.sortlines", LibraryCategory.TextTransform, "Sort Lines", "arrow.up.arrow.down",
+            AfterRunBehavior.PasteResult, "Sort lines alphabetically (ascending).",
+            """
+            printf '%s' "$POPGUY_TEXT" | sort
+            """),
+        Bash("text.reverselineorder", LibraryCategory.TextTransform, "Reverse Line Order", "arrow.uturn.down",
+            AfterRunBehavior.PasteResult, "Reverse the order of lines (last line becomes first).",
+            """
+            printf '%s\n' "$POPGUY_TEXT" | tac
+            """),
+        Bash("text.shufflelines", LibraryCategory.TextTransform, "Shuffle Lines", "shuffle",
+            AfterRunBehavior.PasteResult, "Randomly shuffle the order of lines.",
+            """
+            printf '%s\n' "$POPGUY_TEXT" | shuf
+            """),
+        Bash("text.alternatingcase", LibraryCategory.TextTransform, "aLtErNaTiNg CaSe", "textformat",
+            AfterRunBehavior.PasteResult, "Alternate UPPER and lower casing on each alphabetic character.",
+            """
+            python3 -I -X utf8 -c '
+            import os, sys, unicodedata
+            # Letters alternate upper/lower; other characters are kept and do not count.
+            out, letters = [], 0
+            for c in os.environ["POPGUY_TEXT"]:
+                if unicodedata.category(c).startswith("L"):
+                    c = c.upper() if letters % 2 == 0 else c.lower()
+                    letters += 1
+                out.append(c)
+            sys.stdout.write("".join(out))
+            '
+            """),
+        Bash("text.rot13", LibraryCategory.TextTransform, "ROT13", "arrow.triangle.2.circlepath",
+            AfterRunBehavior.PasteResult, "Apply ROT13 encoding (rotate letters by 13 positions; apply twice to decode).",
+            """
+            printf '%s' "$POPGUY_TEXT" | tr 'A-Za-z' 'N-ZA-Mn-za-m'
+            """),
+        Bash("text.reversestring", LibraryCategory.TextTransform, "Reverse String", "arrow.uturn.left",
+            AfterRunBehavior.PasteResult, "Reverse the entire character sequence of the selected text.",
+            """
+            python3 -I -X utf8 -c 'import os,sys; sys.stdout.write(os.environ["POPGUY_TEXT"][::-1])'
             """),
     ];
 }

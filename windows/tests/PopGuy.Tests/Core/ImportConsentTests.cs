@@ -23,6 +23,7 @@ public class ImportConsentTests
     [Fact]
     public void ExportReimportsWithPowerShellScriptsRunnable()
     {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Windows semantics: powershell scripts run, no-shell scripts are macOS zsh");
         var json = ActionExport.Serialize([Script("Windows", "powershell"), Script("Mac", null)]);
 
         Assert.Contains("\"shell\": \"powershell\"", Encoding.UTF8.GetString(json));
@@ -37,6 +38,18 @@ public class ImportConsentTests
     }
 
     [Fact]
+    public void LinuxPowerShellScriptReimportsDisabledAndKeepsItsShell()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Linux only");
+        var result = ActionImport.SanitizeImported(ActionExport.Serialize([Script("Windows", "powershell")]));
+
+        var windows = Assert.Single(result.Actions);
+        Assert.False(windows.Action.IsEnabled);
+        Assert.Equal("powershell", windows.Action.Shell);
+        Assert.Contains("\"shell\": \"powershell\"", Encoding.UTF8.GetString(ActionExport.Serialize([windows.Action])));
+    }
+
+    [Fact]
     public void NativeJsonGetsTheAdapterWindowsNotes()
     {
         var reveal = ActionImport.SanitizeImported(File.ReadAllBytes(MacExample("reveal-in-finder.json")));
@@ -48,9 +61,9 @@ public class ImportConsentTests
 
         Assert.Equal("reveal-in-finder", consent.SourceName);
         Assert.Empty(consent.Skipped);
-        Assert.Equal(PopClipAdapter.WrittenForZshReason, Assert.Single(consent.Actions).WindowsNote);
+        Assert.Equal(PopClipAdapter.WrittenForZshNote, Assert.Single(consent.Actions).WindowsNote);
         Assert.All(ImportConsent.FromNative("w", wikipedia).Actions, a => Assert.Null(a.WindowsNote));
-        Assert.Equal(PopClipAdapter.NotRunnableOnWindowsReason, Assert.Single(ImportConsent.FromNative("a", appleScript).Actions).WindowsNote);
+        Assert.Equal(PopClipAdapter.NotRunnableReason, Assert.Single(ImportConsent.FromNative("a", appleScript).Actions).WindowsNote);
     }
 
     [Fact]
@@ -60,7 +73,7 @@ public class ImportConsentTests
 
         var consent = ImportConsent.FromPlugin(result);
 
-        Assert.Equal(PopClipAdapter.NotRunnableOnWindowsReason, Assert.Single(consent.Actions).WindowsNote);
+        Assert.Equal(PopClipAdapter.NotRunnableReason, Assert.Single(consent.Actions).WindowsNote);
         Assert.Equal(new SkippedItem("Alfred", "icon 'bowler.png' not supported, using default icon"), Assert.Single(consent.Skipped));
         Assert.Equal(0, consent.UnsupportedProviderCount);
     }

@@ -162,6 +162,10 @@ public sealed class ComposerDraftStore(string directory, Action<string>? log = n
             {
                 WritePrivate(path, bytes);
             }
+            else if (OperatingSystem.IsLinux())
+            {
+                WritePrivateLinux(path, bytes);
+            }
             else
             {
                 File.WriteAllBytes(path, bytes);
@@ -191,6 +195,35 @@ public sealed class ComposerDraftStore(string directory, Action<string>? log = n
             FileOptions.None, security);
         stream.SetAccessControl(security);
         stream.Write(bytes);
+    }
+
+    /// <summary>
+    /// Writes a temp file created with mode 0600 (set at creation, so it is never readable by others, not even briefly),
+    /// then renames it over the draft: atomic, and an older draft file with a wider mode is replaced, not reused.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    private static void WritePrivateLinux(string path, byte[] bytes)
+    {
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(temp, new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite,
+            }))
+            {
+                stream.Write(bytes);
+            }
+            File.Move(temp, path, overwrite: true);
+        }
+        catch
+        {
+            try { File.Delete(temp); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     private string? Read(Guid id)

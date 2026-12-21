@@ -4,6 +4,11 @@ using PopGuy.Core.Actions;
 using PopGuy.Core.Diagnostics;
 using PopGuy.Core.Secrets;
 using PopGuy.Core.Settings;
+#if HAS_UNO
+using PopGuy.Linux.Core.Session;
+using PopGuy.Platform.Session;
+using PopGuy.Platform.SystemServices;
+#endif
 
 namespace PopGuy.Services;
 
@@ -34,6 +39,23 @@ internal static class DiagnosticsSnapshot
     }
 
     /// <summary>"Windows 11 10.0.26100" (build 22000 and later is Windows 11).</summary>
+#if HAS_UNO
+    public static string PlatformLine => $"{Distro()}, kernel {Environment.OSVersion.Version}";
+
+    /// <summary>The distribution's PRETTY_NAME from /etc/os-release, or "Linux".</summary>
+    private static string Distro()
+    {
+        try
+        {
+            foreach (var line in File.ReadLines("/etc/os-release"))
+                if (line.StartsWith("PRETTY_NAME=", StringComparison.Ordinal)) return line["PRETTY_NAME=".Length..].Trim('"');
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+        return "Linux";
+    }
+#else
     public static string PlatformLine
     {
         get
@@ -43,6 +65,7 @@ internal static class DiagnosticsSnapshot
             return string.Create(CultureInfo.InvariantCulture, $"{name} {version.Major}.{version.Minor}.{version.Build}");
         }
     }
+#endif
 
     /// <summary>The architecture this process runs as, e.g. "Arm64" or "X64" (an x64 build under emulation says X64).</summary>
     public static string ProcessArch => RuntimeInformation.ProcessArchitecture.ToString();
@@ -62,7 +85,11 @@ internal static class DiagnosticsSnapshot
         PlatformLine = PlatformLine,
         Arch = ProcessArch,
         Locale = CultureInfo.CurrentUICulture.Name,
+#if HAS_UNO
+        PermissionsLine = $"Elevated: {(IsElevated ? "yes" : "no")}; session: {LinuxSession.Kind}; GNOME Shell helper: {ShellHelper.State}",
+#else
         PermissionsLine = $"Elevated: {(IsElevated ? "yes" : "no")}",
+#endif
         Actions =
         [
             Line("Improve", settings.ImproveConfig, settings.ImproveEnabled),

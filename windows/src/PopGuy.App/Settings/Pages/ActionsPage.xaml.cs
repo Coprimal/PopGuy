@@ -474,6 +474,13 @@ public sealed partial class ActionsPage : Page
             submitted = true;
             dialog.Hide();
         };
+#if HAS_UNO
+        // LINUX: Uno's TextBox types Return after KeyDown has bubbled, so the dialog would take it as Cancel first.
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter) e.Handled = true;
+        };
+#endif
         ThemeApplier.Apply(dialog, this);
         var result = await dialog.ShowAsync();
         var text = box.Text.Trim();
@@ -534,7 +541,11 @@ public sealed partial class ActionsPage : Page
                 message = status switch
                 {
                     HotkeyStatus.InUse => owner is null ? "Shortcut in use by another app" : $"Already used by {owner}",
+#if HAS_UNO
+                    HotkeyStatus.Invalid => "The system refused this shortcut",
+#else
                     HotkeyStatus.Invalid => "Windows refused this shortcut",
+#endif
                     _ => null,
                 };
             }

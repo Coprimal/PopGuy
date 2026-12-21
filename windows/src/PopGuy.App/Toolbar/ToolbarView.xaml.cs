@@ -77,6 +77,14 @@ public sealed partial class ToolbarView : UserControl
     /// <summary>The Translate picker's menu and code, while Translate is on the row.</summary>
     private MenuFlyout? _languageMenu;
     private TextBlock? _languageLabel;
+#if HAS_UNO
+
+    /// <summary>LINUX: the menus open in their own window (Uno draws a flyout inside the toolbar's card).</summary>
+    private readonly ToolbarMenuPopup _popup = new();
+
+    /// <summary>LINUX: Uno keeps a named element only weakly once it leaves the tree; the detached More menu stays here.</summary>
+    private MenuFlyout? _moreMenu;
+#endif
 
     /// <summary>Which text boxes show, as last seen (the view model raises every state property on each refresh).</summary>
     private bool _promptShown;
@@ -125,6 +133,11 @@ public sealed partial class ToolbarView : UserControl
         Lookup.ListenRequested += OnLookupListen;
         MoreMenu.Opening += OnMoreMenuOpening;
         MoreMenu.Closed += OnMenuClosed;
+#if HAS_UNO
+        _moreMenu = MoreMenu;
+        MoreButton.Flyout = null;
+        MoreButton.Click += OnMoreButtonClick;
+#endif
         // Opened beside the menu's More actions row: hovering another row still reaches it (and closes the menu).
         MoreMenu.OverlayInputPassThroughElement = MenuList;
         // The icon-only buttons' titles (the actions get theirs with the row); macOS toolbarTooltip.
@@ -143,6 +156,9 @@ public sealed partial class ToolbarView : UserControl
         EditBox.TextChanged += OnEditTextChanged;
         // Before the text box's own handling: Enter would already be a new line in KeyDown.
         PromptBox.PreviewKeyDown += OnInputPreviewKeyDown;
+#if HAS_UNO
+        PopGuy.Shims.UnoKeyInput.StopTextInputWhenHandled(PromptBox);
+#endif
         _diffView = new DiffView(DiffBlock, OnHunkClick);
         _markdownView = new MarkdownView(MarkdownBlock);
 
@@ -200,8 +216,13 @@ public sealed partial class ToolbarView : UserControl
     /// <summary>Closes More actions and the Translate picker.</summary>
     public void CloseMenus()
     {
+#if HAS_UNO
+        // The flyouts are never attached on Linux (Uno's Hide of the detached More menu throws): only the menu window shows.
+        _popup.Close();
+#else
         MoreMenu.Hide();
         _languageMenu?.Hide();
+#endif
     }
 
     /// <summary>Stops the view (its window closed): it no longer follows the view model or handles its controls.</summary>
@@ -241,6 +262,11 @@ public sealed partial class ToolbarView : UserControl
         Lookup.Detach();
         MoreMenu.Opening -= OnMoreMenuOpening;
         MoreMenu.Closed -= OnMenuClosed;
+#if HAS_UNO
+        MoreButton.Click -= OnMoreButtonClick;
+        _popup.Dispose();
+        _moreMenu = null;
+#endif
         ClearMenu(MoreMenu);
         PromptBox.TextChanged -= OnPromptTextChanged;
         EditBox.TextChanged -= OnEditTextChanged;
@@ -397,11 +423,16 @@ public sealed partial class ToolbarView : UserControl
         var picker = new Button
         {
             Content = _languageLabel,
+#if !HAS_UNO
             Flyout = _languageMenu,
+#endif
             AllowFocusOnInteraction = false,
             VerticalAlignment = VerticalAlignment.Stretch,
             IsEnabled = ViewModel.ActionsEnabled,
         };
+#if HAS_UNO
+        picker.Click += OnLanguagePickerClick;
+#endif
         AutomationProperties.SetName(picker, "Target language");
         _rowButtons.Add(picker);
         return picker;
@@ -550,11 +581,16 @@ public sealed partial class ToolbarView : UserControl
     private void OpenMoreBesideRow(Button row)
     {
         if (_closed || !ViewModel.ShowsMenu || MoreMenu.IsOpen) return;
+#if HAS_UNO
+        if (_popup.Source == MoreMenu) return;
+        ShowPopupMenu(row, MoreMenu, OnActionClick, beside: true);
+#else
         MoreMenu.ShowAt(row, new FlyoutShowOptions
         {
             Placement = FlyoutPlacementMode.RightEdgeAlignedTop,
             ShowMode = FlyoutShowMode.Transient,
         });
+#endif
     }
 
     private void OnMoreRowPointerEntered(object sender, PointerRoutedEventArgs e)
@@ -571,6 +607,9 @@ public sealed partial class ToolbarView : UserControl
     private void OnMenuRowPointerEntered(object sender, PointerRoutedEventArgs e)
     {
         if (!_closed && MoreMenu.IsOpen) MoreMenu.Hide();
+#if HAS_UNO
+        if (!_closed) _popup.Close();
+#endif
     }
 
     /// <summary>
@@ -648,6 +687,35 @@ public sealed partial class ToolbarView : UserControl
     }
 
     private void OnMenuClosed(object? sender, object e) => MenuClosed?.Invoke();
+#if HAS_UNO
+
+    /// <summary>
+    /// LINUX: <paramref name="menu"/>'s Opening handler builds its items (and raises <see cref="MenuOpened"/>), then they
+    /// show in the menu window; its close raises <see cref="MenuClosed"/>. Clicking the open menu's anchor closes it.
+    /// </summary>
+    private void ShowPopupMenu(FrameworkElement anchor, MenuFlyout menu, RoutedEventHandler pick, bool beside)
+    {
+        if (_closed) return;
+        if (_popup.Source == menu)
+        {
+            _popup.Close();
+            return;
+        }
+        _popup.Close();
+        if (menu == MoreMenu) OnMoreMenuOpening(menu, EventArgs.Empty);
+        else OnLanguageMenuOpening(menu, EventArgs.Empty);
+        if (!_popup.Show(anchor, menu, pick, beside, () => OnMenuClosed(menu, EventArgs.Empty)))
+            OnMenuClosed(menu, EventArgs.Empty);
+    }
+
+    private void OnMoreButtonClick(object sender, RoutedEventArgs e) =>
+        ShowPopupMenu(MoreButton, MoreMenu, OnActionClick, beside: false);
+
+    private void OnLanguagePickerClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button picker && _languageMenu is { } menu) ShowPopupMenu(picker, menu, OnLanguageClick, beside: false);
+    }
+#endif
 
     private void ClearMenu(MenuFlyout menu)
     {

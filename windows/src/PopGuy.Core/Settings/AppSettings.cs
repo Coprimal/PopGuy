@@ -122,7 +122,11 @@ public sealed record AppSettings
 
     // Ignore lists (§1.7). Apps are matched by process exe name (e.g. "keepass.exe"), not a bundle id.
     [JsonPropertyName("ignoredAppsEnabled")] public bool IgnoredAppsEnabled { get; init; } = true;
-    [JsonPropertyName("ignoredAppExeNames")] public IReadOnlyList<string> IgnoredAppExeNames { get; init; } = [];
+    [JsonPropertyName("ignoredAppExeNames")] public IReadOnlyList<string> IgnoredAppExeNames { get; init; } = DefaultIgnoredAppExeNames();
+    // Fresh-install ignore list: password managers, as process comm names, on Linux only; empty elsewhere.
+    private static IReadOnlyList<string> DefaultIgnoredAppExeNames() =>
+        OperatingSystem.IsLinux() ? ["keepassxc", "bitwarden", "1password", "enpass"] : [];
+
     [JsonPropertyName("ignoredDomainsEnabled")] public bool IgnoredDomainsEnabled { get; init; }
     [JsonPropertyName("ignoredDomains")] public IReadOnlyList<string> IgnoredDomains { get; init; } = [];
 

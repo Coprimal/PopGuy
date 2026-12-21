@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Portable: no Uno, no Linux-only API at build time, so it builds and tests on the Mac. -->
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>PopGuy.Linux.Core</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Ed25519 for the update feed (.NET has no public API for it). -->
+    <PackageReference Include="BouncyCastle.Cryptography" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../../windows/src/PopGuy.Core/PopGuy.Core.csproj" />
+  </ItemGroup>
+</Project>

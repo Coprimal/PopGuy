@@ -1,0 +1,15 @@
+<Project>
+  <Import Project="$(MSBuildThisFileDirectory)../windows/Directory.Build.props" />
+
+  <PropertyGroup>
+    <!-- Uno0001 (not implemented on a target) must not fail the build. -->
+    <WarningsNotAsErrors>$(WarningsNotAsErrors);Uno0001</WarningsNotAsErrors>
+    <!-- Same version as Windows: read from the App csproj, so bump-version.sh needs no change. -->
+    <PopGuyAppCsproj>$(MSBuildThisFileDirectory)../windows/src/PopGuy.App/PopGuy.App.csproj</PopGuyAppCsproj>
+    <PopGuyVersion>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText($(PopGuyAppCsproj))), '&lt;Version&gt;([^&lt;]+)&lt;/Version&gt;').Groups[1].Value)</PopGuyVersion>
+  </PropertyGroup>
+
+  <Target Name="PopGuyVersionCheck" BeforeTargets="Restore;Build">
+    <Error Condition="'$(PopGuyVersion)' == ''" Text="PopGuyVersion is empty: no &lt;Version&gt; found in $(PopGuyAppCsproj)." />
+  </Target>
+</Project>

@@ -20,10 +20,18 @@ public sealed partial class IconPicker : UserControl
 
     /// <summary>The emoji box's text as last set from the selection: TextBox raises TextChanged later, so a change to it is not the user's.</summary>
     private string _shownText = "";
+#if HAS_UNO
+    /// <summary>LINUX: holds the symbol cells in SymbolGrid's place (Uno's VariableSizedWrapGrid fails past 50 lines).</summary>
+    private readonly Panel _symbolCells;
+#endif
 
     public IconPicker()
     {
         InitializeComponent();
+#if HAS_UNO
+        Loaded += (_, _) => PopGuy.Shims.LinuxUiText.Apply(this);
+        _symbolCells = PopGuy.Shims.UnoWrapPanel.Replace(SymbolGrid, SymbolScroller);
+#endif
         ModeBar.SelectionChanged += (_, _) => ShowMode();
         SearchBox.TextChanged += (_, _) => FillSymbols();
         EmojiBox.TextChanged += (_, _) =>
@@ -67,8 +75,13 @@ public sealed partial class IconPicker : UserControl
     private void FillSymbols()
     {
         var names = IconCatalog.Search(SearchBox.Text);
+#if HAS_UNO
+        _symbolCells.Children.Clear();
+        foreach (var name in names) _symbolCells.Children.Add(_symbolButtons[name]);
+#else
         SymbolGrid.Children.Clear();
         foreach (var name in names) SymbolGrid.Children.Add(_symbolButtons[name]);
+#endif
         NoResultsText.Visibility = names.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         SymbolScroller.Visibility = names.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
     }

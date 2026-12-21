@@ -25,6 +25,12 @@
 # The tag vX.Y.Z may already exist then (ship.sh pushes it first to start the
 # Windows build): it is reused only if it points at HEAD, locally and on origin.
 #
+# --linux <dir> (with --windows) adds Linux to that release: the `## [X.Y.Z]`
+# section of linux/CHANGELOG.md and linux/scripts/install-notes.md go under
+# `## Linux` in the release body, and the 5 Linux assets in <dir> (the two
+# AppImages, the two .debs and SHA256SUMS-linux.txt, from buildvm.sh package) are
+# uploaded into the draft after the Windows packages, before it is published.
+#
 # This does NOT build/sign/notarize (§2), run generate_appcast (§4), or commit
 # anything — the user commits in parallel. It only creates+pushes the tag and the
 # GitHub release.
@@ -32,6 +38,7 @@
 # Usage:
 #   scripts/publish-release.sh build/export/PopGuy-1.1.0.zip
 #   scripts/publish-release.sh --windows build/windows-release/1.4.0 build/export/PopGuy-1.4.0.zip
+#   scripts/publish-release.sh --windows <dir> --linux <dir> build/export/PopGuy-1.5.6.zip
 #
 set -euo pipefail
 
@@ -40,7 +47,11 @@ PBXPROJ="$REPO_ROOT/macos/PopGuy.xcodeproj/project.pbxproj"
 CHANGELOG="$REPO_ROOT/macos/CHANGELOG.md"
 WINDOWS_CHANGELOG="$REPO_ROOT/windows/CHANGELOG.md"
 INSTALL_NOTES="$REPO_ROOT/windows/scripts/install-notes.md"
-USAGE="usage: scripts/publish-release.sh [--yes] [--windows <dir>] <signed-zip>"
+LINUX_CHANGELOG="$REPO_ROOT/linux/CHANGELOG.md"
+LINUX_INSTALL_NOTES="$REPO_ROOT/linux/scripts/install-notes.md"
+LINUX_ASSETS=(PopGuy-linux-x86_64.AppImage PopGuy-linux-aarch64.AppImage
+  PopGuy-linux-amd64.deb PopGuy-linux-arm64.deb SHA256SUMS-linux.txt)
+USAGE="usage: scripts/publish-release.sh [--yes] [--windows <dir> [--linux <dir>]] <signed-zip>"
 
 # The `## [X.Y.Z]` section of changelog $1 for version $2, without its heading.
 # Captures lines between `## [X.Y.Z]` and the next `## ` header, then trims leading
@@ -60,10 +71,15 @@ changelog_section() {
 }
 
 # The GitHub release body of a macOS + Windows release: macOS section $1, Windows
-# section $2, then how to install on Windows (file $3).
+# section $2, then how to install on Windows (file $3). With --linux: the Linux
+# section $4, then how to install on Linux (file $5).
 release_notes() {
   printf '## macOS\n\n%s\n\n## Windows\n\n%s\n\n' "$1" "$2"
   cat "$3"
+  if [[ $# -ge 5 ]]; then
+    printf '\n## Linux\n\n%s\n\n' "$4"
+    cat "$5"
+  fi
 }
 
 cd "$REPO_ROOT"
@@ -72,12 +88,16 @@ cd "$REPO_ROOT"
 YES=false
 ZIP=""
 WINDOWS_DIR=""
+LINUX_DIR=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --yes|-y) YES=true ;;
     --windows)
       [[ $# -ge 2 && -n "$2" ]] || { echo "$USAGE" >&2; exit 1; }
       WINDOWS_DIR="$2"; shift ;;
+    --linux)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "$USAGE" >&2; exit 1; }
+      LINUX_DIR="$2"; shift ;;
     *) ZIP="$1" ;;
   esac
   shift
@@ -92,6 +112,16 @@ if [[ -n "$WINDOWS_DIR" ]]; then
   compgen -G "$WINDOWS_DIR/*" >/dev/null || { echo "error: $WINDOWS_DIR is empty" >&2; exit 1; }
   [[ -f "$WINDOWS_CHANGELOG" ]]   || { echo "error: $WINDOWS_CHANGELOG not found" >&2; exit 1; }
   [[ -f "$INSTALL_NOTES" ]]       || { echo "error: $INSTALL_NOTES not found" >&2; exit 1; }
+fi
+# Linux goes into the --windows draft only; every asset must be there before the release is touched.
+if [[ -n "$LINUX_DIR" ]]; then
+  [[ -n "$WINDOWS_DIR" ]]         || { echo "error: --linux needs --windows (one shared release)" >&2; exit 1; }
+  [[ -d "$LINUX_DIR" ]]           || { echo "error: Linux packages folder not found: $LINUX_DIR" >&2; exit 1; }
+  for asset in "${LINUX_ASSETS[@]}"; do
+    [[ -f "$LINUX_DIR/$asset" ]]  || { echo "error: Linux asset not found: $LINUX_DIR/$asset" >&2; exit 1; }
+  done
+  [[ -f "$LINUX_CHANGELOG" ]]     || { echo "error: $LINUX_CHANGELOG not found" >&2; exit 1; }
+  [[ -f "$LINUX_INSTALL_NOTES" ]] || { echo "error: $LINUX_INSTALL_NOTES not found" >&2; exit 1; }
 fi
 command -v gh  >/dev/null || { echo "error: gh CLI not installed (https://cli.github.com)" >&2; exit 1; }
 command -v git >/dev/null || { echo "error: git not installed" >&2; exit 1; }
@@ -138,6 +168,16 @@ if [[ -n "$WINDOWS_DIR" ]]; then
     echo "       add the Windows release notes for $VERSION before publishing." >&2
     exit 1
   fi
+fi
+if [[ -n "$LINUX_DIR" ]]; then
+  LINUX_NOTES_BODY="$(changelog_section "$LINUX_CHANGELOG" "$VERSION")"
+  if [[ -z "$(printf '%s' "$LINUX_NOTES_BODY" | tr -d '[:space:]')" ]]; then
+    echo "error: no '## [$VERSION]' section with content found in linux/CHANGELOG.md." >&2
+    echo "       add the Linux release notes for $VERSION before publishing." >&2
+    exit 1
+  fi
+  LINUX_PATHS=()
+  for asset in "${LINUX_ASSETS[@]}"; do LINUX_PATHS+=("$LINUX_DIR/$asset"); done
 fi
 
 # Sibling notes file for generate_appcast (§4) — same notes feed the Sparkle appcast.
@@ -196,6 +236,7 @@ echo "  zip     : $ZIP"
 echo "  notes   : $NOTES_FILE"
 if [[ -n "$WINDOWS_DIR" ]]; then
   echo "  windows : $WINDOWS_DIR ($(find "$WINDOWS_DIR" -maxdepth 1 -type f | wc -l | tr -d ' ') files)"
+  [[ -z "$LINUX_DIR" ]] || echo "  linux   : $LINUX_DIR (${#LINUX_ASSETS[@]} assets)"
   if [[ "$TAG_EXISTS" == true ]]; then
     echo "  (tag $TAG already pushed; reused)"
   fi
@@ -209,7 +250,10 @@ fi
 # --- 6. Tag + GitHub release ----------------------------------------------
 # Write the Sparkle notes file now that the publish is confirmed.
 printf '%s\n' "$NOTES_BODY" > "$NOTES_FILE"
-if [[ -n "$WINDOWS_DIR" ]]; then
+if [[ -n "$LINUX_DIR" ]]; then
+  release_notes "$NOTES_BODY" "$WINDOWS_NOTES_BODY" "$INSTALL_NOTES" \
+    "$LINUX_NOTES_BODY" "$LINUX_INSTALL_NOTES" > "$RELEASE_NOTES_FILE"
+elif [[ -n "$WINDOWS_DIR" ]]; then
   release_notes "$NOTES_BODY" "$WINDOWS_NOTES_BODY" "$INSTALL_NOTES" > "$RELEASE_NOTES_FILE"
 fi
 
@@ -226,7 +270,7 @@ if ! gh release create "$TAG" "$ZIP" "${CREATE_ARGS[@]}"; then
   echo "       fix the issue, then re-run gh release create, or delete the tag:" >&2
   echo "         git push origin :refs/tags/$TAG && git tag -d $TAG" >&2
   if [[ -n "$WINDOWS_DIR" ]]; then
-    echo "       (re-run it with --draft, then upload the DMG and $WINDOWS_DIR/* and publish it with" >&2
+    echo "       (re-run it with --draft, then upload the DMG and $WINDOWS_DIR/*${LINUX_DIR:+ and the 5 Linux assets in $LINUX_DIR} and publish it with" >&2
     echo "       gh release edit $TAG --draft=false --latest; first 'gh release delete $TAG --yes' if a draft" >&2
     echo "       release $TAG was left behind)" >&2
   fi
@@ -235,11 +279,12 @@ fi
 
 # --windows only: a step after the draft was created failed ($1). Nothing is public yet.
 draft_failed() {
-  local dmg_arg=""
+  local dmg_arg="" linux_arg=""
   [[ ! -f "$DMG" ]] || dmg_arg="$DMG "
+  [[ -z "$LINUX_DIR" ]] || linux_arg=" ${LINUX_PATHS[*]}"
   echo "error: $1 The release $TAG is still an unpublished draft; the tag $TAG was already pushed." >&2
   echo "       fix the issue, then upload the assets and publish it:" >&2
-  echo "         gh release upload $TAG $dmg_arg$WINDOWS_DIR/* --clobber &&" >&2
+  echo "         gh release upload $TAG $dmg_arg$WINDOWS_DIR/*$linux_arg --clobber &&" >&2
   echo "           gh release edit $TAG --draft=false --latest" >&2
   echo "       or delete the draft and the tag:" >&2
   echo "         gh release delete $TAG --yes && git push origin :refs/tags/$TAG && git tag -d $TAG" >&2
@@ -268,6 +313,10 @@ fi
 if [[ -n "$WINDOWS_DIR" ]]; then
   echo "==> Uploading Windows packages: $WINDOWS_DIR"
   gh release upload "$TAG" "$WINDOWS_DIR"/* || draft_failed "Windows packages upload failed."
+  if [[ -n "$LINUX_DIR" ]]; then
+    echo "==> Uploading Linux packages: $LINUX_DIR"
+    gh release upload "$TAG" "${LINUX_PATHS[@]}" || draft_failed "Linux packages upload failed."
+  fi
   echo "==> Publishing $TAG as Latest"
   gh release edit "$TAG" --draft=false --latest || draft_failed "publishing the draft failed."
 fi

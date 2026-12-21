@@ -27,6 +27,10 @@ The Windows port of PopGuy: C# on .NET 10 with WinUI 3 (Windows App SDK), for Wi
 
 Project graph: `App → Platform → Core`, `App → LocalLLM`, `Tests → Core, LocalLLM`, `Platform.Tests → Platform`.
 
+## Linux port
+
+The Linux port ([../linux](../linux/README.md)) reuses the Core and LocalLLM projects and compiles this App's XAML and code-behind in an Uno head. Windows-only code has a Linux twin under `../linux/src/PopGuy.Linux.App/Twins`. In shared code-behind, a Linux difference sits behind `#if HAS_UNO`, and shared XAML is never edited for Linux. With `HAS_UNO` off these files must stay byte-identical to what Windows builds, so keep Windows changes in Core, Platform and App as usual and check that the Linux gate still passes.
+
 ## Prerequisites and local checks (macOS)
 
 The Windows app builds only on Windows: on GitHub Actions (see CI) or in the Windows VM (see Local build in the Windows VM). On a Mac you can run the Core and LocalLLM tests and type-check Platform with the .NET 10 SDK installed in `~/.dotnet`:
@@ -43,6 +47,7 @@ The App project (WinUI XAML compiler) does not build on macOS.
 `tests/PopGuy.Tests/Fixtures/` holds one export from each app; each side's tests read the other side's file through its import path:
 
 - `macos-exported-actions.json`: written by the Swift suite `CrossPlatformActionsFixtureTests` (`macos/PopGuyTests/Unit/CrossPlatformActionsFixtureTests.swift`), read by `CustomActionJsonTests`.
+- Linux shares this action JSON and uses the macOS fixture shape (the Linux app reads the Core import path), so it needs no fixture of its own.
 - `windows-exported-actions.json`: written by `CustomActionJsonTests.WriteWindowsExportedActionsFixture`, read by the Swift suite.
 
 The writers run only with `POPGUY_WRITE_FIXTURES=1`. Regenerate both on the Mac after changing the action format, then run both suites without the variable:

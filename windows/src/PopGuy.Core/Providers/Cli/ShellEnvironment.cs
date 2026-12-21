@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32;
@@ -22,13 +24,19 @@ public sealed record CliExecutable(string FileName, IReadOnlyList<string> Leadin
 /// argument parsing lets selected text become commands. An npm <c>.cmd</c> shim is parsed to <c>node.exe</c> plus its
 /// JS entry instead; a shim in any other format is refused.
 /// </para>
+/// <para>
+/// Linux (gated with <c>OperatingSystem.IsLinux()</c>): the PATH is this process's, split on <c>:</c> (absolute entries
+/// only), then <c>~/.local/bin</c>, npm's global bin, the newest nvm node's bin and <c>/usr/local/bin</c>. A CLI is an
+/// extensionless file the caller may execute, never found through the current directory, started directly with an
+/// absolute path (never a shell); its own directory is put first on the child's PATH so a node-based CLI finds node.
+/// </para>
 /// </summary>
 public sealed partial class ShellEnvironment
 {
     public static ShellEnvironment Shared { get; } = new(RegistryPath, Environment.GetEnvironmentVariable);
 
-    /// <summary>Windows' PATH separator, also on the Mac where the tests run.</summary>
-    internal const char Separator = ';';
+    /// <summary><c>:</c> on Linux, else Windows' <c>;</c> (also on the Mac where the tests run).</summary>
+    internal static char Separator => OperatingSystem.IsLinux() ? ':' : ';';
 
     private readonly Lazy<string> _path;
 
@@ -52,6 +60,8 @@ public sealed partial class ShellEnvironment
     /// </summary>
     public CliExecutable? Executable(string name, string? @override = null)
     {
+        if (OperatingSystem.IsLinux())
+            return LinuxExecutable(name, @override);
         var path = @override?.Trim() ?? "";
         if (path.Length > 0)
         {
@@ -89,7 +99,12 @@ public sealed partial class ShellEnvironment
         string workingDirectory)
     {
         // Process.Start would hand a .cmd/.bat to cmd.exe (BatBadBut); a resolved CLI is always a .exe.
-        if (!IsLaunchable(executable.FileName))
+        if (OperatingSystem.IsLinux())
+        {
+            if (!System.IO.Path.IsPathFullyQualified(executable.FileName))
+                throw ProviderError.Transport($"{executable.DisplayPath} cannot be started: the program path must be absolute.");
+        }
+        else if (!IsLaunchable(executable.FileName))
             throw ProviderError.Transport($"{executable.DisplayPath} cannot be started: only a .exe is run, never through cmd.exe.");
         var info = new ProcessStartInfo(executable.FileName)
         {
@@ -116,7 +131,10 @@ public sealed partial class ShellEnvironment
     {
         var workDirectory = System.IO.Path.Combine(
             System.IO.Path.GetTempPath(), "PopGuy-cli-" + Guid.NewGuid().ToString("D").ToUpperInvariant());
-        Directory.CreateDirectory(workDirectory);
+        if (OperatingSystem.IsLinux())
+            CreatePrivateDirectory(workDirectory);
+        else
+            Directory.CreateDirectory(workDirectory);
         return workDirectory;
     }
 
@@ -141,6 +159,19 @@ public sealed partial class ShellEnvironment
     internal static Dictionary<string, string> BaseEnvironment(string path, Func<string, string?> variable)
     {
         var environment = new Dictionary<string, string> { ["PATH"] = path };
+        if (OperatingSystem.IsLinux())
+        {
+            // HOME, locale, the user's name (the claude CLI's credential lookup needs USER/LOGNAME), temp and XDG
+            // folders, and the session bus (keyring-backed CLIs); nothing else from PopGuy.
+            foreach (var name in (string[])[
+                         "HOME", "LANG", "LC_ALL", "USER", "LOGNAME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+                         "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"])
+            {
+                if (variable(name) is { Length: > 0 } value)
+                    environment[name] = value;
+            }
+            return environment;
+        }
         foreach (var name in (string[])["USERPROFILE", "APPDATA", "LOCALAPPDATA", "SystemRoot", "TEMP", "TMP", "USERNAME"])
         {
             if (variable(name) is { Length: > 0 } value)
@@ -154,6 +185,8 @@ public sealed partial class ShellEnvironment
     /// <summary><c>%APPDATA%\npm</c>, <c>%USERPROFILE%\.local\bin</c>, <c>%USERPROFILE%\scoop\shims</c>, <c>%LOCALAPPDATA%\Programs</c>.</summary>
     internal static List<string> KnownDirectories(Func<string, string?> variable)
     {
+        if (OperatingSystem.IsLinux())
+            return LinuxKnownDirectories(variable);
         var directories = new List<string>();
         void Add(string name, string relative)
         {
@@ -173,11 +206,27 @@ public sealed partial class ShellEnvironment
 
     /// <summary>The fully qualified entries of a PATH, deduplicated (case-insensitive, like Windows paths).</summary>
     internal static List<string> Directories(string path) =>
-        path.Split(Separator)
-            .Select(entry => entry.Trim().Trim('"'))
-            .Where(entry => entry.Length > 0 && System.IO.Path.IsPathFullyQualified(entry))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        OperatingSystem.IsLinux()
+            // Case-sensitive, entries kept as written (no trimming); relative entries (including "") are the current
+            // directory to a shell and are dropped.
+            ? path.Split(Separator)
+                .Where(entry => entry.Length > 0 && entry[0] == '/')
+                .Distinct(StringComparer.Ordinal)
+                .ToList()
+            : path.Split(Separator)
+                .Select(entry => entry.Trim().Trim('"'))
+                .Where(entry => entry.Length > 0 && System.IO.Path.IsPathFullyQualified(entry))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+    /// <summary>
+    /// The child's PATH on Linux: the directory of <paramref name="executable"/> first (a node-based CLI finds the node
+    /// next to it), then <paramref name="path"/>.
+    /// </summary>
+    internal static string ChildPath(string path, CliExecutable executable) =>
+        System.IO.Path.GetDirectoryName(executable.FileName) is { Length: > 0 } directory
+            ? string.Join(Separator, Directories(directory + Separator + path))
+            : path;
 
     /// <summary>
     /// Machine PATH, then user PATH (REG_EXPAND_SZ expanded); this process's PATH when the registry has none or is
@@ -208,6 +257,101 @@ public sealed partial class ShellEnvironment
         }
         return parts.Count > 0 ? string.Join(Separator, parts) : Environment.GetEnvironmentVariable("PATH") ?? "";
     }
+
+    // MARK: - Linux
+
+    /// <summary><c>~/.local/bin</c>, npm's global bin, the newest nvm node's bin, <c>/usr/local/bin</c>.</summary>
+    private static List<string> LinuxKnownDirectories(Func<string, string?> variable)
+    {
+        var directories = new List<string>();
+        var home = variable("HOME");
+        if (home is { Length: > 0 })
+            directories.Add(System.IO.Path.Combine(home, ".local", "bin"));
+        if (variable("NPM_CONFIG_PREFIX") is { Length: > 0 } prefix)
+            directories.Add(System.IO.Path.Combine(prefix, "bin"));
+        else if (home is { Length: > 0 })
+            directories.Add(System.IO.Path.Combine(home, ".npm-global", "bin"));
+        if (home is { Length: > 0 } && NewestNvmBin(System.IO.Path.Combine(home, ".nvm", "versions", "node")) is { } nvm)
+            directories.Add(nvm);
+        directories.Add("/usr/local/bin");
+        return directories;
+    }
+
+    /// <summary>The <c>bin</c> of the highest <c>vX.Y.Z</c> folder in <paramref name="versions"/>; null when none.</summary>
+    private static string? NewestNvmBin(string versions)
+    {
+        try
+        {
+            return Directory.EnumerateDirectories(versions)
+                .Select(directory => (Directory: directory, Version: Version.TryParse(
+                    System.IO.Path.GetFileName(directory).TrimStart('v'), out var version) ? version : null))
+                .Where(entry => entry.Version is not null && Directory.Exists(System.IO.Path.Combine(entry.Directory, "bin")))
+                .OrderByDescending(entry => entry.Version)
+                .Select(entry => System.IO.Path.Combine(entry.Directory, "bin"))
+                .FirstOrDefault();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="override"/> (an absolute path from settings, <c>~</c> allowed) when set, else the first
+    /// <paramref name="name"/> on <see cref="Path"/> the caller may execute. The current directory is never searched.
+    /// </summary>
+    [SupportedOSPlatform("linux")]
+    private CliExecutable? LinuxExecutable(string name, string? @override)
+    {
+        var path = @override?.Trim() ?? "";
+        if (path.Length > 0)
+        {
+            if (path == "~" || path.StartsWith("~/", StringComparison.Ordinal))
+                path = (Variable("HOME") ?? "") + path[1..];
+            return path[0] == '/' && IsExecutableFile(path) ? new(path, [], path) : null;
+        }
+        if (name.Length == 0 || name.Contains('/'))
+            return null;
+        foreach (var directory in Directories(Path))
+        {
+            var candidate = System.IO.Path.Combine(directory, name);
+            if (IsExecutableFile(candidate))
+                return new(candidate, [], candidate);
+        }
+        return null;
+    }
+
+    /// <summary>A regular file (symlinks followed) with an execute bit that the calling user may use (access(X_OK)).</summary>
+    [SupportedOSPlatform("linux")]
+    private static bool IsExecutableFile(string path)
+    {
+        try
+        {
+            const UnixFileMode anyExecute = UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute;
+            if (!File.Exists(path) || (File.GetUnixFileMode(path) & anyExecute) == 0)
+                return false;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+        try
+        {
+            // Owner, group or other bits relative to the caller (and root's rule): what the kernel will allow.
+            return Access(path, 1) == 0;
+        }
+        catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "access", CharSet = CharSet.Ansi)]
+    private static extern int Access(string path, int mode);
+
+    [SupportedOSPlatform("linux")]
+    private static void CreatePrivateDirectory(string path) =>
+        Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
     private static CliExecutable? Native(string path) =>
         IsLaunchable(path) && File.Exists(path) ? new(path, [], path) : null;

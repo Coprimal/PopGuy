@@ -94,8 +94,12 @@ public static class ActionImport
     {
         if (Sanitize(action) is not { } safe)
             return null;
-        var macShell = safe.Type == CustomActionType.ShellScript && safe.Shell is null;
-        return new ImportedAction(safe with { IsFromPlugin = true, IsEnabled = safe.IsEnabled && !macShell }, macShell);
+        var isShell = safe.Type == CustomActionType.ShellScript;
+        // Linux runs a script with no shell key with bash (it stays enabled, with the "written for macOS zsh" note);
+        // only a PowerShell one is disabled there.
+        var macShell = isShell && safe.Shell is null;
+        var disabled = OperatingSystem.IsLinux() ? isShell && safe.Shell is not null : macShell;
+        return new ImportedAction(safe with { IsFromPlugin = true, IsEnabled = safe.IsEnabled && !disabled }, macShell);
     }
 
     /// <summary>

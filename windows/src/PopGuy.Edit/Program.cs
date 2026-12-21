@@ -1,5 +1,6 @@
-// popguy-edit.exe: the Terminal Composer CLI, the $VISUAL editor that terminal programs call with a file path.
-// It reads and validates the file, sends its text to the running PopGuy app over a same-user named pipe, then blocks
+// popguy-edit(.exe): the Terminal Composer CLI, the $VISUAL editor that terminal programs call with a file path.
+// It reads and validates the file, sends its text to the running PopGuy app over a same-user named pipe (Windows) or
+// a same-user Unix socket (Linux, ComposerEndpoint; same framing), then blocks
 // until the composer replies: "done" writes the text back in place, tells the app "written" and exits 0; cancel, busy,
 // error or a closed connection exit 1 and leave the file untouched; a failed write exits 1 without "written".
 // The text itself is never printed. Same flow as macos/PopGuyEdit/main.swift.
@@ -7,6 +8,7 @@
 
 using System.Diagnostics;
 using System.IO.Pipes;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Principal;
@@ -35,12 +37,11 @@ internal static partial class Program
             return Fail($"{path}: {Describe(e)}");
         }
 
-        if (!OperatingSystem.IsWindows())
-            return Fail("Terminal Composer needs Windows");
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+            return Fail("Terminal Composer needs Windows or Linux");
         return Run(path, original);
     }
 
-    [SupportedOSPlatform("windows")]
     private static int Run(string path, ComposerFileContent original)
     {
         try
@@ -54,29 +55,22 @@ internal static partial class Program
         }
     }
 
-    [SupportedOSPlatform("windows")]
     private static int RunSession(string path, ComposerFileContent original)
     {
-        var pipeName = "PopGuy-Composer-" + WindowsIdentity.GetCurrent().User!.Value;
-
-        var pipe = TryConnect(pipeName);
-        if (pipe is null)
+        Stream? pipe;
+        try
         {
-            // Launch PopGuy only when it is not running at all; if it runs but does not listen, the feature is off
-            // and launching again would not help.
-            if (!IsPopGuyRunning())
-                LaunchPopGuy();
-            // Retry for about 5 s (25 x 200 ms) while the app starts its server.
-            for (var i = 0; i < 25 && pipe is null; i++)
-                pipe = TryConnect(pipeName);
+            pipe = OperatingSystem.IsWindows() ? ConnectWindows() : OperatingSystem.IsLinux() ? ConnectLinux() : null;
+        }
+        catch (ComposerEndpointException e)
+        {
+            return Fail(e.Message);
         }
         if (pipe is null)
             return Fail(NotRunning);
 
         using (pipe)
         {
-            AllowPopGuyForeground();
-
             byte[] request;
             try
             {
@@ -154,6 +148,27 @@ internal static partial class Program
         _ => e.InnerException?.Message ?? e.Message,
     };
 
+    [SupportedOSPlatform("windows")]
+    private static NamedPipeClientStream? ConnectWindows()
+    {
+        var pipeName = "PopGuy-Composer-" + WindowsIdentity.GetCurrent().User!.Value;
+
+        var pipe = TryConnect(pipeName);
+        if (pipe is null)
+        {
+            // Launch PopGuy only when it is not running at all; if it runs but does not listen, the feature is off
+            // and launching again would not help.
+            if (!IsPopGuyRunning())
+                LaunchPopGuy();
+            // Retry for about 5 s (25 x 200 ms) while the app starts its server.
+            for (var i = 0; i < 25 && pipe is null; i++)
+                pipe = TryConnect(pipeName);
+        }
+        if (pipe is not null)
+            AllowPopGuyForeground();
+        return pipe;
+    }
+
     /// <summary>One connection attempt (up to 200 ms) on a fresh pipe stream; null if nobody of this user listens.</summary>
     private static NamedPipeClientStream? TryConnect(string pipeName)
     {
@@ -173,7 +188,7 @@ internal static partial class Program
         }
     }
 
-    private static Process[] PopGuyProcesses() => Process.GetProcessesByName("PopGuy");
+    private static Process[] PopGuyProcesses() => Process.GetProcessesByName(OperatingSystem.IsLinux() ? "popguy" : "PopGuy");
 
     private static bool IsPopGuyRunning()
     {
@@ -183,11 +198,14 @@ internal static partial class Program
         return processes.Length > 0;
     }
 
-    /// <summary>Starts PopGuy.exe from the install folder: the CLI is published into &lt;install&gt;\bin.</summary>
+    /// <summary>Windows: starts PopGuy.exe from the install folder (the CLI is published into &lt;install&gt;\bin).
+    /// Linux, first that exists: $APPIMAGE, the "popguy" beside this popguy-edit, /usr/bin/popguy (.deb).</summary>
     private static void LaunchPopGuy()
     {
-        var exe = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "PopGuy.exe"));
-        if (!File.Exists(exe))
+        var exe = OperatingSystem.IsLinux()
+            ? LinuxAppPath()
+            : Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "PopGuy.exe"));
+        if (exe is null || !File.Exists(exe))
             return;
         try
         {
@@ -201,6 +219,57 @@ internal static partial class Program
         {
             // Nothing to do: the retry loop reports the failure.
         }
+    }
+
+    // Linux: the Unix socket of ComposerEndpoint (a private $XDG_RUNTIME_DIR/popguy directory, same-user peer check).
+
+    /// <summary>Connects like the Windows pipe: launch PopGuy only when it is not running, then retry for about 5 s.
+    /// Throws <see cref="ComposerEndpointException"/> when the socket directory is unusable.</summary>
+    [SupportedOSPlatform("linux")]
+    private static NetworkStream? ConnectLinux()
+    {
+        var socketPath = ComposerEndpoint.PreparePath();
+
+        var stream = TryConnectLinux(socketPath);
+        if (stream is null)
+        {
+            if (!IsPopGuyRunning())
+                LaunchPopGuy();
+            for (var i = 0; i < 25 && stream is null; i++)
+            {
+                Thread.Sleep(200);
+                stream = TryConnectLinux(socketPath);
+            }
+        }
+        return stream;
+    }
+
+    /// <summary>One connection attempt; null if nobody of this user listens (refused, no socket, or another user).</summary>
+    [SupportedOSPlatform("linux")]
+    private static NetworkStream? TryConnectLinux(string socketPath)
+    {
+        var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+        try
+        {
+            socket.Connect(new UnixDomainSocketEndPoint(socketPath));
+            if (ComposerEndpoint.PeerIsSameUser(socket))
+                return new NetworkStream(socket, ownsSocket: true);
+        }
+        catch (Exception e) when (e is SocketException or ArgumentException)
+        {
+            // Not listening (or a path too long for sockaddr_un): the caller retries.
+        }
+        socket.Dispose();
+        return null;
+    }
+
+    private static string? LinuxAppPath()
+    {
+        var appImage = Environment.GetEnvironmentVariable("APPIMAGE");
+        if (!string.IsNullOrEmpty(appImage) && File.Exists(appImage))
+            return appImage;
+        var sibling = Path.Combine(AppContext.BaseDirectory, "popguy");
+        return File.Exists(sibling) ? sibling : "/usr/bin/popguy";
     }
 
     /// <summary>

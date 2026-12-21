@@ -74,9 +74,17 @@ public sealed partial class SettingsWindow : Window
         _frameFile = FrameFile(services);
         InitializeComponent();
 
+#if HAS_UNO
+        // Linux keeps the window manager's title bar: the in-content title row is dropped.
+        RootGrid.RowDefinitions[0].Height = new GridLength(0);
+        AppTitleBar.Visibility = Visibility.Collapsed;
+        // Uno's NavigationView loops its layout in a Left pane mode: the sidebar is a ListView mirroring it.
+        PopGuy.Shims.LinuxSidebar.Install(Nav);
+#else
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
+#endif
         // Alt+Tab and the taskbar's window icon.
         AppWindow.SetIcon(App.IconPath);
         // Settings → Appearance's theme, before the caption colours read it.
