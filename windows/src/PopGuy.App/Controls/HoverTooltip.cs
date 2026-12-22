@@ -96,6 +96,9 @@ public static class HoverTooltip
         _area = null;
         _areaText = null;
         if (_popup is not null) _popup.IsOpen = false;
+#if HAS_UNO
+        HoverTooltipWindow.Hide();
+#endif
     }
 
     private static void OnTextChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
@@ -124,6 +127,9 @@ public static class HoverTooltip
         else if (has && _hovered == element && _label is not null)
         {
             _label.Text = (string)e.NewValue;
+#if HAS_UNO
+            HoverTooltipWindow.SetText((string)e.NewValue);
+#endif
         }
     }
 
@@ -184,6 +190,16 @@ public static class HoverTooltip
         var x = bounds.Right - bubble.DesiredSize.Width;
         popup.HorizontalOffset = x < 0 ? bounds.Left : x;
         popup.VerticalOffset = bounds.Bottom + Gap;
+#if HAS_UNO
+        // LINUX: Uno draws a Popup inside its window, so a tooltip that does not fit there (below a toolbar button, outside
+        // the toolbar's card) shows in its own window instead.
+        if ((popup.HorizontalOffset + bubble.DesiredSize.Width > root.Size.Width ||
+                popup.VerticalOffset + bubble.DesiredSize.Height > root.Size.Height) &&
+            HoverTooltipWindow.Show(element, bounds, text))
+        {
+            return;
+        }
+#endif
         popup.IsOpen = true;
     }
 
