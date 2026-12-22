@@ -9,6 +9,11 @@ Before 1.4.0 Windows had its own versions (0.1.0).
 
 ## [Unreleased]
 
+## [1.5.7] - 2026-12-21
+
+### Changed
+- No changes on Windows; this version ships with the Linux update.
+
 ## [1.5.6] - 2026-12-21
 
 ### Fixed

@@ -8,6 +8,12 @@ and `windows/CHANGELOG.md`, and `scripts/publish-release.sh` puts it in the rele
 
 ## [Unreleased]
 
+## [1.5.7] - 2026-12-21
+
+### Fixed
+- The tray icon did not appear when PopGuy started at login before GNOME Shell's AppIndicator service was ready; PopGuy now adds it as soon as the service starts, and again after the shell restarts.
+- Hovering a toolbar button showed no tooltip: Linux drew it inside the toolbar's window, which cut it off. It now shows in its own window below the button.
+
 ## [1.5.6] - 2026-12-21
 
 ### Added
