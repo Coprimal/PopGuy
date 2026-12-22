@@ -13,7 +13,8 @@ export function ButtonLink({
   href,
   icon,
   variant = "primary",
-  className = ""
+  className = "",
+  label
 }) {
   const Icon = icon ? icons[icon] : null;
 
@@ -21,6 +22,7 @@ export function ButtonLink({
     <a
       className={`button button--${variant} ${className}`}
       href={href}
+      aria-label={label}
       target={href?.startsWith("http") ? "_blank" : undefined}
       rel={href?.startsWith("http") ? "noreferrer" : undefined}
     >

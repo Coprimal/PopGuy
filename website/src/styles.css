@@ -361,6 +361,11 @@ kbd {
   gap: var(--space-sm);
 }
 
+/* Three systems on one line: each button is as wide as its own label needs, at least 9rem. */
+.download-buttons .button {
+  min-width: 9rem;
+}
+
 .downloads .note a {
   color: var(--color-ink-2);
 }

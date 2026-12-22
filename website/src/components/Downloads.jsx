@@ -19,8 +19,10 @@ const linuxAppImage = { x64: LINUX_APPIMAGE_X64, arm64: LINUX_APPIMAGE_ARM64 };
 const linuxDeb = { x64: LINUX_DEB_X64, arm64: LINUX_DEB_ARM64 };
 
 /**
- * The two download buttons on one line, two short notes below (systems, then the Homebrew command). The visitor's system comes first, as the primary
- * button. On a Windows PC the button takes the installer for its chip; the other builds are on the release page.
+ * The three download buttons (macOS, Windows, Linux AppImage) on one line, each named by its system (the download icon says what it does; the
+ * accessible name is "Download for <system>"), short notes below (Linux packages, systems, then the Homebrew command).
+ * The visitor's system comes first, as the primary button. On a Windows or Linux PC the button takes the build for its chip; the other builds are on
+ * the release page.
  */
 export function Downloads({ tone = "default" }) {
   const os = detectOs();
@@ -42,29 +44,29 @@ export function Downloads({ tone = "default" }) {
   const linuxFirst = os === "linux";
 
   const macButton = (
-    <ButtonLink href={DOWNLOAD_URL} icon="download" variant={windowsFirst || linuxFirst ? "secondary" : "primary"} key="mac">
-      Download for macOS
+    <ButtonLink href={DOWNLOAD_URL} icon="download" variant={windowsFirst || linuxFirst ? "secondary" : "primary"} label="Download for macOS" key="mac">
+      macOS
     </ButtonLink>
   );
   const windowsButton = (
-    <ButtonLink href={windowsSetup[arch]} icon="download" variant={windowsFirst ? "primary" : "secondary"} key="windows">
-      Download for Windows
+    <ButtonLink href={windowsSetup[arch]} icon="download" variant={windowsFirst ? "primary" : "secondary"} label="Download for Windows" key="windows">
+      Windows
     </ButtonLink>
   );
-  const linuxButtons = [
-    <ButtonLink href={linuxAppImage[arch]} icon="download" variant="primary" key="linux-appimage">
-      Download for Linux (AppImage)
-    </ButtonLink>,
-    <ButtonLink href={linuxDeb[arch]} icon="download" variant="secondary" key="linux-deb">
-      Download for Linux (.deb)
+  const linuxButton = (
+    <ButtonLink href={linuxAppImage[arch]} icon="download" variant={linuxFirst ? "primary" : "secondary"} label="Download for Linux" key="linux">
+      Linux
     </ButtonLink>
-  ];
+  );
   // One short line: the systems, the Windows build's missing signature (SmartScreen warns), every other build.
   const windowsLabel = arch === "arm64" ? "Windows 11 ARM64" : "Windows 11";
 
-  // A Linux visitor gets the Linux buttons first; for everyone else Linux is one terse line of links (x64 builds).
-  const secondary = windowsFirst ? [windowsButton, macButton] : [macButton, windowsButton];
-  const buttons = linuxFirst ? [...linuxButtons, ...secondary] : secondary;
+  // The visitor's system first; the Linux button is the AppImage, the .deb and apt are in the note below.
+  const buttons = windowsFirst
+    ? [windowsButton, macButton, linuxButton]
+    : linuxFirst
+      ? [linuxButton, macButton, windowsButton]
+      : [macButton, windowsButton, linuxButton];
 
   return (
     <div className={`downloads downloads--${tone}`}>
@@ -72,12 +74,12 @@ export function Downloads({ tone = "default" }) {
       {linuxFirst ? (
         <p className="note">
           Linux: glibc 2.35+, X11 or GNOME 50 Wayland (GNOME 46 Wayland is unsupported: pick the Ubuntu on Xorg session) ·{" "}
-          <a href={LINUX_APT_URL}>apt</a> · <Link to="/docs#linux">Linux docs</Link>
+          <a href={linuxDeb[arch]}>.deb</a> · <a href={LINUX_APT_URL}>apt</a> · <Link to="/docs#linux">Linux docs</Link>
         </p>
       ) : (
         <p className="note">
-          Linux: <a href={LINUX_APPIMAGE_X64}>AppImage</a> · <a href={LINUX_DEB_X64}>.deb</a> ·{" "}
-          <a href={LINUX_APT_URL}>apt</a> (<Link to="/docs#linux">requirements</Link>)
+          Linux also as a <a href={linuxDeb[arch]}>.deb</a> or from <a href={LINUX_APT_URL}>apt</a> (
+          <Link to="/docs#linux">requirements</Link>)
         </p>
       )}
       <p className="note">

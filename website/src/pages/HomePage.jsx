@@ -125,7 +125,7 @@ const features = [
   {
     size: 3,
     title: "Mac and PC",
-    text: "The same toolbar, actions, and providers on macOS and Windows. Actions move between them as JSON.",
+    text: "The same toolbar, actions, and providers on macOS, Windows, and Linux. Actions move between them as JSON.",
     Scene: PlatformScene
   }
 ];
@@ -145,7 +145,7 @@ function ComposerSection() {
         <ComposerDemo />
       </div>
       <p className="composer-note">
-        Works with Claude Code, Codex, Gemini CLI, and git on macOS and Windows. Turn it on in Settings → Composer.
+        Works with Claude Code, Codex, Gemini CLI, and git on macOS, Windows, and Linux. Turn it on in Settings → Composer.
       </p>
     </section>
   );
@@ -212,7 +212,7 @@ export function HomePage() {
           <div className="hero__copy">
             <p className="eyebrow">
               <span className="eyebrow__dot" />
-              Free and open source · macOS &amp; Windows
+              Free and open source · macOS, Windows &amp; Linux
             </p>
             <h1 id="hero-title">
               A guy pops up from your selected text with <span className="magic">magic</span>.

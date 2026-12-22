@@ -108,7 +108,7 @@ describe("website routes", () => {
       renderAt("/");
 
       const downloads = hero().getAllByRole("link", { name: /^Download for/ });
-      expect(downloads.map((link) => link.textContent)).toEqual(["Download for Windows", "Download for macOS"]);
+      expect(downloads.map((link) => link.getAttribute("aria-label"))).toEqual(["Download for Windows", "Download for macOS", "Download for Linux"]);
       expect(downloads[0]).toHaveClass("button--primary");
     } finally {
       if (userAgent) Object.defineProperty(window.navigator, "userAgent", userAgent);
@@ -157,9 +157,8 @@ describe("website routes", () => {
       });
 
       const downloads = hero().getAllByRole("link", { name: /^Download for/ });
-      expect(downloads.map((link) => link.textContent)).toEqual([
-        "Download for Linux (AppImage)",
-        "Download for Linux (.deb)",
+      expect(downloads.map((link) => link.getAttribute("aria-label"))).toEqual([
+        "Download for Linux",
         "Download for macOS",
         "Download for Windows"
       ]);
@@ -168,7 +167,7 @@ describe("website routes", () => {
         "href",
         "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-aarch64.AppImage"
       );
-      expect(downloads[1]).toHaveAttribute(
+      expect(hero().getByRole("link", { name: ".deb" })).toHaveAttribute(
         "href",
         "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-arm64.deb"
       );
@@ -181,7 +180,7 @@ describe("website routes", () => {
     }
   });
 
-  it("keeps the Linux downloads as note links, x64 by default, for other visitors", () => {
+  it("shows the Linux download as a third button, x64 by default, for other visitors", () => {
     // jsdom puts the host OS in its user agent, so a Linux CI runner would look like a Linux visitor.
     const userAgent = Object.getOwnPropertyDescriptor(window.navigator, "userAgent");
     Object.defineProperty(window.navigator, "userAgent", {
@@ -191,8 +190,15 @@ describe("website routes", () => {
     try {
       renderAt("/");
 
-      expect(hero().queryByRole("link", { name: /^Download for Linux/ })).not.toBeInTheDocument();
-      expect(hero().getByRole("link", { name: "AppImage" })).toHaveAttribute(
+      const downloads = hero().getAllByRole("link", { name: /^Download for/ });
+      expect(downloads.map((link) => link.getAttribute("aria-label"))).toEqual([
+        "Download for macOS",
+        "Download for Windows",
+        "Download for Linux"
+      ]);
+      expect(downloads[0]).toHaveClass("button--primary");
+      expect(downloads[2]).toHaveClass("button--secondary");
+      expect(downloads[2]).toHaveAttribute(
         "href",
         "https://github.com/Coprimal/PopGuy/releases/latest/download/PopGuy-linux-x86_64.AppImage"
       );
